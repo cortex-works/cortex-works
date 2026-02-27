@@ -30,7 +30,7 @@ mod tools;
 use std::io::{BufRead, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use tracing_subscriber::{fmt, EnvFilter};
@@ -76,7 +76,58 @@ fn main() -> anyhow::Result<()> {
             .expect("failed to spawn cortex-sync thread")
     };
 
-    // ── 2. cortex-ast state (stateful: tracks workspace root) ─────────────
+    // ── 2. Project-map cache: populated by background auto-indexer ─────────
+    // Shared between the spawned scanner thread and the MCP stdin loop.
+    // `None` = scan in progress; `Some(json)` = ready to serve (zero-latency).
+    let project_map_cache: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    // ── 3. Background auto-indexing: scan sibling repos at startup ────────
+    // Pure synchronous I/O — runs in a plain OS thread, never blocks the MCP loop.
+    {
+        let cache = project_map_cache.clone();
+        std::thread::Builder::new()
+            .name("cortex-mesh-autodiscovery".into())
+            .spawn(move || {
+                // Walk the *parent* of cwd so we find sibling projects.
+                // e.g. cwd = /repos/cortex-works  →  base = /repos
+                let base = std::env::current_dir()
+                    .ok()
+                    .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+                tracing::info!(
+                    target: "cortex_mesh",
+                    base_dir = %base.display(),
+                    "auto-discovery scan started"
+                );
+
+                let args = serde_json::json!({
+                    "base_dir": base.to_string_lossy(),
+                    "max_depth": 3
+                });
+                match cortex_mesh::tools::discover::run(&args) {
+                    Ok(json_str) => {
+                        tracing::info!(target: "cortex_mesh", "auto-discovery complete — project map cached");
+                        *cache.lock().unwrap() = Some(json_str);
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "cortex_mesh", "auto-discovery failed: {e}");
+                        let fallback = serde_json::json!({
+                            "base_dir": base.to_string_lossy(),
+                            "count": 0,
+                            "projects": [],
+                            "note": format!("Auto-discovery failed: {e}")
+                        });
+                        *cache.lock().unwrap() = Some(
+                            serde_json::to_string_pretty(&fallback).unwrap_or_default()
+                        );
+                    }
+                }
+            })
+            .expect("failed to spawn cortex-mesh-autodiscovery thread");
+    }
+
+    // ── 4. cortex-ast state (stateful: tracks workspace root) ─────────────
     let mut ast_state = cortexast::server::ServerState::default();
 
     tracing::info!("cortex-mcp v{} ready — stdin MCP loop started", env!("CARGO_PKG_VERSION"));
@@ -112,7 +163,10 @@ fn main() -> anyhow::Result<()> {
                     "id": id,
                     "result": {
                         "protocolVersion": "2024-11-05",
-                        "capabilities": { "tools": {} },
+                        "capabilities": {
+                            "tools": {},
+                            "resources": { "subscribe": false, "listChanged": false }
+                        },
                         "serverInfo": {
                             "name":    "cortex-mcp",
                             "version": env!("CARGO_PKG_VERSION")
@@ -146,8 +200,59 @@ fn main() -> anyhow::Result<()> {
 
             "resources/list" => serde_json::json!({
                 "jsonrpc": "2.0", "id": id,
-                "result": { "resources": [] }
+                "result": {
+                    "resources": [{
+                        "uri":         "cortex://mesh/project_map",
+                        "name":        "Cortex Mesh Project Map",
+                        "mimeType":    "application/json",
+                        "description": "A real-time map of all sibling repositories/projects available in the current workspace. Use this to know which projects you can target with cortex_mesh_remote_shell or cortex_mesh_remote_tool_call."
+                    }]
+                }
             }),
+
+            "resources/read" => {
+                let uri = params
+                    .get("uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("");
+
+                if uri == "cortex://mesh/project_map" {
+                    // Serve from cache if ready; otherwise run discover inline.
+                    let cached = project_map_cache.lock().unwrap().clone();
+                    let content = if let Some(json_str) = cached {
+                        json_str
+                    } else {
+                        tracing::debug!(target: "cortex_mesh", "project_map cache miss — running inline discover");
+                        let base = std::env::current_dir()
+                            .ok()
+                            .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+                            .unwrap_or_else(|| std::path::PathBuf::from("."));
+                        let args = serde_json::json!({
+                            "base_dir": base.to_string_lossy(),
+                            "max_depth": 3
+                        });
+                        cortex_mesh::tools::discover::run(&args)
+                            .unwrap_or_else(|e| format!(r#"{{"error": "{e}"}}"#))
+                    };
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "contents": [{
+                                "uri":      "cortex://mesh/project_map",
+                                "mimeType": "application/json",
+                                "text":     content
+                            }]
+                        }
+                    })
+                } else {
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": format!("Unknown resource URI: {uri}") }
+                    })
+                }
+            },
             "prompts/list" => serde_json::json!({
                 "jsonrpc": "2.0", "id": id,
                 "result": { "prompts": [] }

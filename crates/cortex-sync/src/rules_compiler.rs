@@ -10,6 +10,15 @@ You MUST call the `cortex_get_rules` MCP tool whenever you open a new file, see 
 
 Pass your current `file_path` as a parameter. The system will automatically detect the context (e.g., frontend, backend, database) and return the relevant rules.
 *(Note: These returned rules remain valid in your working memory for the entirety of that specific scope/task until you switch contexts).*
+
+## Cross-Project Ecosystem Awareness
+You have access to a **global project map** via the MCP resource `cortex://mesh/project_map`.
+This map is auto-generated at startup and lists every sibling repository/project available in the current workspace.
+
+**Mandatory protocol:**
+- Before invoking `cortex_mesh_remote_shell` or `cortex_mesh_remote_tool_call`, ALWAYS read `cortex://mesh/project_map` first to discover valid `target_project` paths.
+- Do NOT guess or hardcode project paths — consult the map to get the exact path string.
+- The map is pre-loaded at IDE connect time (zero-latency) — reading it costs no extra tool turns.
 "#;
 
 pub fn generate_bootloader(super_global: &str, ide_specific: &str) -> String {
