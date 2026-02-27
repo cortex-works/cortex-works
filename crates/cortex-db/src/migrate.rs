@@ -21,6 +21,15 @@ pub fn run_migrations(pool: &SqlitePool) -> Result<()> {
 /// - `ts`           — RFC3339 timestamp for ordering
 /// - `data`         — full JSON serialisation of the MemoryEntry (schema-agnostic)
 const MIGRATIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS known_projects (
+    path            TEXT PRIMARY KEY,
+    name            TEXT    NOT NULL DEFAULT '',
+    is_manual       INTEGER NOT NULL DEFAULT 0,
+    last_scanned_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_projects_name ON known_projects (name);
+
 CREATE TABLE IF NOT EXISTS memory_entries (
     id           TEXT PRIMARY KEY,
     session_id   TEXT NOT NULL DEFAULT '',

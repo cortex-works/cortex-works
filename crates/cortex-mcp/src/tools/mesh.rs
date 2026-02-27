@@ -8,6 +8,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_mesh_cross_read_interface",
     "cortex_mesh_remote_shell",
     "cortex_mesh_remote_tool_call",
+    "cortex_mesh_track_project",
+    "cortex_mesh_refresh_map",
 ];
 
 /// Full MCP tool schema for all cortex-mesh tools.
@@ -94,6 +96,39 @@ pub fn tools() -> Vec<Value> {
                     }
                 },
                 "required": ["target_project_path", "tool_name"]
+            }
+        }),
+        json!({
+            "name": "cortex_mesh_track_project",
+            "description": "Manually register an external project path in the persistent Cortex Mesh map. Reads Cargo.toml or package.json to derive the project name, then upserts it into cortex-db with is_manual=true. Manual entries are sticky — a subsequent background scan will never remove them. Use for projects on different drives or outside the default scan directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path to the project root directory to track."
+                    }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "cortex_mesh_refresh_map",
+            "description": "Refresh the Cortex Mesh project map: prune entries whose directories no longer exist on disk, then re-scan the workspace to discover new projects. Results are persisted to SQLite so the updated map is immediately available via cortex://mesh/project_map. Optionally accepts base_dir and max_depth to control the scan scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base_dir": {
+                        "type": "string",
+                        "description": "Root directory to scan for projects. Defaults to the parent of the current working directory."
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Maximum recursion depth for the scan (default 3).",
+                        "default": 3
+                    }
+                },
+                "required": []
             }
         }),
     ]

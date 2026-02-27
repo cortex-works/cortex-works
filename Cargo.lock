@@ -955,6 +955,7 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "cortex-act",
+ "cortex-db",
  "cortex-mesh",
  "cortex_sync",
  "cortexast",
@@ -969,6 +970,7 @@ name = "cortex-mesh"
 version = "2.0.0"
 dependencies = [
  "anyhow",
+ "cortex-db",
  "serde",
  "serde_json",
  "tempfile",

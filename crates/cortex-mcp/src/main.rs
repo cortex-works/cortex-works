@@ -30,7 +30,7 @@ mod tools;
 use std::io::{BufRead, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 
 use tracing_subscriber::{fmt, EnvFilter};
@@ -76,56 +76,64 @@ fn main() -> anyhow::Result<()> {
             .expect("failed to spawn cortex-sync thread")
     };
 
-    // ── 2. Project-map cache: populated by background auto-indexer ─────────
-    // Shared between the spawned scanner thread and the MCP stdin loop.
-    // `None` = scan in progress; `Some(json)` = ready to serve (zero-latency).
-    let project_map_cache: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    // ── 2. DB migration: ensure known_projects table exists ───────────────
+    // Run once at startup so background scanner and resources/read can safely
+    // upsert/query without racing against the first migration.
+    if let Ok(pool) = cortex_db::SqlitePool::open_default() {
+        let _ = cortex_db::migrate::run_migrations(&pool);
+    }
 
-    // ── 3. Background auto-indexing: scan sibling repos at startup ────────
+    // ── 3. Background auto-indexing: scan sibling repos and persist to DB ─
     // Pure synchronous I/O — runs in a plain OS thread, never blocks the MCP loop.
-    {
-        let cache = project_map_cache.clone();
-        std::thread::Builder::new()
-            .name("cortex-mesh-autodiscovery".into())
-            .spawn(move || {
-                // Walk the *parent* of cwd so we find sibling projects.
-                // e.g. cwd = /repos/cortex-works  →  base = /repos
-                let base = std::env::current_dir()
-                    .ok()
-                    .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // Results land in `known_projects` (SQLite) so they survive across sessions
+    // and are shared with cortex_mesh_track_project / cortex_mesh_refresh_map.
+    std::thread::Builder::new()
+        .name("cortex-mesh-autodiscovery".into())
+        .spawn(move || {
+            // Walk the *parent* of cwd to find all sibling projects.
+            // e.g. cwd = /repos/cortex-works  →  base = /repos
+            let base = std::env::current_dir()
+                .ok()
+                .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
 
-                tracing::info!(
-                    target: "cortex_mesh",
-                    base_dir = %base.display(),
-                    "auto-discovery scan started"
-                );
+            tracing::info!(
+                target: "cortex_mesh",
+                base_dir = %base.display(),
+                "auto-discovery scan started"
+            );
 
-                let args = serde_json::json!({
-                    "base_dir": base.to_string_lossy(),
-                    "max_depth": 3
-                });
-                match cortex_mesh::tools::discover::run(&args) {
-                    Ok(json_str) => {
-                        tracing::info!(target: "cortex_mesh", "auto-discovery complete — project map cached");
-                        *cache.lock().unwrap() = Some(json_str);
-                    }
-                    Err(e) => {
-                        tracing::warn!(target: "cortex_mesh", "auto-discovery failed: {e}");
-                        let fallback = serde_json::json!({
-                            "base_dir": base.to_string_lossy(),
-                            "count": 0,
-                            "projects": [],
-                            "note": format!("Auto-discovery failed: {e}")
-                        });
-                        *cache.lock().unwrap() = Some(
-                            serde_json::to_string_pretty(&fallback).unwrap_or_default()
+            let args = serde_json::json!({
+                "base_dir":  base.to_string_lossy(),
+                "max_depth": 3,
+            });
+            match cortex_mesh::tools::discover::run(&args) {
+                Err(e) => tracing::warn!(target: "cortex_mesh", "auto-discovery failed: {e}"),
+                Ok(json_str) => {
+                    let Ok(pool) = cortex_db::SqlitePool::open_default() else { return };
+                    let _ = cortex_db::migrate::run_migrations(&pool);
+
+                    if let Ok(data) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                        let count = data["count"].as_u64().unwrap_or(0);
+                        if let Some(projects) = data["projects"].as_array() {
+                            for proj in projects {
+                                let path = proj["path"].as_str().unwrap_or("");
+                                let name = proj["project_name"].as_str().unwrap_or("");
+                                if !path.is_empty() {
+                                    let _ = cortex_db::project_store::upsert(&pool, path, name, false);
+                                }
+                            }
+                        }
+                        tracing::info!(
+                            target: "cortex_mesh",
+                            count,
+                            "auto-discovery complete — project map persisted to DB"
                         );
                     }
                 }
-            })
-            .expect("failed to spawn cortex-mesh-autodiscovery thread");
-    }
+            }
+        })
+        .expect("failed to spawn cortex-mesh-autodiscovery thread");
 
     // ── 4. cortex-ast state (stateful: tracks workspace root) ─────────────
     let mut ast_state = cortexast::server::ServerState::default();
@@ -217,23 +225,32 @@ fn main() -> anyhow::Result<()> {
                     .unwrap_or("");
 
                 if uri == "cortex://mesh/project_map" {
-                    // Serve from cache if ready; otherwise run discover inline.
-                    let cached = project_map_cache.lock().unwrap().clone();
-                    let content = if let Some(json_str) = cached {
-                        json_str
-                    } else {
-                        tracing::debug!(target: "cortex_mesh", "project_map cache miss — running inline discover");
-                        let base = std::env::current_dir()
-                            .ok()
-                            .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
-                            .unwrap_or_else(|| std::path::PathBuf::from("."));
-                        let args = serde_json::json!({
-                            "base_dir": base.to_string_lossy(),
-                            "max_depth": 3
+                    // Query the persistent DB for both auto-discovered and
+                    // manually-tracked projects (hybrid map).
+                    let content = cortex_db::SqlitePool::open_default()
+                        .ok()
+                        .and_then(|pool| {
+                            let _ = cortex_db::migrate::run_migrations(&pool);
+                            cortex_db::project_store::list_all(&pool).ok()
+                        })
+                        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                        .unwrap_or_else(|| {
+                            // DB not ready yet (first launch, scan still running) —
+                            // fall back to an inline synchronous discover so we never
+                            // return an empty response.
+                            tracing::debug!(target: "cortex_mesh", "DB not ready — inline fallback discover");
+                            let base = std::env::current_dir()
+                                .ok()
+                                .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+                                .unwrap_or_else(|| std::path::PathBuf::from("."));
+                            let args = serde_json::json!({
+                                "base_dir":  base.to_string_lossy(),
+                                "max_depth": 3,
+                            });
+                            cortex_mesh::tools::discover::run(&args)
+                                .unwrap_or_else(|e| format!(r#"{{"error": "{e}"}}"#))
                         });
-                        cortex_mesh::tools::discover::run(&args)
-                            .unwrap_or_else(|e| format!(r#"{{"error": "{e}"}}"#))
-                    };
+
                     serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": id,

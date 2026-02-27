@@ -18,6 +18,8 @@ pub fn dispatch(name: &str, args: &Value) -> Result<String, String> {
         "cortex_mesh_cross_read_interface"  => tools::cross_read::run(args),
         "cortex_mesh_remote_shell"          => tools::remote_shell::run(args),
         "cortex_mesh_remote_tool_call"      => tools::remote_tool_call::run(args),
+        "cortex_mesh_track_project"         => tools::track_project::run(args),
+        "cortex_mesh_refresh_map"           => tools::refresh_map::run(args),
         other => Err(format!("Unknown mesh tool: '{other}'")),
     }
 }

@@ -28,6 +28,9 @@ anyhow.workspace     = true
 toml.workspace       = true   # discover.rs uses toml::from_str to read Cargo.toml files
 tracing.workspace    = true   # structured logging
 
+# Persistent project map (known_projects table)
+cortex-db = { path = "../cortex-db" }
+
 [features]
 default    = []
 standalone = []

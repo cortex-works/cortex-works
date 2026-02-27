@@ -19,6 +19,7 @@
 pub mod duck;
 pub mod memory_store;
 pub mod migrate;
+pub mod project_store;
 pub mod sqlite;
 
 pub use duck::DuckPool;

@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 
 // ─── Combined tools/list ──────────────────────────────────────────────────────
 
-/// Return the merged tool schema array for all 26 tools.
-/// Order: cortex-ast (11) · cortex-act (11) · cortex-mesh (4)
+/// Return the merged tool schema array for all 28 tools.
+/// Order: cortex-ast (11) · cortex-act (11) · cortex-mesh (6)
 pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
     let ast_resp = ast_state.tool_list(Value::Null);
     let mut all = ast_resp["result"]["tools"]
