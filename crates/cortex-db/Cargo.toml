@@ -1,0 +1,29 @@
+[package]
+name        = "cortex-db"
+description = "Shared database engine for the Cortex-Works ecosystem — SQLite + DuckDB connection pools and schema migrations."
+version.workspace   = true
+edition.workspace   = true
+authors.workspace   = true
+license.workspace   = true
+repository.workspace = true
+
+[lib]
+name = "cortex_db"
+path = "src/lib.rs"
+
+[dependencies]
+# Workspace-managed versions
+anyhow.workspace     = true
+serde.workspace      = true
+serde_json.workspace = true
+tokio.workspace      = true
+dirs.workspace       = true
+chrono.workspace     = true
+uuid.workspace       = true
+
+# Database engines
+rusqlite.workspace   = true
+duckdb.workspace     = true
+
+[dev-dependencies]
+tempfile.workspace   = true

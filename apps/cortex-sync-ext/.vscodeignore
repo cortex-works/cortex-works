@@ -1,0 +1,8 @@
+# Development & release tooling — not needed inside the installed extension
+.gitignore
+.vscode/**
+scripts/**
+release.sh
+install-local.sh
+*.vsix
+node_modules/**

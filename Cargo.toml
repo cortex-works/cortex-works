@@ -1,0 +1,139 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# cortex-works — Lean Monorepo (Cargo Workspace Root)
+# ═══════════════════════════════════════════════════════════════════════════
+# Single source of truth for ALL Rust crates in the workspace.
+# Run `cargo build --release` here to compile the entire AI engine stack.
+# ───────────────────────────────────────────────────────────────────────────
+
+[workspace]
+resolver = "2"
+members = [
+    # ── Core AI Engine Crates ───────────────────────────────────────────────
+    "crates/cortex-ast",          # 👁  Eyes   — scans & analyses code (AST)
+    "crates/cortex-act",          # ✋ Hands  — edits files & runs commands
+    "crates/cortex-sync",         # 🧠 Memory — IDE chat history + vector embeddings
+    "crates/cortex-mesh",         # 🗺  Router — IPC/WebSocket hub, replaces cortex-relay
+    "crates/cortex-db",           # 🗄  Store  — shared SQLite / Vector connection pool
+    "crates/cortex-mcp",          # 🚀 Gateway — unified single-binary MCP server
+    # Tauri shell embedded inside cortex-sync (desktop daemon wrapper)
+    "crates/cortex-sync/src-tauri",
+]
+
+# ── Shared package metadata ─────────────────────────────────────────────────
+[workspace.package]
+version     = "2.0.0"
+edition     = "2024"
+authors     = ["Thanon Aphithanawat <thanon@aphithanawat.me>"]
+license     = "MIT"
+repository  = "https://github.com/DevsHero/cortex-works"
+
+# ── Shared dependency versions (single source of truth) ────────────────────
+#    Each crate opts in with `dep.workspace = true` in its own Cargo.toml.
+[workspace.dependencies]
+
+# Async runtime
+tokio       = { version = "1.0",   features = ["full"] }
+futures-util = "0.3"
+
+# Serialisation
+serde       = { version = "1.0",   features = ["derive"] }
+serde_json  = "1.0"
+serde_yaml  = "0.9"
+toml        = "0.8"
+toml_edit   = "0.22"
+
+# Error handling
+anyhow      = "1.0"
+
+# CLI
+clap        = { version = "4.5",   features = ["derive"] }
+
+# Filesystem / paths
+dirs        = "6.0.0"
+ignore      = "0.4"
+glob        = "0.3"
+notify      = "7.0"
+
+# Text / regex
+regex       = "1.10"
+quick-xml   = "0.31"
+
+# Time & identifiers
+chrono      = { version = "0.4",   features = ["serde"] }
+uuid        = { version = "1.0",   features = ["v4", "serde"] }
+
+# Hashing
+xxhash-rust = { version = "0.8",   features = ["xxh3"] }
+md5         = "0.7"
+
+# Concurrency
+rayon       = "1.10"
+
+# Progress UI
+indicatif   = "0.17"
+
+# HTTP / network
+axum        = "0.8"
+tower-http  = { version = "0.6",   features = ["cors"] }
+ureq        = { version = "2.12",  features = ["json"] }
+
+# IPC / WebSocket (used by cortex-mesh, absorbed from cortex-relay)
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+
+# Databases
+duckdb      = { version = "1.4.4", features = ["bundled"] }
+rusqlite    = { version = "0.32",  features = ["bundled"] }
+sqlparser   = "0.44.0"
+
+# Embeddings (static model, no ONNX runtime)
+model2vec-rs = "0.1.4"
+
+# Tree-sitter — core
+tree-sitter          = { version = "0.26.5", features = ["wasm"] }
+tree-sitter-rust     = "0.21.0"
+tree-sitter-typescript = "0.21.0"
+tree-sitter-python   = "0.21.0"
+tree-sitter-json     = "0.24.8"
+tree-sitter-yaml     = "0.7.2"
+tree-sitter-toml     = "0.20.0"
+tree-sitter-md       = "0.5.2"
+tree-sitter-html     = "0.23.2"
+tree-sitter-xml      = "0.7.0"
+
+# JSON Path
+serde_json_path = "0.7.2"
+
+# Rules / YAML
+# (serde_yaml covers this — no extra dep needed)
+
+# Platform info
+whoami     = "1"
+libc       = "0.2"
+
+# CSV
+csv        = "1.3"
+
+# Dev
+tempfile   = "3.15.0"
+
+# Observability — structured tracing across every crate
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# ── Internal crates — note: alias = { path, package } when package name differs ─
+# cortex-ast package name is "cortexast" (no hyphen)
+cortex-ast  = { path = "crates/cortex-ast",  package = "cortexast"    }
+# cortex-act package name matches key exactly
+cortex-act  = { path = "crates/cortex-act" }
+# cortex-sync package name uses underscore
+cortex-sync = { path = "crates/cortex-sync", package = "cortex_sync"  }
+# cortex-mesh and cortex-db match their keys
+cortex-mesh = { path = "crates/cortex-mesh" }
+cortex-db   = { path = "crates/cortex-db" }
+
+# ── Unified release profile ─────────────────────────────────────────────────
+[profile.release]
+lto           = "thin"
+codegen-units = 1
+strip         = true
+opt-level     = 3

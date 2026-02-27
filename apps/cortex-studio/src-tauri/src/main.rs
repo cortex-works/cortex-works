@@ -1,0 +1,716 @@
+// Hides the terminal window on Windows release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+// cortex-studio Desktop — Tauri v2 backend
+//
+// Responsibilities:
+//   • System-tray menu with Pause/Resume Sync, Quick Search, Open Dashboard
+//   • Ghost Mode: closing the window hides it to tray; Quit is explicit only
+//   • Re-exposes future Phase 2 hooks for the cortex-studio daemon integration
+//
+// Architecture note:
+//   Phase 2 will embed the cortex-studio watcher threads directly inside this
+//   process (replacing the standalone daemon).  The `AppState` struct is
+//   already wired as Tauri managed state so every command handler can reach it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use cortex_sync::schema::SourceIde;
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WindowEvent,
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared application state
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Global runtime state — accessible from every Tauri command and event handler
+/// via `app.state::<AppState>()`.
+pub struct AppState {
+    /// `true` while the sync watchers are running.  Toggled by the tray menu.
+    pub sync_running:   Arc<AtomicBool>,
+    /// RAII handle for the embedded daemon — dropping it signals all watcher tasks.
+    pub daemon_handle: std::sync::Mutex<Option<cortex_sync::DaemonHandle>>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        Self {
+            sync_running:  Arc::new(AtomicBool::new(true)),
+            daemon_handle: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DTO sent to the React frontend
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Lightweight serializable entry derived from the raw JSONL schema.
+#[derive(serde::Serialize, Clone)]
+pub struct FrontendEntry {
+    pub id:            String,
+    pub session_id:    String,
+    pub intent:        String,
+    pub decision:      String,
+    pub codebase:      String,
+    pub ide:           String,
+    pub timestamp:     String,
+    pub tags:          Vec<String>,
+    pub files_touched: Vec<String>,
+}
+
+/// Live progress snapshot emitted as a Tauri event during full sync.
+#[derive(serde::Serialize, Clone)]
+pub struct FullSyncProgressPayload {
+    pub percent:      f32,
+    pub done:         u64,
+    pub total:        u64,
+    pub imported:     u64,
+    pub skipped:      u64,
+    pub elapsed_ms:   u64,
+    pub current_file: String,
+}
+
+/// Final result returned to the frontend after full sync completes.
+#[derive(serde::Serialize, Clone)]
+pub struct FullSyncResultPayload {
+    pub imported:      u64,
+    pub skipped:       u64,
+    pub total_scanned: u64,
+    pub elapsed_ms:    u64,
+}
+
+/// Discoverable codebase from the IDE adapters.
+#[derive(serde::Serialize, Clone)]
+pub struct CodebaseInfoPayload {
+    pub name:        String,
+    pub project_path: String,
+    pub file_count:  usize,
+    pub source_ides: Vec<String>,
+}
+
+/// Result of an import operation.
+#[derive(serde::Serialize, Clone)]
+pub struct ImportResultPayload {
+    pub imported: usize,
+    pub skipped:  usize,
+    pub errors:   usize,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tauri commands
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Read memory entries from ~/.cortexast/global_memory.jsonl.
+///
+/// - `since`: RFC 3339 timestamp — only returns entries **strictly after** this
+///   time. Used by the frontend for incremental polls so it never re-fetches
+///   entries it already has.
+/// - `limit`: max entries to return (ignored when `since` is set — return all
+///   new entries so nothing is dropped between polls).
+#[tauri::command]
+fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntry> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let path = std::path::Path::new(&home).join(".cortexast/global_memory.jsonl");
+
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return vec![];
+    };
+
+    // Parse the `since` cutoff once — entries with timestamp <= cutoff are skipped.
+    let since_ts: Option<DateTime<Utc>> = since.as_deref().and_then(|s| s.parse().ok());
+
+    let all: Vec<cortex_sync::schema::MemoryEntry> = content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        // Incremental filter: drop anything on-or-before the last known timestamp.
+        .filter(|e: &cortex_sync::schema::MemoryEntry| {
+            since_ts.map_or(true, |cutoff| e.timestamp > cutoff)
+        })
+        .collect();
+
+    // Newest-first. When `since` is set return everything (no cap — the caller
+    // controls how many entries exist via its own dedup). Otherwise apply limit.
+    let cap = if since_ts.is_some() { all.len() } else { limit.unwrap_or(300) };
+
+    all.into_iter()
+        .rev()
+        .take(cap)
+        .map(|e| {
+            let codebase = std::path::Path::new(&e.project_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&e.project_path)
+                .to_string();
+
+            let ide = match e.source_ide {
+                SourceIde::Cursor     => "cursor",
+                SourceIde::VSCode     => "vscode",
+                SourceIde::Windsurf   => "windsurf",
+                SourceIde::ClaudeCode => "claude",
+                SourceIde::Codex      => "codex",
+                SourceIde::Droid      => "droid",
+                SourceIde::Gemini     => "gemini",
+                SourceIde::Antigravity => "antigravity",
+                SourceIde::ClaudeDesktop => "claudedesktop",
+                SourceIde::ChatGPT_Web => "chatgpt",
+                SourceIde::Gemini_Web  => "geminiweb",
+                SourceIde::Trae       => "trae",
+                SourceIde::Unknown    => "unknown",
+            }
+            .to_string();
+
+            FrontendEntry {
+                id:            e.id.to_string(),
+                session_id:    e.session_id.to_string(),
+                intent:        e.intent,
+                decision:      e.decision,
+                codebase,
+                ide,
+                timestamp:     e.timestamp.to_rfc3339(),
+                tags:          e.tags,
+                files_touched: e.files_touched,
+            }
+        })
+        .collect()
+}
+
+/// Retrieve generic chat topics from global_topics.jsonl
+#[derive(serde::Serialize, Clone)]
+pub struct FrontendTopicEntry {
+    pub id: String,
+    pub title: String,
+    pub source: String,
+    pub timestamp: String,
+    pub messages: Vec<serde_json::Value>,
+}
+
+#[tauri::command]
+fn get_topics() -> Vec<FrontendTopicEntry> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let path = std::path::Path::new(&home).join(".cortexast/global_topics.jsonl");
+
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return vec![];
+    };
+
+    let mut all: Vec<FrontendTopicEntry> = content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            Some(FrontendTopicEntry {
+                id: v["id"].as_str().unwrap_or("").to_string(),
+                title: v["title"].as_str().unwrap_or("").to_string(),
+                source: v["source"].as_str().unwrap_or("").to_string(),
+                timestamp: v["timestamp"].as_str().unwrap_or("").to_string(),
+                messages: v["messages"].as_array().unwrap_or(&vec![]).clone(),
+            })
+        })
+        .collect();
+
+    all.reverse();
+    all
+}
+
+/// Codebase extracted from the memory journal.
+#[derive(serde::Serialize, Clone)]
+pub struct JournalCodebasePayload {
+    pub name:         String,
+    pub project_path: String,
+    pub entry_count:  usize,
+}
+
+/// Return unique codebases that already appear in the memory journal,
+/// sorted by entry count (desc). Used by the Full Sync page to show
+/// only codebases the user has actually worked in.
+#[tauri::command]
+fn list_journal_codebases() -> Vec<JournalCodebasePayload> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let path = std::path::PathBuf::from(&home).join(".cortexast/global_memory.jsonl");
+
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return vec![];
+    };
+
+    let mut map: std::collections::HashMap<String, (String, usize)> =
+        std::collections::HashMap::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(line) else {
+            continue;
+        };
+        let name = std::path::Path::new(&entry.project_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&entry.project_path)
+            .to_string();
+        let e = map.entry(entry.project_path).or_insert((name, 0));
+        e.1 += 1;
+    }
+
+    let mut result: Vec<JournalCodebasePayload> = map
+        .into_iter()
+        .map(|(project_path, (name, entry_count))| JournalCodebasePayload {
+            name,
+            project_path,
+            entry_count,
+        })
+        .collect();
+
+    result.sort_by(|a, b| b.entry_count.cmp(&a.entry_count));
+    result
+}
+#[tauri::command]
+fn list_syncable_codebases() -> Vec<CodebaseInfoPayload> {
+    cortex_sync::full_sync::list_syncable_codebases()
+        .into_iter()
+        .map(|c| CodebaseInfoPayload {
+            name:         c.name,
+            project_path: c.project_path,
+            file_count:   c.file_count,
+            source_ides:  c.source_ides,
+        })
+        .collect()
+}
+
+/// Export the full memory journal (or a codebase-filtered subset) as JSONL.
+///
+/// Returns the raw JSONL text — the frontend creates a Blob and triggers a
+/// browser download with no filesystem permission needed.
+#[tauri::command]
+fn export_memories(codebase_filter: Option<String>) -> Result<String, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let path = std::path::PathBuf::from(&home).join(".cortexast/global_memory.jsonl");
+
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+
+    if let Some(filter) = codebase_filter {
+        let filtered = content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter(|l| {
+                serde_json::from_str::<cortex_sync::schema::MemoryEntry>(l)
+                    .map(|e| {
+                        let name = std::path::Path::new(&e.project_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        name.contains(&filter) || e.project_path.contains(&filter)
+                    })
+                    .unwrap_or(false)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Ok(filtered);
+    }
+
+    Ok(content)
+}
+
+/// Import entries from a JSONL string into the memory journal.
+///
+/// Each line must be a valid `MemoryEntry` JSON object.  Entries whose
+/// `session_id` already exists in the journal are silently skipped.
+#[tauri::command]
+fn import_memories(jsonl_content: String) -> Result<ImportResultPayload, String> {
+    use std::io::Write;
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let journal_path = std::path::PathBuf::from(&home).join(".cortexast/global_memory.jsonl");
+
+    let existing = cortex_sync::full_sync::load_existing_session_ids(&journal_path);
+
+    let mut imported = 0usize;
+    let mut skipped  = 0usize;
+    let mut errors   = 0usize;
+    let mut new_lines: Vec<String> = Vec::new();
+
+    for line in jsonl_content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() { continue; }
+        match serde_json::from_str::<cortex_sync::schema::MemoryEntry>(trimmed) {
+            Ok(entry) => {
+                if existing.contains(&entry.session_id.to_string()) {
+                    skipped += 1;
+                } else if let Ok(serialized) = serde_json::to_string(&entry) {
+                    new_lines.push(serialized);
+                    imported += 1;
+                } else {
+                    errors += 1;
+                }
+            }
+            Err(_) => { errors += 1; }
+        }
+    }
+
+    if !new_lines.is_empty() {
+        // Ensure the directory exists
+        if let Some(parent) = journal_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true).append(true)
+            .open(&journal_path)
+            .map_err(|e| e.to_string())?;
+        for line in &new_lines {
+            writeln!(file, "{}", line).map_err(|e| e.to_string())?;
+        }
+    }
+
+    Ok(ImportResultPayload { imported, skipped, errors })
+}
+
+/// Compile and push the rules to the project's .cursorrules/etc file
+#[tauri::command]
+fn compile_rules(
+    project_path: String,
+    ide: String,
+    mode: String,
+    super_global_rules: String,
+    ide_specific_rules: String,
+    codebase_tech_rules: String,
+    engine_enabled: bool,
+) -> Result<String, String> {
+    if !engine_enabled {
+        return Ok("Rules Engine is disabled. No rules were pushed.".to_string());
+    }
+
+    let ide_key = ide.trim().to_lowercase();
+    let use_bootloader = cortex_sync::rules_compiler::is_cortexast_installed(&ide_key) || mode == "bootloader";
+
+    let content = if use_bootloader {
+        cortex_sync::rules_compiler::generate_bootloader(
+            &super_global_rules, 
+            &ide_specific_rules
+        )
+    } else {
+        cortex_sync::rules_compiler::generate_standalone(
+            &super_global_rules, 
+            &ide_specific_rules, 
+            &codebase_tech_rules
+        )
+    };
+
+    let path = std::path::Path::new(&project_path);
+    if !path.exists() {
+        return Err("project_path does not exist on disk".to_string());
+    }
+
+    match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
+        Ok(_) => {
+            let mode_str = if use_bootloader { "Bootloader" } else { "Standalone" };
+            Ok(format!("Successfully compiled rules for {} in {} mode", ide_key, mode_str))
+        },
+        Err(e) => Err(format!("Failed to write rules: {}", e)),
+    }
+}
+
+/// Whether the daemon is currently running (polled by the React sync badge).
+#[tauri::command]
+fn is_syncing(state: tauri::State<'_, AppState>) -> bool {
+    state.sync_running.load(Ordering::SeqCst)
+}
+
+/// AI Optimize to JSON mock endpoint
+#[tauri::command]
+fn optimize_rule_to_json(text: String) -> Result<String, String> {
+    // Mock implementation for the UI.
+    let json = serde_json::json!({
+        "sys": "auto-optimized rule via cortex-studio AI adapter",
+        "rules": text.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>()
+    });
+    Ok(serde_json::to_string(&json).unwrap_or_else(|_| "{}".to_string()))
+}
+
+/// Perform a full historical scan of all IDE session files.
+///
+/// Optionally scoped to a single `project_filter` (codebase name or path).
+/// Emits `"full-sync-progress"` events with [`FullSyncProgressPayload`] as it
+/// processes each file so the frontend can show a live progress bar.
+///
+/// Runs at full CPU (no throttling) — user-triggered operation.
+#[tauri::command]
+async fn full_sync_codebase(
+    app:            AppHandle,
+    project_filter: Option<String>,
+) -> Result<FullSyncResultPayload, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let journal_path = std::path::PathBuf::from(home)
+        .join(".cortexast")
+        .join("global_memory.jsonl");
+
+    // Move the heavy scan off the async executor onto a dedicated OS thread.
+    let result = tokio::task::spawn_blocking(move || {
+        cortex_sync::full_sync::run_full_sync(
+            project_filter.as_deref(),
+            &journal_path,
+            |progress| {
+                let payload = FullSyncProgressPayload {
+                    percent:      progress.percent(),
+                    done:         progress.done,
+                    total:        progress.total,
+                    imported:     progress.imported,
+                    skipped:      progress.skipped,
+                    elapsed_ms:   progress.elapsed_ms,
+                    current_file: progress.current_file.clone(),
+                };
+                let _ = app.emit("full-sync-progress", payload);
+            },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(FullSyncResultPayload {
+        imported:      result.imported,
+        skipped:       result.skipped,
+        total_scanned: result.total_scanned,
+        elapsed_ms:    result.elapsed_ms,
+    })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Show and focus the main window — works whether it is hidden or minimized.
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+/// Rebuild the tray menu so "Pause/Resume" reflects the current toggle state.
+fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
+    // Status line (non-clickable)
+    let status_label = if running {
+        "● Syncing"
+    } else {
+        "○ Paused"
+    };
+    let status_item = MenuItem::with_id(app, "status", status_label, false, None::<&str>)?;
+
+    let sep1 = PredefinedMenuItem::separator(app)?;
+
+    let toggle_label = if running { "Pause Sync" } else { "Resume Sync" };
+    let toggle_item = MenuItem::with_id(app, "toggle", toggle_label, true, None::<&str>)?;
+
+    let search_item =
+        MenuItem::with_id(app, "search", "Quick Search…", true, Some("CmdOrCtrl+K"))?;
+    let open_item = MenuItem::with_id(app, "open", "Open Dashboard", true, None::<&str>)?;
+
+    let sep2 = PredefinedMenuItem::separator(app)?;
+
+    let quit_item = MenuItem::with_id(app, "quit", "Quit cortex-studio", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &status_item,
+            &sep1,
+            &toggle_item,
+            &search_item,
+            &open_item,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
+
+    // Update every registered tray icon.
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_menu(Some(menu.clone()))?;
+    }
+    Ok(())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Entry point
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        // ── Register managed state ──────────────────────────────────────────
+        .manage(AppState::new())
+        // ── Tauri commands exposed to the React frontend ────────────────────
+        .invoke_handler(tauri::generate_handler![
+            get_memories,
+            get_topics,
+            is_syncing,
+            full_sync_codebase,
+            list_syncable_codebases,
+            list_journal_codebases,
+            export_memories,
+            import_memories,
+            compile_rules,
+            optimize_rule_to_json,
+        ])
+        // ── Setup: tray icon + embedded daemon ──────────────────────────────
+        .setup(|app| {
+            // ── Initial tray menu ──────────────────────────────────────────
+            let status_item =
+                MenuItem::with_id(app, "status", "● Syncing", false, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let toggle_item =
+                MenuItem::with_id(app, "toggle", "Pause Sync", true, None::<&str>)?;
+            let search_item =
+                MenuItem::with_id(app, "search", "Quick Search…", true, Some("CmdOrCtrl+K"))?;
+            let open_item =
+                MenuItem::with_id(app, "open", "Open Dashboard", true, None::<&str>)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "Quit cortex-studio", true, None::<&str>)?;
+
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &status_item,
+                    &sep1,
+                    &toggle_item,
+                    &search_item,
+                    &open_item,
+                    &sep2,
+                    &quit_item,
+                ],
+            )?;
+            // ── Build tray icon ────────────────────────────────────────────
+            // macOS (and Windows) require an image on the tray icon — omitting
+            // it causes a panic inside the ObjC `did_finish_launching` delegate
+            // which is marked #[unwind(aborts)] and cannot be recovered from.
+            //
+            // We build a plain 32×32 solid RGBA pixel buffer instead of
+            // parsing a PNG at runtime.  `Image::from_bytes` returns
+            // `Image<'_>` (lifetime tied to the input slice), and any panic
+            // during PNG decoding would abort the process here.  Using
+            // `Image::new_owned` produces `Image<'static>` with zero runtime
+            // parsing — guaranteed to satisfy `TrayIconBuilder::icon()`.
+            let tray_rgba: Vec<u8> = [124u8, 106, 247, 255] // purple, fully-opaque
+                .iter()
+                .copied()
+                .cycle()
+                .take(32 * 32 * 4)
+                .collect();
+            let tray_icon = tauri::image::Image::new_owned(tray_rgba, 32, 32);
+
+            TrayIconBuilder::with_id("main")
+                .icon(tray_icon)
+                .menu(&menu)
+                .tooltip("cortex-studio — Syncing")
+                // Left-click: toggle window visibility (macOS / Windows).
+                // Menu appears on right-click (the default).
+                .show_menu_on_left_click(false)
+                // ── Menu event handler ─────────────────────────────────────
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "quit" => {
+                        // Drop the DaemonHandle first — signals all watcher tasks to stop.
+                        let state = app.state::<AppState>();
+                        if let Ok(mut g) = state.daemon_handle.lock() {
+                            drop(g.take());
+                        }
+                        eprintln!("[tray] Quit — exiting.");
+                        app.exit(0);
+                    }
+                    "open" => show_main_window(app),
+                    "toggle" => {
+                        let state = app.state::<AppState>();
+                        let was_running = state.sync_running.fetch_xor(true, Ordering::SeqCst);
+                        let now_running = !was_running;
+                        eprintln!(
+                            "[tray] Sync {}.",
+                            if now_running { "resumed" } else { "paused" }
+                        );
+
+                        // Update tooltip + rebuild menu to reflect new state.
+                        if let Some(tray) = app.tray_by_id("main") {
+                            let tooltip = if now_running {
+                                "cortex-studio — Syncing"
+                            } else {
+                                "cortex-studio — Paused"
+                            };
+                            let _ = tray.set_tooltip(Some(tooltip));
+                        }
+                        let _ = rebuild_tray_menu(app, now_running);
+
+                        // Phase 2: send message to embedded watcher threads here.
+                    }
+                    "search" => {
+                        // Bring the window up and pre-focus the search bar.
+                        show_main_window(app);
+                        // Phase 2: emit a Tauri event so the React side opens
+                        // the command-palette automatically.
+                        // let _ = app.emit("search:focus", ());
+                    }
+                    _ => {}
+                })
+                // ── Tray icon event handler ────────────────────────────────
+                // Left-click on the tray icon toggles window visibility.
+                .on_tray_icon_event(move |tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            match win.is_visible() {
+                                Ok(true) => {
+                                    let _ = win.hide();
+                                }
+                                _ => {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                        }
+                    }
+                })
+                .build(app)?;
+
+            // ── Spawn the embedded cortex-studio daemon ───────────────────────
+            // The daemon runs inside Tauri's async runtime.  `start_daemon`
+            // returns immediately — all heavy work is in spawned tasks.
+            // DaemonHandle is stored in AppState and dropped on quit.
+            let handle2  = app.handle().clone();
+            let sync_flag = app.state::<AppState>().sync_running.clone();
+            tauri::async_runtime::spawn(async move {
+                match cortex_sync::start_daemon(sync_flag).await {
+                    Ok(dh) => {
+                        let state = handle2.state::<AppState>();
+                        let mut g = state.daemon_handle.lock().unwrap();
+                        *g = Some(dh);
+                        eprintln!("[cortex-sync] Daemon embedded and running.");
+                    }
+                    Err(e) => eprintln!("[cortex-sync] Daemon failed to start: {e}"),
+                }
+            });
+
+            Ok(())
+        })
+        // ── Window events ────────────────────────────────────────────────────
+        // Ghost Mode: intercept the close button so the window hides to the
+        // tray instead of quitting the process.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // Prevent the default OS close (which would also drop the process
+                // on platforms where the last window controls lifetime).
+                api.prevent_close();
+                let _ = window.hide();
+                eprintln!("[window] Close intercepted — hidden to tray (Ghost Mode).");
+            }
+        })
+        // ── Run ──────────────────────────────────────────────────────────────
+        .run(tauri::generate_context!())
+        .expect("cortex-studio: fatal error during startup");
+}

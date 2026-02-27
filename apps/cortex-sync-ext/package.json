@@ -1,0 +1,29 @@
+{
+    "name": "cortex-antigravity-bridge",
+    "displayName": "cortex-sync Bridge",
+    "description": "The IDE Bridge for VS Code Copilot and Claude Code, bridging your IDE state into CortexSync.",
+    "version": "0.1.2",
+    "publisher": "Hero",
+    "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.90.0"
+    },
+    "categories": [
+        "Other"
+    ],
+    "activationEvents": [
+        "*"
+    ],
+    "main": "./extension.js",
+    "contributes": {},
+    "scripts": {
+        "build": "vsce package --allow-missing-repository --allow-star-activation --out cortex-sync-extension-$(node -p \"require('./package.json').version\").vsix",
+        "install:local": "bash install-local.sh",
+        "install:build-only": "bash install-local.sh --build-only",
+        "list:ides": "bash install-local.sh --list"
+    },
+    "devDependencies": {
+        "@vscode/vsce": "^3.0.0"
+    }
+}

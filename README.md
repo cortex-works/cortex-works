@@ -1,0 +1,314 @@
+# cortex-works
+
+**The unified AI-native code intelligence monorepo.**  
+A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** covering code analysis, surgical editing, shell execution, and cross-project mesh operations. Connect it once to any MCP-compatible IDE and your AI agent gains a full engineering tool-suite over your entire codebase.
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    cortex-mcp  (Gateway)                │
+│             Single binary · 26 MCP tools · STDIO        │
+└───────┬──────────────────┬─────────────────┬────────────┘
+        │                  │                 │
+   ┌────▼────┐        ┌────▼────┐      ┌────▼────┐
+   │cortex-  │        │cortex-  │      │cortex-  │
+   │  ast    │        │  act    │      │  mesh   │
+   │ (Eyes)  │        │ (Hands) │      │(Router) │
+   └────┬────┘        └────┬────┘      └─────────┘
+        │                  │
+   ┌────▼──────────────────▼────┐
+   │         cortex-db          │
+   │   (SQLite · DuckDB pool)   │
+   └────────────────────────────┘
+        ▲
+   ┌────┴────┐
+   │cortex-  │
+   │  sync   │
+   │(Memory) │
+   └─────────┘
+```
+
+| Crate | Role | Key Capability |
+|---|---|---|
+| `cortex-mcp` | Gateway | Unified STDIO MCP server — all 26 tools |
+| `cortex-ast` | Eyes | AST parsing, symbol analysis, semantic search, memory |
+| `cortex-act` | Hands | File editing, shell execution, DuckDB queries |
+| `cortex-mesh` | Router | Cross-project exploration and remote tool dispatch |
+| `cortex-db` | Store | Shared SQLite connection pool + schema migrations |
+| `cortex-sync` | Memory | Global agentic memory daemon + IDE adapters |
+
+---
+
+## Quick Start
+
+### 1. Build
+
+```bash
+# Clone
+git clone https://github.com/DevsHero/cortex-works
+cd cortex-works
+
+# Build the unified binary (requires Rust 1.85+)
+cargo build --release -p cortex-mcp
+
+# Binary will be at:
+./target/release/cortex-mcp
+```
+
+### 2. Connect to your IDE
+
+#### Cursor / VS Code / Windsurf (MCP JSON config)
+
+```json
+{
+  "mcpServers": {
+    "cortex-works": {
+      "command": "/path/to/cortex-works/target/release/cortex-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
+```
+
+> **Cursor:** Settings → MCP → Add server  
+> **VS Code:** `.vscode/mcp.json` in your project  
+> **Windsurf:** Settings → Cascade → MCP Servers  
+
+---
+
+## All 26 MCP Tools
+
+### 🧠 AST — Code Intelligence (11 tools)
+
+#### `cortex_code_explorer`
+Codebase explorer. Bird's-eye symbol map (`map_overview`) or token-budgeted XML with function bodies ranked by semantic query (`deep_slice`). Use instead of `ls`/`grep`/`cat` for repository orientation.
+
+| Mode | When to use |
+|---|---|
+| `map_overview` | First look at any new repo — fast, near-zero tokens |
+| `deep_slice` | Get function bodies for editing — vector-ranked by query |
+
+#### `cortex_symbol_analyzer`
+AST symbol analysis. Find exact source of any function/class, all call sites, trait implementations, or a full blast-radius map before rename/delete. Use instead of `rg`/`grep` for symbol searches.
+
+| Action | Purpose |
+|---|---|
+| `read_source` | Extract exact symbol body before editing |
+| `find_usages` | All call/type/field sites across the repo |
+| `find_implementations` | Structs implementing a trait |
+| `blast_radius` | Callers + callees — run before rename/delete |
+| `propagation_checklist` | Exhaustive update checklist for shared types |
+
+#### `cortex_chronos`
+AST snapshot tool for safe refactors. Save a checkpoint before editing, compare after. AST-level diff ignores formatting noise.
+
+| Action | Purpose |
+|---|---|
+| `save_checkpoint` | Snapshot a symbol before editing |
+| `compare_checkpoint` | AST diff between two saved tags |
+| `list_checkpoints` | List all saved checkpoints |
+
+#### `run_diagnostics`
+Run compiler diagnostics (`cargo check` / `tsc` / `gcc`). Returns structured errors (file, line, code, message). Call after any code edit to catch errors before proceeding.
+
+#### `cortex_get_rules`
+Fetch AI coding rules from `.cortex_rules.yml` or `.cortexast.json`. Rules are merged and filtered by file path (frontend/backend/db context). Call at the start of every task in a new project.
+
+#### `cortex_get_capabilities`
+List all file extensions supported by CortexAST, grouped by engine (tree-sitter AST, data/CSV, markup/config, raw text). Use to confirm a file type is supported before calling other tools.
+
+#### `cortex_manage_ast_languages`
+Manage Wasm grammar parsers for non-core languages. Core (always active): rust, typescript, python. Available to add: go, php, cpp, c, c_sharp, java, ruby, dart.
+
+| Action | When |
+|---|---|
+| `status` | List active and downloadable languages |
+| `add` | Download and hot-reload a parser |
+
+#### `cortex_memory_retriever`
+Search past agent decisions in global memory (semantic + keyword hybrid). Call **before** any research or exploration — the answer may already be cached.
+
+#### `cortex_remember`
+Save task outcome to permanent global memory. Call at the **end** of every task. `intent` + `decision` fields (≤200 chars each) power future semantic retrieval.
+
+#### `cortex_list_network`
+List all AI-tracked codebases in the Cortex network. Returns project IDs and paths for use with cross-project (`target_project`) parameters.
+
+#### `cortex_data_explorer`
+Explore tabular (CSV/TSV) or plain-text (log/env/md) files without loading them into the AST pipeline. Preview schemas, filter rows, or grep log files.
+
+---
+
+### ✋ ACT — Code Actions (11 tools)
+
+#### `cortex_act_edit_ast`
+Replace or delete a named symbol (function/class/struct) in any source file. Targets by **name**, not line number — immune to line drift.
+
+```
+Workflow: cortex_symbol_analyzer read_source → cortex_act_edit_ast replace
+```
+
+#### `cortex_act_edit_data_graph`
+**Exclusive tool for structural config edits** on JSON, YAML, and TOML. Uses Tree-sitter + JSONPath — comment-preserving, surgically precise.
+
+> Do NOT use `cortex_patch_file` for JSON/YAML/TOML — use this tool instead.
+
+#### `cortex_patch_file`
+Patch `.env` files (by key) and Markdown docs (by heading). Avoids full-file rewrites for these two specific formats.
+
+| Type | Target format |
+|---|---|
+| `env` | Key name (e.g. `API_KEY`) |
+| `docs` | Heading text (e.g. `Installation`) |
+
+#### `cortex_act_edit_markup`
+Structural edits for Markdown, HTML, and XML. Targets by heading name, element index, or tag/id. Uses Tree-sitter — structure-aware, not regex-based.
+
+#### `cortex_act_sql_surgery`
+Edit DDL (`CREATE TABLE` etc.) in massive SQL dump files without loading the full file. Targeted by statement type and name.
+
+#### `cortex_act_duckdb_query`
+Run SQL against CSV/JSONL/Parquet files on disk via DuckDB. Fast discovery and mutations at low token cost.
+
+#### `cortex_act_shell_exec`
+Run a shell command synchronously and return stdout/stderr. Hard 10-second timeout. For long-running processes use `cortex_act_run_async` instead.
+
+#### `cortex_act_run_async`
+Run a shell command as a background job. Returns immediately with a `job_id`. Poll with `cortex_check_job`. Use for builds, servers, or any command that may exceed 10 seconds.
+
+#### `cortex_check_job`
+Poll a background job (from `cortex_act_run_async`). Returns status (`running`/`done`/`failed`), exit code, duration, and last 20 lines of output.
+
+#### `cortex_kill_job`
+Terminate a background job by ID (SIGTERM). No-op if the job already finished.
+
+#### `cortex_act_batch_execute`
+Execute an array of ANY Cortex tool calls in a single round-trip. Mix AST, Act, and Mesh operations freely. More efficient than sequential calls.
+
+```json
+{
+  "operations": [
+    { "tool_name": "cortex_act_edit_ast",      "parameters": { ... } },
+    { "tool_name": "cortex_act_edit_data_graph", "parameters": { ... } },
+    { "tool_name": "run_diagnostics",           "parameters": { ... } }
+  ]
+}
+```
+
+---
+
+### 🗺 MESH — Cross-Project Operations (4 tools)
+
+#### `cortex_mesh_discover`
+Find and index all related projects in the Cortex ecosystem. Recursively scans a base directory (up to depth 3) looking for folders with both `.git` and `Cargo.toml`.
+
+#### `cortex_mesh_cross_read_interface`
+Peek into another project's public API without opening it in the IDE. Extracts only `pub` signatures from a Rust source file — strips all internal logic to save tokens.
+
+#### `cortex_mesh_remote_shell`
+Run a shell command inside another project's directory and return its stdout/stderr/exit_code. Use for building, testing, or inspecting a sibling project without switching workspace.
+
+#### `cortex_mesh_remote_tool_call`
+Dispatch any Cortex MCP tool call into another project's context. Runs in-process against the target project's root. Use for cross-project code exploration, diagnostics, or memory retrieval.
+
+---
+
+## Tool Routing Quick Reference
+
+| Task | Tool |
+|---|---|
+| Explore new codebase | `cortex_code_explorer` (map_overview) |
+| Read a function before editing | `cortex_symbol_analyzer` (read_source) |
+| Find all usages of a symbol | `cortex_symbol_analyzer` (find_usages) |
+| Edit a function/class/struct | `cortex_act_edit_ast` |
+| Edit JSON / YAML / TOML config | `cortex_act_edit_data_graph` |
+| Edit `.env` key | `cortex_patch_file` (env) |
+| Edit Markdown section | `cortex_patch_file` (docs) or `cortex_act_edit_markup` |
+| Run a quick shell command | `cortex_act_shell_exec` |
+| Run a long build / server | `cortex_act_run_async` + `cortex_check_job` |
+| SQL over CSV/Parquet | `cortex_act_duckdb_query` |
+| Batch multiple edits | `cortex_act_batch_execute` |
+| Check compiler errors | `run_diagnostics` |
+| Search agent memory | `cortex_memory_retriever` |
+| Save task to memory | `cortex_remember` |
+| Explore a sibling project | `cortex_mesh_remote_tool_call` |
+
+---
+
+## Agent Workflow Best Practices
+
+### Start of every task
+```
+1. cortex_memory_retriever   — check if answer is already cached
+2. cortex_get_rules          — fetch project coding rules
+3. cortex_code_explorer      — map_overview to orient
+```
+
+### Before editing any symbol
+```
+1. cortex_symbol_analyzer    — read_source to get exact current code
+2. cortex_chronos            — save_checkpoint for rollback safety
+3. cortex_act_edit_ast       — apply the change
+4. run_diagnostics           — verify no compile errors
+```
+
+### End of every task
+```
+cortex_remember              — persist outcome for future sessions
+```
+
+---
+
+## Development
+
+```bash
+# Build all crates
+cargo build --workspace
+
+# Build only the gateway (production binary)
+cargo build --release -p cortex-mcp
+
+# Run workspace tests
+cargo test --workspace
+
+# Check for errors across all crates
+cargo check --workspace
+
+# Fix edition-2024 warnings automatically
+cargo fix --workspace
+```
+
+### Workspace Structure
+
+```
+cortex-works/
+├── Cargo.toml                  # Workspace root — shared deps, edition = "2024"
+├── crates/
+│   ├── cortex-mcp/             # 🚀 Unified MCP gateway (single binary)
+│   ├── cortex-ast/             # 👁  Code intelligence (AST, memory, vector)
+│   ├── cortex-act/             # ✋ Code actions (editing, shell, DuckDB)
+│   ├── cortex-mesh/            # 🗺  Cross-project mesh router
+│   ├── cortex-db/              # 🗄  Shared SQLite/DuckDB pool
+│   └── cortex-sync/            # 🧠 Global memory daemon + desktop app
+└── apps/
+    ├── cortex-studio/          # Tauri desktop UI
+    └── cortex-sync-ext/        # VS Code extension
+```
+
+---
+
+## Requirements
+
+- **Rust** 1.85+ (`rustup update stable`)
+- **macOS** ARM64 (primary) / Linux x86_64 (supported)
+- No external runtime dependencies — SQLite and DuckDB are statically linked
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE)

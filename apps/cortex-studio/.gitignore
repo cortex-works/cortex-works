@@ -1,0 +1,13 @@
+node_modules/
+/dist/
+/build/
+.env
+.env.local
+.DS_Store
+.cortexast/
+.specstory/
+*.specstory
+chat.json
+
+/src-tauri/target/
+/src-tauri/gen/

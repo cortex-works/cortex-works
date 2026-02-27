@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capabilities for the CortexSync tray application. No WebView is used, so no web-layer permissions are required.",
+  "windows": [],
+  "permissions": []
+}

@@ -1,0 +1,448 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+// ── Constants ──────────────────────────────────────────────────────────────
+
+const API = "http://127.0.0.1:47474";
+
+// ── Types ──────────────────────────────────────────────────────────────────
+
+interface FullSyncProgress {
+  percent:      number;
+  done:         number;
+  total:        number;
+  imported:     number;
+  skipped:      number;
+  elapsed_ms:   number;
+  current_file: string;
+}
+
+interface FullSyncResult {
+  imported:      number;
+  skipped:       number;
+  total_scanned: number;
+  elapsed_ms:    number;
+}
+
+type SyncState =
+  | { status: "idle" }
+  | { status: "running"; progress: FullSyncProgress }
+  | { status: "done"; result: FullSyncResult }
+  | { status: "error"; message: string };
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+function basename(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+function fmtMs(ms: number): string {
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+// ── Icons ──────────────────────────────────────────────────────────────────
+
+const IconFolder = () => (
+  <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+    <path d="M1.5 4.5h5l1.5 2H14.5v7h-13v-9z" />
+  </svg>
+);
+
+const IconTrash = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 4h10M5.5 4V2.5h5V4M6 7v5M10 7v5" />
+  </svg>
+);
+
+const IconSync = ({ spin = false }: { spin?: boolean }) => (
+  <svg className={`w-3.5 h-3.5 ${spin ? "animate-spin" : ""}`} viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1.5 8a6.5 6.5 0 1 0 1.9-4.6L1.5 5.5" />
+    <path d="M1.5 2.5v3h3" />
+  </svg>
+);
+
+const IconCheck = () => (
+  <svg className="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.5 8.5l3.5 3.5 7-7" />
+  </svg>
+);
+
+const IconPlus = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M8 3v10M3 8h10" />
+  </svg>
+);
+
+const IconX = () => (
+  <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none"
+    stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M2 2l8 8M10 2l-8 8" />
+  </svg>
+);
+
+const IconInfo = () => (
+  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <circle cx="8" cy="8" r="6.5" />
+    <path d="M8 7v4.5M8 5v.5" strokeWidth="1.8" />
+  </svg>
+);
+
+// ── Sync status cell ───────────────────────────────────────────────────────
+
+function SyncCell({ state, onTrigger }: {
+  state:     SyncState;
+  onTrigger: () => void;
+}) {
+  if (state.status === "running") {
+    const pct = Math.round(state.progress.percent * 100);
+    return (
+      <div className="flex flex-col gap-1 min-w-0">
+        <div className="flex items-center gap-2">
+          <IconSync spin />
+          <span className="text-[11px] text-zinc-400">
+            {state.progress.imported} imported · {pct}%
+          </span>
+        </div>
+        <div className="h-1 w-full bg-surface-3 rounded-full overflow-hidden">
+          <div
+            className="h-full bg-accent rounded-full transition-all duration-300"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (state.status === "done") {
+    const r = state.result;
+    return (
+      <div className="flex items-center gap-2">
+        <IconCheck />
+        <span className="text-[11px] text-zinc-400">
+          {r.imported} imported, {r.skipped} skipped · {fmtMs(r.elapsed_ms)}
+        </span>
+      </div>
+    );
+  }
+
+  if (state.status === "error") {
+    return (
+      <span className="text-[11px] text-red-400 truncate max-w-[220px]" title={state.message}>
+        {state.message}
+      </span>
+    );
+  }
+
+  // idle
+  return (
+    <button
+      onClick={onTrigger}
+      className="flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-accent transition-colors"
+    >
+      <IconSync />
+      Sync history
+    </button>
+  );
+}
+
+// ── Add-project modal ──────────────────────────────────────────────────────
+
+function AddModal({
+  onClose,
+  onAdd,
+  existing,
+}: {
+  onClose:  () => void;
+  onAdd:    (path: string) => Promise<void>;
+  existing: string[];
+}) {
+  const [value,   setValue]   = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error,   setError]   = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { inputRef.current?.focus(); }, []);
+
+  const submit = async () => {
+    const path = value.trim();
+    if (!path) { setError("Path is required."); return; }
+    if (!path.startsWith("/") && !/^[A-Z]:\\/.test(path)) {
+      setError("Enter an absolute path (e.g. /Users/you/myproject).");
+      return;
+    }
+    if (existing.includes(path)) { setError("Already tracked."); return; }
+    setLoading(true);
+    setError(null);
+    try { await onAdd(path); onClose(); }
+    catch (e: unknown) { setError(String(e)); }
+    finally { setLoading(false); }
+  };
+
+  return (
+    // backdrop
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="w-[480px] bg-surface-1 border border-border rounded-xl shadow-card-hover p-5 flex flex-col gap-4">
+        {/* header */}
+        <div className="flex items-center justify-between">
+          <h2 className="text-[14px] font-semibold text-zinc-100">Add Project</h2>
+          <button onClick={onClose} className="text-zinc-600 hover:text-zinc-300 transition-colors">
+            <IconX />
+          </button>
+        </div>
+
+        {/* input */}
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[11px] text-zinc-500 font-medium uppercase tracking-wider">
+            Absolute path
+          </label>
+          <input
+            ref={inputRef}
+            value={value}
+            onChange={e => setValue(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") submit(); if (e.key === "Escape") onClose(); }}
+            placeholder="/Users/you/myproject"
+            className={[
+              "w-full bg-surface-2 border rounded-md px-3 py-2",
+              "text-[13px] text-zinc-100 placeholder:text-zinc-600",
+              "focus:outline-none focus:ring-1 focus:ring-accent",
+              "transition-colors font-mono",
+              error ? "border-red-500/60" : "border-border hover:border-zinc-600",
+            ].join(" ")}
+          />
+          {error && <p className="text-[11px] text-red-400">{error}</p>}
+          <p className="text-[11px] text-zinc-600">
+            Paste the root directory of the project you want to track.
+          </p>
+        </div>
+
+        {/* actions */}
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 text-[12px] text-zinc-400 hover:text-zinc-200 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={submit}
+            disabled={loading}
+            className={[
+              "flex items-center gap-1.5 px-4 py-1.5 rounded-md text-[12px] font-medium",
+              "bg-accent hover:bg-accent-light text-white transition-colors",
+              loading ? "opacity-60 cursor-not-allowed" : "",
+            ].join(" ")}
+          >
+            {loading ? <IconSync spin /> : <IconPlus />}
+            Add Project
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Main page ──────────────────────────────────────────────────────────────
+
+export default function CodebasesPage() {
+  const [codebases, setCodebases] = useState<string[]>([]);
+  const [loading,   setLoading]   = useState(true);
+  const [showModal, setShowModal] = useState(false);
+  const [syncMap,   setSyncMap]   = useState<Record<string, SyncState>>({});
+
+  const unlistenRef = useRef<Record<string, () => void>>({});
+
+  // ── Fetch list ───────────────────────────────────────────────────────────
+
+  const loadCodebases = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res  = await fetch(`${API}/api/codebases`);
+      const data = await res.json() as string[];
+      setCodebases(data);
+    } catch {
+      setCodebases([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCodebases();
+    return () => {
+      // clean up all sync listeners on unmount
+      Object.values(unlistenRef.current).forEach(fn => fn());
+    };
+  }, [loadCodebases]);
+
+  // ── Add ──────────────────────────────────────────────────────────────────
+
+  const addCodebase = async (path: string) => {
+    const res = await fetch(`${API}/api/codebases`, {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify({ path }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const list = await res.json() as string[];
+    setCodebases(list);
+  };
+
+  // ── Remove ───────────────────────────────────────────────────────────────
+
+  const removeCodebase = async (path: string) => {
+    const res = await fetch(`${API}/api/codebases/remove`, {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify({ path }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const list = await res.json() as string[];
+    setCodebases(list);
+    setSyncMap(m => { const n = { ...m }; delete n[path]; return n; });
+  };
+
+  // ── Full Sync ────────────────────────────────────────────────────────────
+
+  const triggerSync = useCallback(async (path: string) => {
+    // Clean up previous listener for this path if any.
+    unlistenRef.current[path]?.();
+
+    setSyncMap(m => ({ ...m, [path]: {
+      status: "running",
+      progress: { percent: 0, done: 0, total: 0, imported: 0, skipped: 0, elapsed_ms: 0, current_file: "" },
+    }}));
+
+    const unlisten = await listen<FullSyncProgress>("full-sync-progress", e => {
+      setSyncMap(m => ({ ...m, [path]: { status: "running", progress: e.payload } }));
+    });
+    unlistenRef.current[path] = unlisten;
+
+    try {
+      const result = await invoke<FullSyncResult>("full_sync_codebase", { projectFilter: path });
+      setSyncMap(m => ({ ...m, [path]: { status: "done", result } }));
+    } catch (e: unknown) {
+      setSyncMap(m => ({ ...m, [path]: { status: "error", message: String(e) } }));
+    } finally {
+      unlisten();
+      delete unlistenRef.current[path];
+    }
+  }, []);
+
+  // ── Render ───────────────────────────────────────────────────────────────
+
+  return (
+    <div className="flex-1 overflow-y-auto px-8 py-7 min-h-0">
+      {/* ── Header ────────────────────────────────────────────────────────── */}
+      <div className="flex items-start justify-between mb-6">
+        <div>
+          <h1 className="text-xl font-semibold text-zinc-100 tracking-tight">
+            Codebase Manager
+          </h1>
+          <p className="mt-1 text-[13px] text-zinc-500">
+            Opt-in whitelist of projects cortex-studio will track.
+            Events from untracked paths are silently dropped.
+          </p>
+        </div>
+        <button
+          onClick={() => setShowModal(true)}
+          className="flex items-center gap-1.5 px-3.5 py-2 bg-accent hover:bg-accent-light text-white rounded-lg text-[13px] font-medium transition-colors shadow-glow"
+        >
+          <IconPlus />
+          Add Project
+        </button>
+      </div>
+
+      {/* ── Info banner (only when list is empty) ────────────────────────── */}
+      {!loading && codebases.length === 0 && (
+        <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-surface-2 border border-border mb-5 text-[12px] text-zinc-500">
+          <IconInfo />
+          <span>
+            No projects tracked yet. When the list is empty, cortex-studio accepts
+            events from <strong className="text-zinc-400">all valid absolute paths</strong>.
+            Add a project to enable strict whitelist mode.
+          </span>
+        </div>
+      )}
+
+      {/* ── Codebase list ─────────────────────────────────────────────────── */}
+      {loading ? (
+        <div className="flex items-center gap-2 text-zinc-600 text-[13px]">
+          <IconSync spin />
+          Loading…
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {codebases.map(path => {
+            const syncState = syncMap[path] ?? { status: "idle" };
+            return (
+              <div
+                key={path}
+                className="flex items-center gap-3 px-4 py-3 bg-surface-2 border border-border rounded-lg hover:border-zinc-600 transition-colors group"
+              >
+                {/* folder icon */}
+                <span className="text-zinc-600 group-hover:text-accent transition-colors shrink-0">
+                  <IconFolder />
+                </span>
+
+                {/* path info */}
+                <div className="flex-1 min-w-0">
+                  <p className="text-[13px] font-medium text-zinc-200 truncate">
+                    {basename(path)}
+                  </p>
+                  <p className="text-[11px] text-zinc-600 font-mono truncate mt-0.5">
+                    {path}
+                  </p>
+                </div>
+
+                {/* sync status */}
+                <div className="shrink-0 w-[220px]">
+                  <SyncCell
+                    state={syncState}
+                    onTrigger={() => triggerSync(path)}
+                  />
+                </div>
+
+                {/* remove button */}
+                <button
+                  onClick={() => removeCodebase(path)}
+                  title="Remove from tracked list"
+                  className="shrink-0 p-1.5 text-zinc-700 hover:text-red-400 hover:bg-red-400/10 rounded-md transition-colors"
+                >
+                  <IconTrash />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ── Empty-list footer hint ────────────────────────────────────────── */}
+      {!loading && codebases.length > 0 && (
+        <p className="mt-4 text-[11px] text-zinc-700">
+          {codebases.length} project{codebases.length !== 1 ? "s" : ""} tracked ·{" "}
+          Events from other paths are dropped.
+          Remove all projects to return to accept-all mode.
+        </p>
+      )}
+
+      {/* ── Modal ─────────────────────────────────────────────────────────── */}
+      {showModal && (
+        <AddModal
+          onClose={() => setShowModal(false)}
+          onAdd={addCodebase}
+          existing={codebases}
+        />
+      )}
+    </div>
+  );
+}

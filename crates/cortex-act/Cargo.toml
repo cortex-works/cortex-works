@@ -1,0 +1,56 @@
+[package]
+name        = "cortex-act"
+description = "The AI-Native Code Action Backend for LLM agents. Pure Rust MCP server that acts as the 'hands' — executing commands, patching files, and applying surgical code edits."
+keywords    = ["llm", "mcp", "code-action", "rust", "ast"]
+categories  = ["command-line-utilities", "development-tools"]
+
+version.workspace    = true
+edition.workspace    = true
+authors.workspace    = true
+license.workspace    = true
+repository.workspace = true
+
+[lib]
+name = "cortex_act"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cortex-act"
+path = "src/main.rs"
+required-features = ["standalone"]
+
+[dependencies]
+clap.workspace          = true
+serde.workspace         = true
+serde_json.workspace    = true
+anyhow.workspace        = true
+dirs.workspace          = true
+regex.workspace         = true
+toml.workspace          = true
+toml_edit.workspace     = true
+serde_yaml.workspace    = true
+tokio.workspace         = true
+ureq.workspace          = true
+tracing.workspace       = true
+
+# Tree-sitter for AST semantic patching
+tree-sitter.workspace       = true
+tree-sitter-rust.workspace  = true
+tree-sitter-json.workspace  = true
+tree-sitter-yaml.workspace  = true
+tree-sitter-toml.workspace  = true
+tree-sitter-md.workspace    = true
+tree-sitter-html.workspace  = true
+tree-sitter-xml.workspace   = true
+serde_json_path.workspace   = true
+
+# Data layer
+duckdb.workspace    = true
+sqlparser.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+default    = []
+standalone = []

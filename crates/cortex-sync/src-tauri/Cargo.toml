@@ -1,0 +1,34 @@
+[package]
+name    = "cortex_sync_desktop"
+version = "0.5.0"
+edition = "2024"
+
+# ── Tauri requires the lib target only for mobile (iOS/Android).
+# Desktop-only builds just use the default [[bin]].
+# If you ever add mobile targets, uncomment the lines below and add mobile entry points.
+# [lib]
+# name       = "cortex_sync_desktop_lib"
+# crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "cortex_sync_desktop"
+path = "src/main.rs"
+
+# ── Build-time code generation ───────────────────────────────────────────────
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+# ── Runtime dependencies ─────────────────────────────────────────────────────
+[dependencies]
+# Core sync engine (lib target from the sibling crate).
+cortex_sync = { path = ".." }
+
+# Tauri v2 with tray-icon feature enabled.
+tauri = { version = "2", features = ["tray-icon"] }
+
+# anyhow for ergonomic error handling in setup.
+anyhow = "1"
+
+# Note: [profile.*] sections must live in the workspace root Cargo.toml.
+# See /Cargo.toml — the root already defines an opt-level=3 / lto=true release
+# profile that applies to all workspace members including this crate.
