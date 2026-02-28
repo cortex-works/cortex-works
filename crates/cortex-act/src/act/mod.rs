@@ -14,4 +14,5 @@ pub mod memory_retriever;
 pub mod search_exact;
 pub mod semantic_search;
 pub mod shell_exec;
+pub mod skeleton;
 pub mod sql_editor;

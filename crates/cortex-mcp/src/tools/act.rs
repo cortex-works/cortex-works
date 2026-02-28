@@ -293,6 +293,20 @@ pub fn tools() -> Vec<Value> {
                 "required": ["scope", "rule"]
             }
         }),
+        // ── Project Constitution Generator ────────────────────────────────────
+        json!({
+            "name": "cortex_generate_skeleton",
+            "description": "Scan a project and produce an ultra-compressed YAML 'skeleton' containing ONLY struct/class names and function signatures — all bodies, comments, and blank lines are stripped. Use this to get instant architectural understanding of a complex project without consuming massive tokens. Ideal as a 'Project Constitution' before starting a large refactor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string",  "description": "Absolute path to the project root to scan. Defaults to cwd." },
+                    "max_files":    { "type": "integer", "description": "Max source files to include (default 200, hard cap 500)." },
+                    "extensions":   { "type": "array",   "items": {"type": "string"}, "description": "Optional list of file extensions to include (e.g. ['rs', 'ts']). Omit to include all supported types." }
+                },
+                "required": []
+            }
+        }),
     ]
 }
 
