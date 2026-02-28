@@ -46,7 +46,6 @@ serde_json_path.workspace   = true
 
 # Data layer
 sqlparser.workspace = true
-duckdb.workspace     = true   # required by data_query.rs (cortex_act_duckdb_query tool)
 
 # Memory retriever + One-Shot RAG
 cortex-db  = { path = "../cortex-db" }

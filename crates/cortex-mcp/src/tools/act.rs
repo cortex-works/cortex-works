@@ -16,7 +16,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_act_edit_data_graph",
     "cortex_act_edit_markup",
     "cortex_act_sql_surgery",
-    "cortex_act_duckdb_query",
     "cortex_act_shell_exec",
     "cortex_act_batch_execute",
     "cortex_memory_retriever",
@@ -185,20 +184,7 @@ pub fn tools() -> Vec<Value> {
                 "required": ["file", "edits"]
             }
         }),
-        // ── DuckDB Query ──────────────────────────────────────────────────
-        json!({
-            "name": "cortex_act_duckdb_query",
-            "description": "Run SQL against CSV/JSONL/Parquet on disk via DuckDB for fast discovery and mutations at low token cost.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file":           { "type": "string", "description": "Abs path to data file." },
-                    "query":          { "type": "string", "description": "Discovery query (e.g. 'SELECT * FROM data LIMIT 5')." },
-                    "mutation_query": { "type": "string", "description": "Mutation query using safe-swap." }
-                },
-                "required": ["file", "query"]
-            }
-        }),
+
         // ── Synchronous Shell Exec ────────────────────────────────────────
         json!({
             "name": "cortex_act_shell_exec",

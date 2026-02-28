@@ -2,7 +2,6 @@ pub mod auto_healer;
 pub mod batch_executor;
 pub mod config_patcher;
 pub mod data_editor;
-pub mod data_query;
 pub mod dispatch;
 pub mod docs_patcher;
 pub mod editor;

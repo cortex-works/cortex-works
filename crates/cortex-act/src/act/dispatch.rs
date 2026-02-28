@@ -8,7 +8,6 @@
 //!   * `batch_executor.rs` – calls in a loop, collects per-op results
 
 use serde_json::{Value, json};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Dispatch a single tool call.
 ///
@@ -287,28 +286,6 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .map_err(|e| format!("cortex_act_sql_surgery failed: {}", e))
         }
 
-        // ── DuckDB Query ──────────────────────────────────────────────────
-        "cortex_act_duckdb_query" => {
-            let file_str = req_str!("file");
-            let query = req_str!("query");
-            let mut_query = args.get("mutation_query").and_then(|v| v.as_str());
-            let file_path = std::path::Path::new(file_str);
-
-            // Wrap in catch_unwind so a DuckDB internal abort cannot kill the MCP server.
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                crate::act::data_query::run_duckdb_query(file_path, query, mut_query)
-            }));
-
-            match result {
-                Ok(Ok(res)) => Ok(res),
-                Ok(Err(e)) => Err(format!("cortex_act_duckdb_query failed: {}", e)),
-                Err(_panic) => Err(
-                    "cortex_act_duckdb_query: DuckDB panicked — check query syntax and file path"
-                        .to_string(),
-                ),
-            }
-        }
-
         // ── Synchronous Shell Exec ────────────────────────────────────────
         "cortex_act_shell_exec" => {
             let command = req_str!("command");
@@ -346,7 +323,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
              cortex_act_run_async, cortex_check_job, cortex_kill_job, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
-             cortex_act_duckdb_query, cortex_act_shell_exec, cortex_act_batch_execute, \
+             cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
              cortex_learn_rule, cortex_generate_skeleton, cortex_write_file",
             other

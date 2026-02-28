@@ -1,34 +1,36 @@
-use std::io::{BufRead, Write};
-use serde_json::{json, Value};
 use anyhow::Result;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
 
 mod act;
 
 fn main() -> Result<()> {
     let mut server = McpServer::default();
-    let stdin  = std::io::stdin();
+    let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
 
     for line in stdin.lock().lines() {
         let line = line?;
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
 
         let msg: Value = match serde_json::from_str(&line) {
-            Ok(v)  => v,
+            Ok(v) => v,
             Err(_) => continue,
         };
 
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let id     = msg.get("id").cloned().unwrap_or(Value::Null);
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let params = msg.get("params").cloned().unwrap_or(json!({}));
 
         let response = match method {
-            "initialize"         => server.initialize(id, &params),
-            "tools/list"         => server.tools_list(id),
-            "tools/call"         => server.tool_call(id, &params),
+            "initialize" => server.initialize(id, &params),
+            "tools/list" => server.tools_list(id),
+            "tools/call" => server.tool_call(id, &params),
             "notifications/initialized" | "notifications/cancelled" => continue,
-            _                    => json!({
+            _ => json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "error": { "code": -32601, "message": format!("Method not found: {}", method) }
@@ -281,23 +283,30 @@ impl McpServer {
         let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
 
-        let ok  = |text: String| json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{"type":"text","text": text}], "isError": false } });
-        let err = |msg:  String| json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{"type":"text","text": msg}],  "isError": true  } });
+        let ok = |text: String| json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{"type":"text","text": text}], "isError": false } });
+        let err = |msg: String| json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{"type":"text","text": msg}],  "isError": true  } });
 
         // ── Batch execute: run multiple tools in one call ──────────────────
         if name == "cortex_act_batch_execute" {
             let ops_val = match args.get("operations").and_then(|v| v.as_array()) {
                 Some(a) => a.clone(),
-                None    => return err("'operations' array required".to_string()),
+                None => return err("'operations' array required".to_string()),
             };
             let mut operations = Vec::new();
             for op in &ops_val {
-                let tool_name  = op.get("tool_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let tool_name = op
+                    .get("tool_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let parameters = op.get("parameters").cloned().unwrap_or_else(|| json!({}));
                 if tool_name.is_empty() {
                     return err("Each operation must have a 'tool_name'".to_string());
                 }
-                operations.push(crate::act::batch_executor::BatchOp { tool_name, parameters });
+                operations.push(crate::act::batch_executor::BatchOp {
+                    tool_name,
+                    parameters,
+                });
             }
             let summary = crate::act::batch_executor::execute_batch(operations);
             return ok(serde_json::to_string(&summary).unwrap_or_default());
@@ -306,7 +315,7 @@ impl McpServer {
         // ── All other tools: unified single-tool dispatch ──────────────────
         match crate::act::dispatch::execute_single(name, &args) {
             Ok(text) => ok(text),
-            Err(e)   => err(e),
+            Err(e) => err(e),
         }
     }
 }
