@@ -247,7 +247,7 @@ fn main() -> anyhow::Result<()> {
                             "uri":         "cortex://mesh/project_map",
                             "name":        "Cortex Mesh Project Map",
                             "mimeType":    "application/json",
-                            "description": "A real-time map of all sibling repositories/projects available in the current workspace. Use this to know which projects you can target with cortex_mesh_remote_shell or cortex_mesh_remote_tool_call."
+                            "description": "A real-time map of all sibling repositories/projects available in the current workspace. Use this to know which projects you can target with cortex_act_shell_exec (with cwd) or cortex_mesh_remote_tool_call."
                         },
                         {
                             "uri":         "cortex://memory/recent",

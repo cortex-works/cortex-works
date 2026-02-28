@@ -1,12 +1,11 @@
 //! cortex-mesh tool schemas and name registry.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Every cortex-mesh tool name.
 pub const TOOL_NAMES: &[&str] = &[
     "cortex_mesh_discover",
     "cortex_mesh_cross_read_interface",
-    "cortex_mesh_remote_shell",
     "cortex_mesh_remote_tool_call",
     "cortex_mesh_track_project",
     "cortex_mesh_refresh_map",
@@ -50,29 +49,6 @@ pub fn tools() -> Vec<Value> {
                     }
                 },
                 "required": ["target_project_path", "file_path"]
-            }
-        }),
-        json!({
-            "name": "cortex_mesh_remote_shell",
-            "description": "Run a shell command inside another project's directory and return its stdout/stderr/exit_code. Use this to build, test, lint, or inspect a sibling project without switching workspace. Runs via `sh -c` in the target directory.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "target_project": {
-                        "type": "string",
-                        "description": "Absolute path to the root directory of the target project."
-                    },
-                    "command": {
-                        "type": "string",
-                        "description": "Shell command to execute (e.g., 'cargo check 2>&1 | tail -20', 'git log --oneline -5')."
-                    },
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": "Maximum seconds to wait for the command to complete (default 60).",
-                        "default": 60
-                    }
-                },
-                "required": ["target_project", "command"]
             }
         }),
         json!({

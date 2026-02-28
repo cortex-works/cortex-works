@@ -9,12 +9,12 @@ pub mod act;
 pub mod mesh;
 
 use cortexast::server::ServerState;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ─── Combined tools/list ──────────────────────────────────────────────────────
 
-/// Return the merged tool schema array for all 28 tools.
-/// Order: cortex-ast (11) · cortex-act (11) · cortex-mesh (6)
+/// Return the merged tool schema array for all 33 tools.
+/// Order: cortex-ast (11) · cortex-act (17) · cortex-mesh (5)
 pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
     let ast_resp = ast_state.tool_list(Value::Null);
     let mut all = ast_resp["result"]["tools"]
@@ -39,14 +39,17 @@ pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
 ///   routable here (they are handled one level up to avoid infinite recursion).
 /// * For cortex-ast tools, the full JSON-RPC response from `ServerState::tool_call`
 ///   is unwrapped to its inner text content.
-pub fn execute_tool(ast_state: &mut ServerState, name: &str, args: &Value) -> Result<String, String> {
+pub fn execute_tool(
+    ast_state: &mut ServerState,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     // ── cortex-act tools ──────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         return cortex_act::act::dispatch::execute_single(name, args);
     }
 
-    // ── cortex-mesh tools (simple 2: discover + cross_read) ───────────────
-    // remote_shell is also fine to dispatch directly here.
+    // ── cortex-mesh tools ─────────────────────────────────────────────────
     if mesh::TOOL_NAMES.contains(&name) {
         return cortex_mesh::dispatch(name, args);
     }
@@ -70,9 +73,7 @@ pub fn execute_tool(ast_state: &mut ServerState, name: &str, args: &Value) -> Re
         .and_then(|arr| arr.first())
         .and_then(|c| c["text"].as_str())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            serde_json::to_string(&resp["result"]).unwrap_or_default()
-        });
+        .unwrap_or_else(|| serde_json::to_string(&resp["result"]).unwrap_or_default());
 
     if resp["result"]["isError"].as_bool().unwrap_or(false) {
         return Err(text);
@@ -97,11 +98,11 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     // means AST + Act + Mesh tools can all be mixed in a single batch request.
     if name == "cortex_act_batch_execute" {
         let id2 = id.clone();
-        let ok  = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
         let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2,"result":{"content":[{"type":"text","text":e}],"isError":true} });
         let ops = match args.get("operations").and_then(|v| v.as_array()) {
             Some(a) => a.clone(),
-            None    => return err("'operations' array required".into()),
+            None => return err("'operations' array required".into()),
         };
         // For loop (not iter().map) — `execute_tool` takes `&mut ast_state`
         // which can't be captured by a FnMut closure called multiple times.
@@ -110,7 +111,8 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
             let tname = op.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
             let targs = op.get("parameters").cloned().unwrap_or_else(|| json!({}));
             let r = execute_tool(ast_state, tname, &targs);
-            results.push(json!({ "tool": tname, "ok": r.is_ok(), "output": r.unwrap_or_else(|e| e) }));
+            results
+                .push(json!({ "tool": tname, "ok": r.is_ok(), "output": r.unwrap_or_else(|e| e) }));
         }
         return ok(serde_json::to_string(&results).unwrap_or_default());
     }
@@ -122,7 +124,7 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     // 100× faster than IPC and zero extra RAM.
     if name == "cortex_mesh_remote_tool_call" {
         let id2 = id.clone();
-        let ok  = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
         let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2,"result":{"content":[{"type":"text","text":e}],"isError":true} });
         let target = match args["target_project_path"].as_str() {
             Some(t) if !t.is_empty() => t.to_string(),
@@ -140,7 +142,7 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
                 .or_insert_with(|| Value::String(target.clone()));
         }
         return match execute_tool(ast_state, &tool_name, &enriched) {
-            Ok(t)  => ok(t),
+            Ok(t) => ok(t),
             Err(e) => err(format!("[remote:{target}] {e}")),
         };
     }
@@ -148,10 +150,10 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     // ── cortex-act tools ─────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         let id2 = id.clone();
-        let ok  = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
         let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2,"result":{"content":[{"type":"text","text":e}],"isError":true} });
         return match cortex_act::act::dispatch::execute_single(name, &args) {
-            Ok(t)  => ok(t),
+            Ok(t) => ok(t),
             Err(e) => err(e),
         };
     }
@@ -159,10 +161,10 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     // ── cortex-mesh tools ────────────────────────────────────────────────
     if mesh::TOOL_NAMES.contains(&name) {
         let id2 = id.clone();
-        let ok  = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
         let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2,"result":{"content":[{"type":"text","text":e}],"isError":true} });
         return match cortex_mesh::dispatch(name, &args) {
-            Ok(t)  => ok(t),
+            Ok(t) => ok(t),
             Err(e) => err(e),
         };
     }
@@ -172,4 +174,3 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     // return that consumed `id` (each if-block has its own `id2 = id.clone()`).
     ast_state.tool_call(id, params)
 }
-

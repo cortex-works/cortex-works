@@ -22,6 +22,9 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_memory_retriever",
     "cortex_semantic_code_search",
     "cortex_search_exact",
+    "cortex_learn_rule",
+    "cortex_generate_skeleton",
+    "cortex_write_file",
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -199,7 +202,7 @@ pub fn tools() -> Vec<Value> {
         // ── Synchronous Shell Exec ────────────────────────────────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout (default 10 s). For long-running builds use cortex_act_run_async instead.",
+            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout (default 10 s). Use `cwd` to target any directory including sibling projects — this replaces the need for cortex_mesh_remote_shell. For long-running builds use cortex_act_run_async instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -223,7 +226,7 @@ pub fn tools() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "tool_name":  { "type": "string", "description": "Any Cortex tool name (e.g. 'cortex_act_edit_ast', 'cortex_code_explorer', 'cortex_mesh_remote_shell')." },
+                                "tool_name":  { "type": "string", "description": "Any Cortex tool name (e.g. 'cortex_act_edit_ast', 'cortex_code_explorer', 'cortex_mesh_remote_tool_call')." },
                                 "parameters": { "type": "object", "description": "Parameters for the tool." }
                             },
                             "required": ["tool_name", "parameters"]
@@ -296,7 +299,7 @@ pub fn tools() -> Vec<Value> {
         // ── Project Constitution Generator ────────────────────────────────────
         json!({
             "name": "cortex_generate_skeleton",
-            "description": "Scan a project and produce an ultra-compressed YAML 'skeleton' containing ONLY struct/class names and function signatures — all bodies, comments, and blank lines are stripped. Use this to get instant architectural understanding of a complex project without consuming massive tokens. Ideal as a 'Project Constitution' before starting a large refactor.",
+            "description": "Scan a project and produce an ultra-compressed YAML 'skeleton' containing ONLY struct/class names and function signatures — all bodies, comments, and blank lines are stripped. Use this to get instant architectural understanding of a complex project without consuming massive tokens. Ideal as a 'Project Constitution' before starting a large refactor. Symbols tagged <INCOMPLETE> or <MOCK> are orphan-tracked by the indexer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -305,6 +308,19 @@ pub fn tools() -> Vec<Value> {
                     "extensions":   { "type": "array",   "items": {"type": "string"}, "description": "Optional list of file extensions to include (e.g. ['rs', 'ts']). Omit to include all supported types." }
                 },
                 "required": []
+            }
+        }),
+        // ── Write File ────────────────────────────────────────────────────────
+        json!({
+            "name": "cortex_write_file",
+            "description": "Write content to a file, creating parent directories automatically. Use for creating new files from scratch without shell-escaping risks. For editing existing files use cortex_act_edit_ast or cortex_act_edit_markup instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Absolute or cwd-relative path to the file to write." },
+                    "content":   { "type": "string", "description": "Full content to write. Overwrites existing file." }
+                },
+                "required": ["file_path", "content"]
             }
         }),
     ]
