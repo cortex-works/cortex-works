@@ -1,5 +1,4 @@
 use anyhow::Result;
-use model2vec_rs::model::StaticModel;
 use serde_json::json;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -11,9 +10,7 @@ use crate::inspector::{
     propagation_checklist, read_symbol_with_options, render_skeleton, repo_map_with_filter,
     run_diagnostics,
 };
-use crate::memory::{hybrid_search, MemoryStore};
-use crate::rules::get_merged_rules;
-use crate::scanner::{scan_workspace, ScanOptions};
+use crate::scanner::{ScanOptions, scan_workspace};
 use crate::slicer::{slice_paths_to_xml, slice_to_xml};
 use crate::vector_store::{CodebaseIndex, IndexJob};
 use rayon::prelude::*;
@@ -98,19 +95,21 @@ fn get_network_map() -> Result<serde_json::Value, String> {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_default();
-    
+
     // Path for CortexSync codebases config
-    let config_path = PathBuf::from(home).join(".cortexast").join("codebases.json");
+    let config_path = PathBuf::from(home)
+        .join(".cortexast")
+        .join("codebases.json");
 
     if !config_path.exists() {
-        return Err("Network map configuration not found at ~/.cortexast/codebases.json.".to_string());
+        return Err(
+            "Network map configuration not found at ~/.cortexast/codebases.json.".to_string(),
+        );
     }
 
     match std::fs::read_to_string(&config_path) {
-        Ok(contents) => {
-            serde_json::from_str::<serde_json::Value>(&contents)
-                .map_err(|e| format!("Failed to parse network map JSON: {}", e))
-        }
+        Ok(contents) => serde_json::from_str::<serde_json::Value>(&contents)
+            .map_err(|e| format!("Failed to parse network map JSON: {}", e)),
         Err(e) => Err(format!("Failed to read network map: {}", e)),
     }
 }
@@ -251,20 +250,30 @@ impl ServerState {
         let base_root = self.repo_root_from_params(params)?;
 
         // 2. Check for Omni-AST `target_project` override
-        if let Some(target_proj_str) = params.get("target_project").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            
+        if let Some(target_proj_str) = params
+            .get("target_project")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             // 3. Load Whitelist
             let network_map = get_network_map()?;
-            let codebases = network_map.as_array()
+            let codebases = network_map
+                .as_array()
                 .or_else(|| network_map.get("codebases").and_then(|v| v.as_array()))
                 .ok_or_else(|| "Invalid network map format: missing codebase array.".to_string())?;
 
             // 4. Resolve by ID first, then fallback to match absolute path
             let mut resolved_path = None;
             for codebase in codebases {
-                let id = codebase.get("id").and_then(|v| v.as_str()).unwrap_or_default();
-                let path = codebase.get("path").and_then(|v| v.as_str()).unwrap_or_default();
-                
+                let id = codebase
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let path = codebase
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+
                 if target_proj_str == id || target_proj_str == path {
                     resolved_path = Some(PathBuf::from(path));
                     break;
@@ -274,14 +283,19 @@ impl ServerState {
             // 5. Enforce Security Constraints
             let override_path = match resolved_path {
                 Some(p) => p,
-                None => return Err(format!(
-                    "CRITICAL: Omni-AST target_project '{}' is NOT in the approved network map whitelist. Access denied.",
-                    target_proj_str
-                )),
+                None => {
+                    return Err(format!(
+                        "CRITICAL: Omni-AST target_project '{}' is NOT in the approved network map whitelist. Access denied.",
+                        target_proj_str
+                    ));
+                }
             };
 
             if !override_path.exists() {
-                return Err(format!("CRITICAL: Omni-AST target_project path does not exist on disk: '{}'", override_path.display()));
+                return Err(format!(
+                    "CRITICAL: Omni-AST target_project path does not exist on disk: '{}'",
+                    override_path.display()
+                ));
             }
 
             return Ok(override_path);
@@ -392,33 +406,7 @@ impl ServerState {
                             "required": ["repoPath"]
                         }
                     },
-                    {
-                        "name": "cortex_memory_retriever",
-                        "description": "Search past agent decisions in global memory (semantic + keyword hybrid). Call BEFORE any research or exploration — the answer may already be cached. Returns ranked entries: intent, decision, tags, files_touched.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "query": { "type": "string", "description": "Natural-language search query." },
-                                "top_k": { "type": "integer", "description": "Max results. Default 5.", "default": 5 },
-                                "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter by tags (case-insensitive)." },
-                                "project_path": { "type": "string", "description": "Filter to entries matching this project path substring." },
-                                "max_chars": { "type": "integer", "description": "Max output chars. Default 8000." }
-                            },
-                            "required": ["query"]
-                        }
-                    },
-                    {
-                        "name": "cortex_get_rules",
-                        "description": "Fetch codebase AI rules for the current context. Returns merged rules filtered by file_path (frontend/backend/db context). Call before starting any task in a new project.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "project_path": { "type": "string", "description": "Abs path to project workspace. Locates .cortexast.json / .cortex_rules.yml." },
-                                "file_path": { "type": "string", "description": "Current file path for context filtering (frontend/backend/db). Rules apply to whole task scope." }
-                            },
-                            "required": ["project_path"]
-                        }
-                    },
+
                     {
                         "name": "cortex_remember",
                         "description": "Save task outcome to permanent global memory. Call at END of every task. intent+decision must be ≤200 chars each. For long artifacts write a file first and pass path via heavy_artifacts.",
@@ -446,14 +434,7 @@ impl ServerState {
                             "required": ["intent", "decision"]
                         }
                     },
-                    {
-                        "name": "cortex_list_network",
-                        "description": "List all AI-tracked codebases (CortexSync network). Use to discover target_project IDs for cross-project operations.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {}
-                        }
-                    },
+
                     {
                         "name": "cortex_manage_ast_languages",
                         "description": "Manage Wasm grammar parsers for non-core languages. Core (always active): rust, typescript, python. Call status to see active/available languages. Call add with languages[] to download and hot-reload parsers from GitHub tree-sitter releases. Available: go, php, cpp, c, c_sharp, java, ruby, dart.",
@@ -554,21 +535,28 @@ impl ServerState {
                     .trim();
                 match action {
                     "status" => {
-                        let active = crate::inspector::exported_language_config().read().unwrap().active_languages();
-                        let available_to_download = vec!["go", "php", "ruby", "java", "c", "cpp", "c_sharp", "dart"];
+                        let active = crate::inspector::exported_language_config()
+                            .read()
+                            .unwrap()
+                            .active_languages();
+                        let available_to_download =
+                            vec!["go", "php", "ruby", "java", "c", "cpp", "c_sharp", "dart"];
                         ok(serde_json::to_string(&json!({
                             "active": active,
                             "available_to_download": available_to_download
-                        })).unwrap_or_default())
+                        }))
+                        .unwrap_or_default())
                     }
                     "add" => {
                         let mut loaded_langs = Vec::new();
                         let mut failed_langs = Vec::new();
-                        
+
                         let mut exts_to_invalidate = Vec::new();
-                        
+
                         if let Some(arr) = args.get("languages").and_then(|v| v.as_array()) {
-                            let mut cfg = crate::inspector::exported_language_config().write().unwrap();
+                            let mut cfg = crate::inspector::exported_language_config()
+                                .write()
+                                .unwrap();
                             for item in arr {
                                 if let Some(lang) = item.as_str() {
                                     if cfg.active_languages().contains(&lang.to_string()) {
@@ -578,10 +566,14 @@ impl ServerState {
                                     match cfg.add_wasm_driver(lang) {
                                         Ok(_) => {
                                             loaded_langs.push(lang.to_string());
-                                            exts_to_invalidate.extend(cfg.extensions_for_language(lang));
+                                            exts_to_invalidate
+                                                .extend(cfg.extensions_for_language(lang));
                                         }
                                         Err(e) => {
-                                            eprintln!("Failed to add wasm driver for {}: {}", lang, e);
+                                            eprintln!(
+                                                "Failed to add wasm driver for {}: {}",
+                                                lang, e
+                                            );
                                             failed_langs.push(lang.to_string());
                                         }
                                     }
@@ -593,12 +585,20 @@ impl ServerState {
 
                         let mut invalidated = 0;
                         if !exts_to_invalidate.is_empty() {
-                            let repo_root = self.resolve_target_project(&args).unwrap_or_else(|_| std::env::current_dir().unwrap());
+                            let repo_root = self
+                                .resolve_target_project(&args)
+                                .unwrap_or_else(|_| std::env::current_dir().unwrap());
                             let cortex_dir = repo_root.join(".cortexast");
                             let db_dir = cortex_dir.join("db");
                             if db_dir.exists() {
-                                if let Ok(mut index) = crate::vector_store::CodebaseIndex::open(&repo_root, &db_dir, "nomic-embed-text", 60) {
-                                    let refs: Vec<&str> = exts_to_invalidate.iter().map(|s| s.as_str()).collect();
+                                if let Ok(mut index) = crate::vector_store::CodebaseIndex::open(
+                                    &repo_root,
+                                    &db_dir,
+                                    "nomic-embed-text",
+                                    60,
+                                ) {
+                                    let refs: Vec<&str> =
+                                        exts_to_invalidate.iter().map(|s| s.as_str()).collect();
                                     invalidated = index.invalidate_extensions(&refs);
                                 }
                             }
@@ -615,13 +615,7 @@ impl ServerState {
                     _ => err("Invalid action. Must be 'status' or 'add'.".to_string()),
                 }
             }
-            // ── CortexAct tools have been migrated to the standalone cortex-act binary ──
-            "cortex_list_network" => {
-                match get_network_map() {
-                    Ok(json_data) => ok(serde_json::to_string(&json_data).unwrap_or_default()),
-                    Err(e) => err(e),
-                }
-            }
+
             "cortex_code_explorer" => {
                 let action = args
                     .get("action")
@@ -630,8 +624,12 @@ impl ServerState {
                     .trim();
                 match action {
                     "map_overview" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
-                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str()) else {
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
+                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str())
+                        else {
                             return err(
                                 "Error: action 'map_overview' requires the 'target_dir' parameter (e.g. '.' for the whole repo). \
                                 Please call cortex_code_explorer again with action='map_overview' and target_dir='.'.".to_string()
@@ -643,7 +641,10 @@ impl ServerState {
                             .map(|s| s.trim())
                             .filter(|s| !s.is_empty());
                         let max_chars = Some(max_chars);
-                        let ignore_gitignore = args.get("ignore_gitignore").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let ignore_gitignore = args
+                            .get("ignore_gitignore")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
                         let exclude_dirs: Vec<String> = args
                             .get("exclude")
                             .and_then(|v| v.as_array())
@@ -681,13 +682,22 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             ));
                         }
 
-                        match repo_map_with_filter(&target_dir, search_filter, max_chars, ignore_gitignore, &exclude_dirs) {
+                        match repo_map_with_filter(
+                            &target_dir,
+                            search_filter,
+                            max_chars,
+                            ignore_gitignore,
+                            &exclude_dirs,
+                        ) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("repo_map failed: {e}")),
                         }
                     }
                     "deep_slice" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         let Some(target_str) = args.get("target").and_then(|v| v.as_str()) else {
                             return err(
                                 "Error: action 'deep_slice' requires the 'target' parameter \
@@ -720,9 +730,8 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                         let fname_str = fname.to_string_lossy();
                                         if fname_str.to_ascii_lowercase().contains(&stem) {
                                             if let Ok(rel) = e.path().strip_prefix(&repo_root) {
-                                                suggestions.push(
-                                                    rel.to_string_lossy().replace('\\', "/")
-                                                );
+                                                suggestions
+                                                    .push(rel.to_string_lossy().replace('\\', "/"));
                                             }
                                         }
                                     }
@@ -751,8 +760,14 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             }
                         }
 
-                        let budget_tokens = args.get("budget_tokens").and_then(|v| v.as_u64()).unwrap_or(32_000) as usize;
-                        let skeleton_only = args.get("skeleton_only").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let budget_tokens = args
+                            .get("budget_tokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(32_000) as usize;
+                        let skeleton_only = args
+                            .get("skeleton_only")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
                         let mut cfg = load_config(&repo_root);
 
                         // Merge per-call exclude dirs into config so build_scan_options picks them up.
@@ -766,7 +781,10 @@ Please correct your target_dir (or pass repoPath explicitly).",
 
                         // `single_file=true` bypasses all vector search — returns exactly the
                         // target file/dir without any semantic cross-file expansion.
-                        let single_file = args.get("single_file").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let single_file = args
+                            .get("single_file")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
 
                         // `only_dir` scopes vector-search candidates to a subdirectory (poly-repo
                         // support). When combined with `query=`, prevents cross-module spill.
@@ -778,16 +796,33 @@ Please correct your target_dir (or pass repoPath explicitly).",
 
                         // Optional vector search query (skipped when single_file=true).
                         if !single_file {
-                            if let Some(q) = args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                                let query_limit = args.get("query_limit").and_then(|v| v.as_u64()).map(|n| n as usize);
-                                match self.run_query_slice(&repo_root, &target, only_dir_path.as_deref(), q, query_limit, budget_tokens, skeleton_only, &cfg) {
+                            if let Some(q) = args
+                                .get("query")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
+                                let query_limit = args
+                                    .get("query_limit")
+                                    .and_then(|v| v.as_u64())
+                                    .map(|n| n as usize);
+                                match self.run_query_slice(
+                                    &repo_root,
+                                    &target,
+                                    only_dir_path.as_deref(),
+                                    q,
+                                    query_limit,
+                                    budget_tokens,
+                                    skeleton_only,
+                                    &cfg,
+                                ) {
                                     Ok(xml) => return ok(xml),
                                     Err(e) => return err(format!("query slice failed: {e}")),
                                 }
                             }
                         }
 
-                        match slice_to_xml(&repo_root, &target, budget_tokens, &cfg, skeleton_only) {
+                        match slice_to_xml(&repo_root, &target, budget_tokens, &cfg, skeleton_only)
+                        {
                             Ok((xml, _meta)) => ok(xml),
                             Err(e) => err(format!("slice failed: {e}")),
                         }
@@ -807,7 +842,10 @@ Please correct your target_dir (or pass repoPath explicitly).",
                     .trim();
                 match action {
                     "read_source" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         let Some(p) = args.get("path").and_then(|v| v.as_str()) else {
                             return err(
                                 "Error: action 'read_source' requires both 'path' (source file containing the symbol) \
@@ -817,16 +855,23 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             );
                         };
                         let abs = resolve_path(&repo_root, p);
-                        let skeleton_only = args.get("skeleton_only").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let skeleton_only = args
+                            .get("skeleton_only")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
 
                         // Multi-symbol batching: symbol_names: ["A", "B", ...]
                         if let Some(arr) = args.get("symbol_names").and_then(|v| v.as_array()) {
                             let mut out_parts: Vec<String> = Vec::new();
                             for v in arr {
-                                let Some(sym) = v.as_str().filter(|s| !s.trim().is_empty()) else { continue };
+                                let Some(sym) = v.as_str().filter(|s| !s.trim().is_empty()) else {
+                                    continue;
+                                };
                                 match read_symbol_with_options(&abs, sym, skeleton_only, None) {
                                     Ok(s) => out_parts.push(s),
-                                    Err(e) => out_parts.push(format!("// ERROR reading `{sym}`: {e}")),
+                                    Err(e) => {
+                                        out_parts.push(format!("// ERROR reading `{sym}`: {e}"))
+                                    }
                                 }
                             }
                             if out_parts.is_empty() {
@@ -846,15 +891,22 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 For batch extraction of multiple symbols from the same file, use symbol_names=['A','B'] instead.".to_string()
                             );
                         };
-                        let instance_index = args.get("instance_index").and_then(|v| v.as_u64()).map(|n| n as usize);
+                        let instance_index = args
+                            .get("instance_index")
+                            .and_then(|v| v.as_u64())
+                            .map(|n| n as usize);
                         match read_symbol_with_options(&abs, sym, skeleton_only, instance_index) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("read_symbol failed: {e}")),
                         }
                     }
                     "find_usages" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
-                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str()) else {
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
+                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str())
+                        else {
                             return err(
                                 "Error: action 'find_usages' requires both 'symbol_name' and 'target_dir'. You omitted 'target_dir'. \
                                 Use '.' to search the entire repo. \
@@ -874,8 +926,12 @@ Please correct your target_dir (or pass repoPath explicitly).",
                         }
                     }
                     "find_implementations" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
-                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str()) else {
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
+                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str())
+                        else {
                             return err(
                                 "Error: action 'find_implementations' requires both 'symbol_name' and 'target_dir'. You omitted 'target_dir'. \
                                 Use '.' to search the entire repo. \
@@ -895,8 +951,12 @@ Please correct your target_dir (or pass repoPath explicitly).",
                         }
                     }
                     "blast_radius" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
-                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str()) else {
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
+                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str())
+                        else {
                             return err(
                                 "Error: action 'blast_radius' requires both 'symbol_name' and 'target_dir'. You omitted 'target_dir'. \
                                 Use '.' to search the entire repo. \
@@ -916,17 +976,32 @@ Please correct your target_dir (or pass repoPath explicitly).",
                         }
                     }
                     "propagation_checklist" => {
-                        let repo_root = match self.resolve_target_project(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         // Legacy mode: changed_path checklist (if provided).
-                        if let Some(changed_path) = args.get("changed_path").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                        if let Some(changed_path) = args
+                            .get("changed_path")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                        {
                             let abs = resolve_path(&repo_root, changed_path);
-                            let max_symbols = args.get("max_symbols").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+                            let max_symbols =
+                                args.get("max_symbols")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(20) as usize;
 
                             let mut out = String::new();
                             out.push_str("Propagation checklist\n");
                             out.push_str(&format!("Changed: {}\n\n", abs.display()));
 
-                            let ext = abs.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                            let ext = abs
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
                             if ext == "proto" {
                                 let raw = std::fs::read_to_string(&abs);
                                 if let Ok(text) = raw {
@@ -972,9 +1047,15 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 Alternatively, pass 'changed_path' (path to a .proto or contract file) for legacy file-based mode.".to_string()
                             );
                         };
-                        let target_str = args.get("target_dir").and_then(|v| v.as_str()).unwrap_or(".");
+                        let target_str = args
+                            .get("target_dir")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(".");
                         let target_dir = resolve_path(&repo_root, target_str);
-                        let ignore_gitignore = args.get("ignore_gitignore").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let ignore_gitignore = args
+                            .get("ignore_gitignore")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
 
                         // `only_dir` overrides `target_dir` — scopes scan to a single microservice
                         // directory in poly-repo setups without changing the default API surface.
@@ -1022,7 +1103,10 @@ Please correct your target_dir (or pass repoPath explicitly).",
                     .trim();
                 match action {
                     "save_checkpoint" => {
-                        let repo_root = match self.repo_root_from_params(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.repo_root_from_params(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         let cfg = load_config(&repo_root);
                         let Some(p) = args.get("path").and_then(|v| v.as_str()) else {
                             return err(
@@ -1052,7 +1136,10 @@ Please correct your target_dir (or pass repoPath explicitly).",
                         }
                     }
                     "list_checkpoints" => {
-                        let repo_root = match self.repo_root_from_params(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.repo_root_from_params(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         let cfg = load_config(&repo_root);
                         let namespace = args.get("namespace").and_then(|v| v.as_str());
                         match list_checkpoints(&repo_root, &cfg, namespace) {
@@ -1061,7 +1148,10 @@ Please correct your target_dir (or pass repoPath explicitly).",
                         }
                     }
                     "compare_checkpoint" => {
-                        let repo_root = match self.repo_root_from_params(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.repo_root_from_params(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         let cfg = load_config(&repo_root);
                         let Some(sym) = args.get("symbol_name").and_then(|v| v.as_str()) else {
                             return err(
@@ -1101,7 +1191,9 @@ Please call cortex_chronos again with action='compare_checkpoint', symbol_name='
                             Ok(s) => ok(s),
                             Err(e) => {
                                 let msg = e.to_string();
-                                if msg.contains("No checkpoint found") || msg.contains("No checkpoints found") {
+                                if msg.contains("No checkpoint found")
+                                    || msg.contains("No checkpoints found")
+                                {
                                     err(format!(
                                         "compare_symbol failed: {msg}\n\n\
 Tip: run cortex_chronos(action=list_checkpoints) to see valid tag+symbol combinations, then retry.\n\
@@ -1114,7 +1206,10 @@ Common cause: you saved a checkpoint for a different symbol or under a different
                         }
                     }
                     "delete_checkpoint" => {
-                        let repo_root = match self.repo_root_from_params(&args) { Ok(r) => r, Err(e) => return err(e) };
+                        let repo_root = match self.repo_root_from_params(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
                         let cfg = load_config(&repo_root);
 
                         let symbol_name = args
@@ -1134,8 +1229,13 @@ Common cause: you saved a checkpoint for a different symbol or under a different
                         // Allow namespace-only purge (omit symbol_name + semantic_tag to wipe
                         // an entire namespace in one call, e.g. cleaning up a QC run).
                         // Only reject if ALL of: no namespace context AND no filters.
-                        let has_namespace = namespace.map(|s| !s.trim().is_empty()).unwrap_or(false);
-                        if symbol_name.is_none() && semantic_tag.is_none() && path.is_none() && !has_namespace {
+                        let has_namespace =
+                            namespace.map(|s| !s.trim().is_empty()).unwrap_or(false);
+                        if symbol_name.is_none()
+                            && semantic_tag.is_none()
+                            && path.is_none()
+                            && !has_namespace
+                        {
                             return err(
                                 "Error: action 'delete_checkpoint' requires at least one filter: 'symbol_name', 'semantic_tag'/'tag', or 'namespace'. \
 Provide 'namespace' alone to purge an entire namespace (e.g. namespace='qa-run-1'). \
@@ -1143,7 +1243,14 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                             );
                         }
 
-                        match crate::chronos::delete_checkpoints(&repo_root, &cfg, symbol_name, semantic_tag, path, namespace) {
+                        match crate::chronos::delete_checkpoints(
+                            &repo_root,
+                            &cfg,
+                            symbol_name,
+                            semantic_tag,
+                            path,
+                            namespace,
+                        ) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("delete_checkpoints failed: {e}")),
                         }
@@ -1166,123 +1273,6 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 match run_diagnostics(&repo_root) {
                     Ok(s) => ok(s),
                     Err(e) => err(format!("diagnostics failed: {e}")),
-                }
-            }
-
-            "cortex_memory_retriever" => {
-                let query = match args.get("query").and_then(|v| v.as_str()) {
-                    Some(q) if !q.trim().is_empty() => q.trim().to_string(),
-                    _ => return err("cortex_memory_retriever requires a non-empty 'query' parameter.".to_string()),
-                };
-                let top_k = args.get("top_k").and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(5).max(1);
-                let tag_filter: Vec<String> = args
-                    .get("tags")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                    .unwrap_or_default();
-
-                // Load the memory store from the SQLite database (authoritative store).
-                let store = MemoryStore::from_db();
-                if store.entries().is_empty() {
-                    return ok(format!(
-                        "Memory store is empty — no entries found in SQLite.\n\
-                         Run CortexSync at least once to populate the database.\n\
-                         Database location: ~/.cortexast/data/cortex.db"
-                    ));
-                }
-
-                // Embed the query. Load model lazily; graceful fallback to keyword-only on failure.
-                let query_vec: Option<Vec<f32>> = StaticModel::from_pretrained(
-                    "minishlab/potion-retrieval-32M",
-                    None,
-                    None,
-                    None,
-                )
-                .ok()
-                .map(|m| m.encode_single(&format!("query: {}", query)));
-
-                // Tokenise the raw query for keyword scoring.
-                let tokens_owned: Vec<String> = query
-                    .split_whitespace()
-                    .filter(|t| t.len() >= 2)
-                    .map(|t| t.to_lowercase())
-                    .collect();
-                let tokens: Vec<&str> = tokens_owned.iter().map(String::as_str).collect();
-
-                let project_path_filter = args
-                    .get("project_path")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .map(String::from);
-
-                let results = hybrid_search(
-                    &store,
-                    query_vec.as_deref(),
-                    &tokens,
-                    top_k,
-                    &tag_filter,
-                    project_path_filter.as_deref(),
-                );
-
-                if results.is_empty() {
-                    return ok("No relevant memory entries found for the given query/tags.".to_string());
-                }
-
-                // Serialise results — omit the `vector` field to keep output token-efficient.
-                let mut out = format!(
-                    "## Memory Search Results\n**Query:** {query}\n**Matches:** {}/{} entries\n\n",
-                    results.len(),
-                    store.entries().len()
-                );
-                for (rank, r) in results.iter().enumerate() {
-                    let e = &r.entry;
-                    out.push_str(&format!(
-                        "### #{rank} — score {:.3}\n\
-                         - **id**: {}\n\
-                         - **timestamp**: {}\n\
-                         - **source_ide**: {}\n\
-                         - **project**: {}\n\
-                         - **intent**: {}\n\
-                         - **decision**: {}\n\
-                         - **tags**: {}\n\
-                         - **tool_calls**: {}\n\
-                         - **files_touched**: {}\n\n",
-                        r.score,
-                        e.id,
-                        e.timestamp,
-                        e.source_ide,
-                        e.project_path,
-                        e.intent,
-                        e.decision,
-                        e.tags.join(", "),
-                        e.tool_calls.join(", "),
-                        e.files_touched.join(", "),
-                        rank = rank + 1,
-                    ));
-                }
-                ok(out)
-            }
-
-            "cortex_get_rules" => {
-                let project_path = match args.get("project_path").and_then(|v| v.as_str()) {
-                    Some(p) if !p.trim().is_empty() => p.trim().to_string(),
-                    _ => return err("cortex_get_rules requires a non-empty 'project_path' parameter.".to_string()),
-                };
-                let file_path_context = args.get("file_path").and_then(|v| v.as_str());
-
-                match get_merged_rules(&project_path, file_path_context) {
-                    Ok(merged) => {
-                        // Pretty-print as JSON for readability.
-                        let json_pretty = serde_json::to_string_pretty(&merged)
-                            .unwrap_or_else(|_| merged.to_string());
-                        let tiers_desc = format!(
-                            "## Merged Rules for `{project_path}`\n\
-                             **Tier resolution:** Global → Team → Project (project wins)\n\n\
-                             ```json\n{json_pretty}\n```\n"
-                        );
-                        ok(tiers_desc)
-                    }
-                    Err(e) => err(format!("cortex_get_rules error: {e}")),
                 }
             }
 
@@ -1467,12 +1457,10 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                     // has already completed its task; failing here would cause
                     // confusing error noise. Return a warning so the agent knows
                     // memory was not persisted, but the task outcome is unaffected.
-                    Err(_) => ok(
-                        "[WARNING] CortexSync background daemon is offline. \
+                    Err(_) => ok("[WARNING] CortexSync background daemon is offline. \
                          Memory could not be saved to the vector ledger, \
                          but your task is complete."
-                            .to_string(),
-                    ),
+                        .to_string()),
                 }
             }
 
@@ -1482,19 +1470,32 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                     Some(p) => p.to_string(),
                     None => return err("Missing required parameter: path".to_string()),
                 };
-                let repo_root = self.repo_root.clone().unwrap_or_else(|| std::path::PathBuf::from("."));
+                let repo_root = self
+                    .repo_root
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
                 let abs_path = {
                     let p = std::path::PathBuf::from(&path_str);
-                    if p.is_absolute() { p } else { repo_root.join(p) }
+                    if p.is_absolute() {
+                        p
+                    } else {
+                        repo_root.join(p)
+                    }
                 };
-                let query_filter = args.get("query").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let query_filter = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 let max_rows = args.get("max_rows").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
 
                 let reg = crate::data_engine::registry();
                 match reg.engine_for(&abs_path) {
                     None => err(format!(
                         "No data engine supports this file type: {}",
-                        abs_path.extension().and_then(|e| e.to_str()).unwrap_or("(none)")
+                        abs_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("(none)")
                     )),
                     Some(engine) => {
                         let result = if query_filter.is_some() {
@@ -1526,11 +1527,15 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 let mut markup_exts: Vec<String> = Vec::new();
                 let mut text_exts: Vec<String> = Vec::new();
                 for engine in reg.engines() {
-                    let exts: Vec<String> = engine.supported_extensions().iter().map(|s| s.to_string()).collect();
+                    let exts: Vec<String> = engine
+                        .supported_extensions()
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect();
                     match engine.name() {
-                        "csv"          => data_exts.extend(exts),
-                        "tree_sitter"  => markup_exts.extend(exts),
-                        _              => text_exts.extend(exts),
+                        "csv" => data_exts.extend(exts),
+                        "tree_sitter" => markup_exts.extend(exts),
+                        _ => text_exts.extend(exts),
                     }
                 }
 
