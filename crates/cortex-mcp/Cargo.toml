@@ -49,5 +49,5 @@ cortex-sync = { path = "../cortex-sync", package = "cortex_sync" }
 # Package = "cortex-mesh"  →  use cortex_mesh::dispatch
 cortex-mesh = { path = "../cortex-mesh" }
 
-# Package = "cortex-db"   →  project_store + migrations used directly in main.rs
+# Package = "cortex-db"   →  project_store + memory_store used directly in main.rs
 cortex-db   = { path = "../cortex-db" }

@@ -9,7 +9,6 @@
 pub mod code_store;
 pub mod embed;
 pub mod memory_store;
-pub mod migrate;
 pub mod project_store;
 pub mod rules_store;
 

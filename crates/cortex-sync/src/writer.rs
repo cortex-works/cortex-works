@@ -20,9 +20,9 @@ use tokio::sync::broadcast;
 
 use crate::schema::MemoryEntry;
 
-// ── SQLite backend (cortex-db) ─────────────────────────────────────────────
-// Opened lazily; errors are soft — JSONL write always wins.
-use cortex_db::{migrate, memory_store, SqlitePool};
+// ── LanceDB backend (cortex-db) ────────────────────────────────────────────
+// Opened lazily; errors are soft — broadcast still works without DB.
+use cortex_db::{LanceDb, memory_store};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Configuration
@@ -63,7 +63,7 @@ impl WriterConfig {
 // JournalWriter
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// SQLite-backed writer for the global memory ledger.
+/// LanceDB-backed writer for the global memory ledger.
 ///
 /// Construct via [`JournalWriter::open`], then share across tasks with
 /// [`JournalWriter::shared`].
@@ -73,9 +73,9 @@ pub struct JournalWriter {
     /// Optional broadcast sender — when set, every successful write is also
     /// pushed to all connected SSE subscribers in O(1).
     broadcast_tx: Option<broadcast::Sender<MemoryEntry>>,
-    /// SQLite connection (cortex-db) — sole persistence backend.
+    /// LanceDB connection (cortex-db) — sole persistence backend.
     /// `None` only if the database could not be opened at construction time.
-    pub sqlite: Option<SqlitePool>,
+    pub lance: Option<LanceDb>,
 }
 
 impl JournalWriter {
@@ -84,18 +84,11 @@ impl JournalWriter {
     /// The `config.output_path` is accepted for API compatibility but is no
     /// longer used — all data is persisted to SQLite only.
     pub fn open(_config: &WriterConfig) -> Result<Self> {
-        // Try to open SQLite — soft failure only (writer still usable for broadcast).
-        let sqlite = match SqlitePool::open_default() {
-            Ok(pool) => {
-                if let Err(e) = migrate::run_migrations(&pool) {
-                    eprintln!("[cortex_sync::writer] SQLite migration failed: {e}");
-                    None
-                } else {
-                    Some(pool)
-                }
-            }
+        // Try to open LanceDB — soft failure only (writer still usable for broadcast).
+        let lance = match LanceDb::open_default_sync() {
+            Ok(db) => Some(db),
             Err(e) => {
-                eprintln!("[cortex_sync::writer] Could not open SQLite pool: {e}");
+                eprintln!("[cortex_sync::writer] Could not open LanceDB: {e}");
                 None
             }
         };
@@ -103,7 +96,7 @@ impl JournalWriter {
         Ok(Self {
             entries_written: 0,
             broadcast_tx: None,
-            sqlite,
+            lance,
         })
     }
 
@@ -122,8 +115,8 @@ impl JournalWriter {
     pub fn write_entry(&mut self, entry: &MemoryEntry) -> Result<()> {
         let line = entry.to_jsonl_line()?;
 
-        // ── SQLite (authoritative store via cortex-db) ────────────────────
-        if let Some(ref pool) = self.sqlite {
+        // ── LanceDB (authoritative store via cortex-db) ──────────────────
+        if let Some(ref pool) = self.lance {
             if let Err(e) = memory_store::insert_raw(
                 pool,
                 &entry.id.to_string(),
@@ -159,9 +152,13 @@ impl JournalWriter {
     /// Lines that fail to parse are silently skipped so a single corrupt entry
     /// cannot block the full rewrite.
     pub fn rewrite_lines(&mut self, lines: &[String]) -> Result<()> {
-        let pool = match self.sqlite {
+        let pool = match self.lance {
             Some(ref p) => p,
-            None => return Err(anyhow::anyhow!("SQLite unavailable — cannot rewrite entries")),
+            None => {
+                return Err(anyhow::anyhow!(
+                    "LanceDB unavailable — cannot rewrite entries"
+                ));
+            }
         };
 
         // Clear the table atomically via a single DELETE.
@@ -177,7 +174,9 @@ impl JournalWriter {
             let session_id = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
             let project_path = v.get("project_path").and_then(|x| x.as_str()).unwrap_or("");
             let ts = v.get("timestamp").and_then(|x| x.as_str()).unwrap_or("");
-            if id.is_empty() { continue; }
+            if id.is_empty() {
+                continue;
+            }
             if let Err(e) = memory_store::upsert_raw(pool, id, session_id, project_path, ts, line) {
                 eprintln!("[cortex_sync::writer] rewrite_lines upsert failed: {e}");
             }
@@ -218,7 +217,9 @@ mod tests {
         let mut writer = JournalWriter::open(&config).expect("open must succeed");
 
         let sid = Uuid::new_v4();
-        let before_count = writer.sqlite.as_ref()
+        let before_count = writer
+            .lance
+            .as_ref()
             .and_then(|p| cortex_db::memory_store::count(p).ok())
             .unwrap_or(0);
 
@@ -230,9 +231,12 @@ mod tests {
 
         assert_eq!(writer.entries_written, 3, "entries_written must be 3");
 
-        if let Some(ref pool) = writer.sqlite {
+        if let Some(ref pool) = writer.lance {
             let after_count = cortex_db::memory_store::count(pool).unwrap_or(0);
-            assert!(after_count >= before_count + 3, "SQLite must hold at least 3 new rows");
+            assert!(
+                after_count >= before_count + 3,
+                "SQLite must hold at least 3 new rows"
+            );
         }
     }
 
@@ -244,7 +248,9 @@ mod tests {
         let sid = Uuid::new_v4();
 
         let mut w1 = JournalWriter::open(&config).unwrap();
-        let before = w1.sqlite.as_ref()
+        let before = w1
+            .lance
+            .as_ref()
             .and_then(|p| cortex_db::memory_store::count(p).ok())
             .unwrap_or(0);
 
@@ -256,7 +262,7 @@ mod tests {
         w2.write_entry(&make_entry(3, sid)).unwrap();
         assert_eq!(w2.entries_written, 1, "second session wrote 1 entry");
 
-        if let Some(ref pool) = w2.sqlite {
+        if let Some(ref pool) = w2.lance {
             let after = cortex_db::memory_store::count(pool).unwrap_or(0);
             assert!(after >= before + 3, "all 3 rows must be in SQLite");
         }

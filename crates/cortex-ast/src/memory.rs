@@ -199,23 +199,29 @@ impl MemoryStore {
             .join(".cortexast")
             .join("global_memory.jsonl"); // kept for struct compat only
 
-        let pool = match cortex_db::SqlitePool::open_default() {
+        let pool = match cortex_db::LanceDb::open_default_sync() {
             Ok(p) => p,
             Err(e) => {
-                tracing::warn!("cortex_memory_retriever: cannot open SQLite: {e}");
-                return Self { entries: Vec::new(), vectors: Vec::new(), path: dummy_path, mtime: None };
+                tracing::warn!("cortex_memory_retriever: cannot open LanceDB: {e}");
+                return Self {
+                    entries: Vec::new(),
+                    vectors: Vec::new(),
+                    path: dummy_path,
+                    mtime: None,
+                };
             }
         };
-
-        if let Err(e) = cortex_db::migrate::run_migrations(&pool) {
-            tracing::warn!("cortex_memory_retriever: migration failed: {e}");
-        }
 
         let json_rows = match cortex_db::memory_store::load_all_json(&pool) {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!("cortex_memory_retriever: SQLite read failed: {e}");
-                return Self { entries: Vec::new(), vectors: Vec::new(), path: dummy_path, mtime: None };
+                return Self {
+                    entries: Vec::new(),
+                    vectors: Vec::new(),
+                    path: dummy_path,
+                    mtime: None,
+                };
             }
         };
 
@@ -230,7 +236,12 @@ impl MemoryStore {
             .map(|e| e.vector.clone().unwrap_or_default())
             .collect();
 
-        Self { entries, vectors, path: dummy_path, mtime: None }
+        Self {
+            entries,
+            vectors,
+            path: dummy_path,
+            mtime: None,
+        }
     }
 }
 
@@ -305,7 +316,9 @@ pub fn hybrid_search(
             let e = &store.entries[i];
             // tag filter
             let tag_ok = tag_filter.is_empty()
-                || e.tags.iter().any(|t| tag_filter.iter().any(|f| f.eq_ignore_ascii_case(t)));
+                || e.tags
+                    .iter()
+                    .any(|t| tag_filter.iter().any(|f| f.eq_ignore_ascii_case(t)));
             // project_path filter (substring match so callers can pass partial paths)
             let path_ok = project_path_filter
                 .map(|pf| e.project_path.contains(pf))
@@ -356,10 +369,16 @@ mod tests {
 
         assert_eq!(entry.schema_version, "1.0");
         assert_eq!(entry.source_ide, "unknown");
-        assert_eq!(entry.tool_calls, vec!["create_file", "replace_string_in_file"]);
+        assert_eq!(
+            entry.tool_calls,
+            vec!["create_file", "replace_string_in_file"]
+        );
         assert_eq!(entry.files_touched, vec!["src/parser.rs", "src/schema.rs"]);
         assert_eq!(entry.tags, vec!["file-edit", "schema"]);
-        assert!(entry.vector.is_none(), "Phase 1 entries must have no vector");
+        assert!(
+            entry.vector.is_none(),
+            "Phase 1 entries must have no vector"
+        );
     }
 
     /// Phase 2 entry with a vector field must deserialize and preserve dim.
@@ -404,7 +423,11 @@ mod tests {
         writeln!(tmp, "{}", phase2).expect("phase2 line");
 
         let store = MemoryStore::load(tmp.path()).expect("load store");
-        assert_eq!(store.entries.len(), store.vectors.len(), "parallel vecs must have equal len");
+        assert_eq!(
+            store.entries.len(),
+            store.vectors.len(),
+            "parallel vecs must have equal len"
+        );
         assert_eq!(store.entries.len(), 2);
         // Phase-1 entry has no vector → empty slot
         assert!(store.vectors[0].is_empty(), "Phase-1 slot must be empty");
@@ -462,7 +485,7 @@ mod tests {
     fn hybrid_search_tag_filter() {
         use std::io::Write;
         let tagged = r#"{"schema_version":"1.0","id":"id-tagged","session_id":"s1","timestamp":"2026-01-01T00:00:00Z","source_ide":"cursor","project_path":"/proj","intent":"fix the bug","decision":"found root cause","tool_calls":[],"files_touched":[],"tags":["bugfix"]}"#;
-        let other  = r#"{"schema_version":"1.0","id":"id-other","session_id":"s1","timestamp":"2026-01-01T00:00:01Z","source_ide":"cursor","project_path":"/proj","intent":"fix the bug","decision":"found root cause","tool_calls":[],"files_touched":[],"tags":["refactor"]}"#;
+        let other = r#"{"schema_version":"1.0","id":"id-other","session_id":"s1","timestamp":"2026-01-01T00:00:01Z","source_ide":"cursor","project_path":"/proj","intent":"fix the bug","decision":"found root cause","tool_calls":[],"files_touched":[],"tags":["refactor"]}"#;
 
         let mut tmp = tempfile::NamedTempFile::new().expect("temp file");
         writeln!(tmp, "{tagged}").unwrap();

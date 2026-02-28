@@ -7,14 +7,12 @@
 //!    to the parent of the current working directory) and upsert every found
 //!    project with `is_manual = false`.  Manual entries keep their flag.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn run(args: &Value) -> Result<String, String> {
-    let pool = cortex_db::SqlitePool::open_default()
-        .map_err(|e| format!("Failed to open DB: {e}"))?;
-    cortex_db::migrate::run_migrations(&pool)
-        .map_err(|e| format!("Migration failed: {e}"))?;
+    let pool =
+        cortex_db::LanceDb::open_default_sync().map_err(|e| format!("Failed to open DB: {e}"))?;
 
     // ── Phase 1: prune missing paths ──────────────────────────────────────
     let all_paths = cortex_db::project_store::list_paths(&pool)
@@ -47,8 +45,8 @@ pub fn run(args: &Value) -> Result<String, String> {
         "max_depth": max_depth,
     });
 
-    let json_str = super::discover::run(&discover_args)
-        .map_err(|e| format!("Discover scan failed: {e}"))?;
+    let json_str =
+        super::discover::run(&discover_args).map_err(|e| format!("Discover scan failed: {e}"))?;
 
     let discovered: Value = serde_json::from_str(&json_str)
         .map_err(|e| format!("Failed to parse discover result: {e}"))?;

@@ -5,7 +5,7 @@
 //! Manual entries are **sticky**: a subsequent background scan will never
 //! downgrade `is_manual` back to `false`.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn run(args: &Value) -> Result<String, String> {
@@ -27,10 +27,8 @@ pub fn run(args: &Value) -> Result<String, String> {
             .unwrap_or_else(|| path_str.to_string())
     });
 
-    let pool = cortex_db::SqlitePool::open_default()
-        .map_err(|e| format!("Failed to open DB: {e}"))?;
-    cortex_db::migrate::run_migrations(&pool)
-        .map_err(|e| format!("Migration failed: {e}"))?;
+    let pool =
+        cortex_db::LanceDb::open_default_sync().map_err(|e| format!("Failed to open DB: {e}"))?;
     cortex_db::project_store::upsert(&pool, path_str, &name, true)
         .map_err(|e| format!("DB upsert failed: {e}"))?;
 

@@ -103,14 +103,7 @@ fn main() -> anyhow::Result<()> {
         )
     };
 
-    // ── 3. DB migration: ensure known_projects table exists ───────────────
-    // Run once at startup so background scanner and resources/read can safely
-    // upsert/query without racing against the first migration.
-    if let Ok(pool) = cortex_db::LanceDb::open_default_sync() {
-        let _ = cortex_db::migrate::run_migrations(&pool);
-    }
-
-    // ── 4. Background auto-indexing: scan sibling repos and persist to DB ─
+    // ── 3. Background auto-indexing: scan sibling repos and persist to DB ─
     // Pure synchronous I/O — runs in a plain OS thread, never blocks the MCP loop.
     // Results land in `known_projects` (SQLite) so they survive across sessions
     // and are shared with cortex_mesh_track_project / cortex_mesh_refresh_map.
@@ -140,7 +133,6 @@ fn main() -> anyhow::Result<()> {
                     let Ok(pool) = cortex_db::LanceDb::open_default_sync() else {
                         return;
                     };
-                    let _ = cortex_db::migrate::run_migrations(&pool);
 
                     if let Ok(data) = serde_json::from_str::<serde_json::Value>(&json_str) {
                         let count = data["count"].as_u64().unwrap_or(0);
@@ -165,7 +157,7 @@ fn main() -> anyhow::Result<()> {
         })
         .expect("failed to spawn cortex-mesh-autodiscovery thread");
 
-    // ── 5. cortex-ast state (stateful: tracks workspace root) ─────────────
+    // ── 4. cortex-ast state (stateful: tracks workspace root) ─────────────
     let mut ast_state = cortexast::server::ServerState::default();
 
     tracing::info!(
@@ -274,7 +266,6 @@ fn main() -> anyhow::Result<()> {
                     let content = cortex_db::LanceDb::open_default_sync()
                         .ok()
                         .and_then(|pool| {
-                            let _ = cortex_db::migrate::run_migrations(&pool);
                             cortex_db::project_store::list_all(&pool).ok()
                         })
                         .and_then(|v| serde_json::to_string_pretty(&v).ok())

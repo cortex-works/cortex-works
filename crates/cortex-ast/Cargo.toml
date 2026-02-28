@@ -29,7 +29,6 @@ dirs.workspace          = true
 serde_yaml.workspace    = true
 tracing.workspace       = true
 ureq.workspace          = true
-csv.workspace           = true
 
 # Tree-sitter — deep AST inspection
 tree-sitter.workspace            = true
