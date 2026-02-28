@@ -4,7 +4,7 @@
 //! focused on dispatch logic. `cortex-mcp` is the single source of truth
 //! for the public MCP tool surface.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Every cortex-act tool name, used to route incoming `tools/call` requests.
 pub const TOOL_NAMES: &[&str] = &[
@@ -19,6 +19,9 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_act_duckdb_query",
     "cortex_act_shell_exec",
     "cortex_act_batch_execute",
+    "cortex_memory_retriever",
+    "cortex_semantic_code_search",
+    "cortex_search_exact",
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -27,7 +30,7 @@ pub fn tools() -> Vec<Value> {
         // ── AST Semantic Patcher ──────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_ast",
-            "description": "Replace or delete a named symbol (function/class/struct) in any source file. Targets by name, not line number — never by line number. Use cortex_code_explorer map_overview to discover symbol names first.",
+            "description": "Replace or delete a named symbol (function/class/struct) in any source file. Targets by name, not line number — never by line number. Use cortex_code_explorer map_overview to discover symbol names first. Warning: 'target: Name' may match only the struct and leave the impl block behind. To avoid ambiguity when replacing or deleting, use explicit kinds like 'struct:Name' or 'impl:Name'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -130,7 +133,7 @@ pub fn tools() -> Vec<Value> {
         // ── Markup Editor ─────────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_markup",
-            "description": "Surgical, structural edits for Markdown, HTML, and XML. Targeted by heading name, element index, or tag/id.",
+            "description": "Surgical, structural edits for Markdown, HTML, and XML. Targeted by heading name, element index, or tag/id. Actions: replace (swap entire section/node), delete (remove section/node), insert_before (inject content immediately before the target node without disturbing it), insert_after (inject content immediately after the heading line — preserves the section body).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -141,8 +144,12 @@ pub fn tools() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "target": { "type": "string", "description": "Type:Value target (e.g. 'heading:Setup', 'table:0', 'tag:div', 'id:app')." },
-                                "action": { "type": "string", "enum": ["replace", "delete"] },
-                                "code":   { "type": "string", "description": "Full replacement content (required for replace)." }
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["replace", "delete", "insert_before", "insert_after"],
+                                    "description": "replace: swap entire node/section. delete: remove node/section. insert_before: inject before target without touching it. insert_after: inject after heading line, preserving section body."
+                                },
+                                "code": { "type": "string", "description": "Content to insert or replacement content (required for replace/insert_before/insert_after)." }
                             },
                             "required": ["target", "action"]
                         }
@@ -226,5 +233,54 @@ pub fn tools() -> Vec<Value> {
                 "required": ["operations"]
             }
         }),
+        // ── Memory Retriever ───────────────────────────────────────────
+        json!({
+            "name": "cortex_memory_retriever",
+            "description": "Search past agent decisions in global memory (semantic + keyword hybrid). Call BEFORE any research or exploration — the answer may already be cached. Returns ranked entries: intent, decision, tags, files_touched.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query":        { "type": "string",  "description": "Natural-language search query." },
+                    "project_path": { "type": "string",  "description": "Filter to entries matching this project path substring." },
+                    "tags":         { "type": "array",   "items": { "type": "string" }, "description": "Filter by tags (case-insensitive)." },
+                    "start_date":   { "type": "string",  "description": "ISO-8601 date/datetime lower bound (inclusive)." },
+                    "end_date":     { "type": "string",  "description": "ISO-8601 date/datetime upper bound (inclusive)." },
+                    "top_k":        { "type": "integer", "description": "Max results. Default 5.", "default": 5 }
+                },
+                "required": ["query"]
+            }
+        }),
+        // ── Semantic Code Search ───────────────────────────────────────
+        json!({
+            "name": "cortex_semantic_code_search",
+            "description": "Find the most relevant indexed source-code symbols (functions, structs, classes, etc.) using vector ANN search over the `code_nodes` LanceDB table built by the cortex-sync background indexer. Use this INSTEAD of grep when you need to locate code by concept rather than exact name. cortex-sync must be running for results to appear.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query":        { "type": "string",  "description": "Natural-language description of the code you are looking for (e.g. 'authentication middleware', 'database connection pool')." },
+                    "project_path": { "type": "string",  "description": "Absolute path to the workspace root. Omit to search across all indexed projects." },
+                    "limit":        { "type": "integer", "description": "Max number of symbols to return. Default 5.", "default": 5 },
+                    "extract_code":   { "type": "boolean", "description": "When true, reads each matched source file and injects the exact code body using tree-sitter — one-shot RAG that eliminates a follow-up cortex_code_explorer call. Default false.", "default": false },
+                    "min_similarity": { "type": "number",  "description": "Minimum cosine similarity threshold [0.0–1.0]. Results below this score are filtered out. Default 0.0.", "default": 0.0 }
+                },
+                "required": ["query"]
+            }
+        }),
+        // ── Exact / Ripgrep-style Search ──────────────────────────────
+        json!({
+            "name": "cortex_search_exact",
+            "description": "Deterministic regex search over source files using the same ignore-aware walker as ripgrep. Use for exact variable names, import paths, error codes, or any literal string that vector search would miss. Returns file paths and 1-based line numbers for every match.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "regex_pattern":  { "type": "string", "description": "Regex pattern to search for (Rust `regex` crate syntax, e.g. 'fn handle_auth' or 'TODO|FIXME')." },
+                    "project_path":   { "type": "string", "description": "Absolute path to the workspace root to search. Omit to use the current working directory." },
+                    "file_extension": { "type": "string", "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'. Omit to search all files." }
+                },
+                "required": ["regex_pattern"]
+            }
+        }),
     ]
 }
+
+
