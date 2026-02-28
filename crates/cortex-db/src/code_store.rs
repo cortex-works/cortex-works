@@ -14,6 +14,7 @@
 //! | symbol_name   | Utf8                    | e.g. `handle_request`                |
 //! | kind          | Utf8                    | `function` / `struct` / `impl` / …  |
 //! | content_hash  | Utf8                    | MD5 hex of raw symbol text           |
+//! | tags          | Utf8                    | Comma-separated tags (e.g. "incomplete,mock") |
 //! | vector        | FixedSizeList<f32>[512] | Passage embedding from `embed.rs`    |
 
 use anyhow::Result;
@@ -50,6 +51,9 @@ pub struct CodeNode {
     /// Fast hash (e.g. MD5-hex) of the raw symbol text.  Used to skip
     /// re-embedding nodes whose content has not changed since last index.
     pub content_hash: String,
+    /// Comma-separated classification tags (e.g. `"incomplete"`, `"mock"`).
+    /// Assigned by the Orphan Tracker logic in the indexer.
+    pub tags: String,
     /// 512-dim passage embedding.  Pass an empty `Vec` when the caller wants
     /// the DB layer to skip updating the vector (hash-unchanged path).
     /// `upsert_code_nodes` will zero-pad any vector shorter than 512.
@@ -64,6 +68,8 @@ pub struct CodeNodeRef {
     pub symbol_name: String,
     pub kind: String,
     pub content_hash: String,
+    /// Comma-separated classification tags (e.g. `"incomplete"`, `"mock"`).
+    pub tags: String,
     /// Cosine similarity score in [0, 1].  `1.0 - _distance` from LanceDB.
     /// Defaults to `0.0` when the ANN query does not return a `_distance` column.
     pub similarity: f32,
@@ -80,6 +86,7 @@ pub fn code_node_schema() -> SchemaRef {
         Field::new("symbol_name", DataType::Utf8, true),
         Field::new("kind", DataType::Utf8, true),
         Field::new("content_hash", DataType::Utf8, true),
+        Field::new("tags", DataType::Utf8, true),
         Field::new(
             "vector",
             DataType::FixedSizeList(
@@ -117,6 +124,7 @@ fn build_batch(nodes: &[CodeNode]) -> Result<RecordBatch> {
     let symbol_names: Vec<&str> = nodes.iter().map(|n| n.symbol_name.as_str()).collect();
     let kinds:        Vec<&str> = nodes.iter().map(|n| n.kind.as_str()).collect();
     let hashes:       Vec<&str> = nodes.iter().map(|n| n.content_hash.as_str()).collect();
+    let tags_col:     Vec<&str> = nodes.iter().map(|n| n.tags.as_str()).collect();
 
     // Flatten all 512-dim vectors into a single f32 buffer.
     let mut flat_floats: Vec<f32> = Vec::with_capacity(n * VECTOR_DIM as usize);
@@ -143,6 +151,7 @@ fn build_batch(nodes: &[CodeNode]) -> Result<RecordBatch> {
             Arc::new(StringArray::from(symbol_names))  as Arc<dyn Array>,
             Arc::new(StringArray::from(kinds))         as Arc<dyn Array>,
             Arc::new(StringArray::from(hashes))        as Arc<dyn Array>,
+            Arc::new(StringArray::from(tags_col))      as Arc<dyn Array>,
             vector_col,
         ],
     )?)
@@ -362,6 +371,7 @@ async fn search_code_semantic_async(
                 symbol_name:  read_str(batch, "symbol_name", i),
                 kind:         read_str(batch, "kind", i),
                 content_hash: read_str(batch, "content_hash", i),
+                tags:         read_str(batch, "tags", i),
                 similarity,
             });
             if results.len() >= limit {
