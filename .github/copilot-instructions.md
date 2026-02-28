@@ -25,6 +25,10 @@ You operate a 28-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 ### 4. Workflow, Commits & Self-Evolution (The Autonomy Protocol)
 - **Atomic Commits (Mandatory):** Whenever you complete a logical milestone or finish a task from your checklist, and you have verified the build is clean (e.g., via `cargo check`), you MUST autonomously commit the changes using `cortex_act_shell_exec` (e.g., `git add . && git commit -m "feat(module): description"`). Do not wait for the user to ask you to commit. Keep the commit history atomic and descriptive.
 - **Self-Updating Instructions:** You are a self-improving system. If you create a new MCP tool, upgrade an existing tool's capabilities, or discover a significantly better architectural workflow, you MUST automatically patch this `copilot-instructions.md` file using `cortex_act_edit_markup` to document the new best practice. Never let your own instruction manual become obsolete.
+- **Self-Evolution via `cortex_learn_rule` (Mandatory):** When you fix a complex bug, establish a new architectural pattern, or discover a project-specific constraint, YOU MUST call `cortex_learn_rule` immediately. Write the rule in hyper-compressed **Agentic shorthand** to minimise token cost — examples:
+  - `[LANCEDB] use v0.22, arrow 56. No rusqlite for vectors.`
+  - `[SYNC] FileDeleted event: purge code_nodes immediately, no debounce.`
+  - `scope="global"` for workspace-wide constraints; `scope=<abs_project_path>` for project-specific ones.
 - **The DRY & Refactor Protocol:** Before writing a completely new function, struct, or logic block, you MUST run `cortex_semantic_code_search` to check if similar logic already exists. If a result has a high similarity score (> 0.75), DO NOT create redundant code. Instead, use `cortex_act_edit_ast` to refactor the existing symbol (e.g., add an optional parameter) so it can be reused.
 
 ---
@@ -72,6 +76,8 @@ Never get stuck. Escalate autonomously:
 | **Auth/CAPTCHA** | `non_robot_search` | LAST resort (Human in the loop). |
 | **Semantic Code Search** | `cortex_semantic_code_search` | ANN search over indexed symbols in `code_nodes`. Requires cortex-sync running. Use instead of grep for concept-based discovery. Add `extract_code: true` for one-shot RAG (injects exact code body, eliminates follow-up read). |
 | **Exact / Regex Search** | `cortex_search_exact` | Deterministic ripgrep-style regex search. Use for exact variable names, imports, error codes — anything vector search misses. Params: `regex_pattern`, `project_path`, optional `file_extension`. |
+| **Project Skeleton** | `cortex_generate_skeleton` | Scan a project and emit a token-efficient YAML skeleton (fn signatures + struct names only, bodies stripped). Use before large refactors or when chat history is lost to restore architectural context instantly. |
+| **Learn Rule** | `cortex_learn_rule` | Persist a new constraint into `agent_rules`. Use Agentic shorthand. `scope=global` or `scope=<project_path>`. Mandatory after solving complex bugs or establishing new patterns. |
 ---
 
 ## 🔁 DRY & Refactor Protocol
