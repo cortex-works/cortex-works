@@ -254,6 +254,7 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
         symbol_name:  String::new(),
         kind:         "file".to_string(),
         content_hash: file_hash,
+        tags:         String::new(),
         vector:       vec![0.0_f32; 512],
     });
 
@@ -273,6 +274,18 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
         let vec = embed_code_node(project_path, &rel, &sym.kind, &sym.name, "", sig)
             .unwrap_or_else(|| vec![0.0_f32; 512]);
 
+        // ── Orphan Tracker ────────────────────────────────────────────────
+        // Tag symbols that contain incomplete stubs or live in test/mock files.
+        let mut tag_set: Vec<&str> = Vec::new();
+        if sym_text.contains("todo!") || sym_text.contains("unimplemented!") || sym_text.contains("// TODO") {
+            tag_set.push("incomplete");
+        }
+        let rel_lower = rel.to_lowercase();
+        if rel_lower.contains("mock") || rel_lower.contains("stub") || rel_lower.contains("test") {
+            tag_set.push("mock");
+        }
+        let tags = tag_set.join(",");
+
         nodes.push(CodeNode {
             id:           make_id(project_path, &rel, &sym.name),
             project_path: project_path.to_string(),
@@ -280,6 +293,7 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
             symbol_name:  sym.name.clone(),
             kind:         sym.kind.clone(),
             content_hash: sym_hash,
+            tags,
             vector:       vec,
         });
     }

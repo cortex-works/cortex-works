@@ -112,13 +112,19 @@ pub fn run(args: &Value) -> Result<String, String> {
     let mut file_cache: HashMap<String, String> = HashMap::new();
 
     for (i, r) in results.iter().enumerate() {
+        let tags_str = if r.tags.is_empty() {
+            String::new()
+        } else {
+            format!("  🏷 `{}`", r.tags)
+        };
         out.push_str(&format!(
-            "{}. **`{}`** `({})` — `{}`  · Score: **{:.3}**\n   Project: `{}`\n",
+            "{}. **`{}`** `({})` — `{}`  · Score: **{:.3}**{}\n   Project: `{}`\n",
             i + 1,
             r.symbol_name,
             r.kind,
             r.file_path,
             r.similarity,
+            tags_str,
             r.project_path,
         ));
 
