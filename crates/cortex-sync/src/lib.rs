@@ -24,10 +24,11 @@ pub mod api;
 pub mod config;
 pub mod embedder;
 pub mod full_sync;
-pub mod schema;
-pub mod writer;
+pub mod indexer;
 pub mod rules_compiler;
+pub mod schema;
 pub mod settings_sync;
+pub mod writer;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,15 +39,15 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use adapters::AdapterEvent;
+use adapters::antigravity::AntigravityWatcher;
 use adapters::claude_code::ClaudeWatcher;
-use adapters::cursor_cli::{CursorWatcher, CursorGlobalWatcher};
-use adapters::vscode_copilot::VSCodeCopilotWatcher;
-use adapters::windsurf::WindsurfWatcher;
 use adapters::codex_cli::CodexWatcher;
+use adapters::cursor_cli::{CursorGlobalWatcher, CursorWatcher};
 use adapters::droid_cli::DroidWatcher;
 use adapters::gemini_cli::GeminiWatcher;
 use adapters::trae::TraeWatcher;
-use adapters::antigravity::AntigravityWatcher;
+use adapters::vscode_copilot::VSCodeCopilotWatcher;
+use adapters::windsurf::WindsurfWatcher;
 use embedder::Embedder;
 use writer::{JournalWriter, WriterConfig, default_output_path};
 
@@ -95,16 +96,16 @@ impl Drop for DaemonHandle {
 /// task (Tokio worker pool) without any locking — `AtomicBool` provides the
 /// necessary interior mutability.
 pub struct ModuleFlags {
-    pub cursor:         AtomicBool,  // SourceIde::Cursor
-    pub claude_code:    AtomicBool,  // SourceIde::ClaudeCode
-    pub vscode:         AtomicBool,  // SourceIde::VSCode  (Copilot)
-    pub windsurf:       AtomicBool,  // SourceIde::Windsurf
-    pub codex:          AtomicBool,  // SourceIde::Codex
-    pub droid:          AtomicBool,  // SourceIde::Droid
-    pub gemini:         AtomicBool,  // SourceIde::Gemini
-    pub trae:           AtomicBool,  // SourceIde::Trae
-    pub antigravity:    AtomicBool,  // SourceIde::Antigravity
-    pub claude_desktop: AtomicBool,  // SourceIde::ClaudeDesktop
+    pub cursor: AtomicBool,         // SourceIde::Cursor
+    pub claude_code: AtomicBool,    // SourceIde::ClaudeCode
+    pub vscode: AtomicBool,         // SourceIde::VSCode  (Copilot)
+    pub windsurf: AtomicBool,       // SourceIde::Windsurf
+    pub codex: AtomicBool,          // SourceIde::Codex
+    pub droid: AtomicBool,          // SourceIde::Droid
+    pub gemini: AtomicBool,         // SourceIde::Gemini
+    pub trae: AtomicBool,           // SourceIde::Trae
+    pub antigravity: AtomicBool,    // SourceIde::Antigravity
+    pub claude_desktop: AtomicBool, // SourceIde::ClaudeDesktop
 }
 
 impl ModuleFlags {
@@ -113,17 +114,17 @@ impl ModuleFlags {
     pub fn is_enabled(&self, source: &schema::SourceIde) -> bool {
         use schema::SourceIde::*;
         match source {
-            Cursor        => self.cursor.load(Ordering::Relaxed),
-            ClaudeCode    => self.claude_code.load(Ordering::Relaxed),
-            VSCode        => self.vscode.load(Ordering::Relaxed),
-            Windsurf      => self.windsurf.load(Ordering::Relaxed),
-            Codex         => self.codex.load(Ordering::Relaxed),
-            Droid         => self.droid.load(Ordering::Relaxed),
-            Gemini        => self.gemini.load(Ordering::Relaxed),
-            Trae          => self.trae.load(Ordering::Relaxed),
-            Antigravity   => self.antigravity.load(Ordering::Relaxed),
+            Cursor => self.cursor.load(Ordering::Relaxed),
+            ClaudeCode => self.claude_code.load(Ordering::Relaxed),
+            VSCode => self.vscode.load(Ordering::Relaxed),
+            Windsurf => self.windsurf.load(Ordering::Relaxed),
+            Codex => self.codex.load(Ordering::Relaxed),
+            Droid => self.droid.load(Ordering::Relaxed),
+            Gemini => self.gemini.load(Ordering::Relaxed),
+            Trae => self.trae.load(Ordering::Relaxed),
+            Antigravity => self.antigravity.load(Ordering::Relaxed),
             ClaudeDesktop => self.claude_desktop.load(Ordering::Relaxed),
-            _             => true, // Unknown / web variants — always pass through
+            _ => true, // Unknown / web variants — always pass through
         }
     }
 }
@@ -131,15 +132,15 @@ impl ModuleFlags {
 impl Default for ModuleFlags {
     fn default() -> Self {
         Self {
-            cursor:         AtomicBool::new(true),
-            claude_code:    AtomicBool::new(true),
-            vscode:         AtomicBool::new(true),
-            windsurf:       AtomicBool::new(true),
-            codex:          AtomicBool::new(true),
-            droid:          AtomicBool::new(true),
-            gemini:         AtomicBool::new(true),
-            trae:           AtomicBool::new(true),
-            antigravity:    AtomicBool::new(true),
+            cursor: AtomicBool::new(true),
+            claude_code: AtomicBool::new(true),
+            vscode: AtomicBool::new(true),
+            windsurf: AtomicBool::new(true),
+            codex: AtomicBool::new(true),
+            droid: AtomicBool::new(true),
+            gemini: AtomicBool::new(true),
+            trae: AtomicBool::new(true),
+            antigravity: AtomicBool::new(true),
             claude_desktop: AtomicBool::new(true),
         }
     }
@@ -152,7 +153,12 @@ impl Default for ModuleFlags {
 /// Kill whatever process is listening on `port` (best-effort, Unix only).
 /// Uses `lsof -ti tcp:<port>` to find PIDs, then sends SIGTERM followed by
 /// SIGKILL if the process hasn't exited within 200 ms.
+///
+/// **Not called by `start_daemon` any more** — `cortex-mcp` uses the
+/// Highlander pattern (leader election) instead of murdering the incumbent.
+/// Kept here for operator / debugging use.
 #[cfg(unix)]
+#[allow(dead_code)]
 fn kill_port(port: u16) {
     use std::process::Command;
     let output = match Command::new("lsof")
@@ -174,12 +180,16 @@ fn kill_port(port: u16) {
     }
     eprintln!("[cortex_sync] kill_port: sending SIGTERM to PID(s): {pids:?}");
     for &pid in &pids {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM); }
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
     // Force-kill anything still alive.
     for &pid in &pids {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL); }
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
     }
 }
 
@@ -212,7 +222,10 @@ pub async fn start_daemon(
     eprintln!("[cortex_sync]  Schema    : v{}", schema::SCHEMA_VERSION);
     eprintln!("[cortex_sync]  Session   : {session_id}");
     eprintln!("[cortex_sync]  Journal   : {}", output_path.display());
-    eprintln!("[cortex_sync]  Dashboard : http://127.0.0.1:{}", api::DASHBOARD_PORT);
+    eprintln!(
+        "[cortex_sync]  Dashboard : http://127.0.0.1:{}",
+        api::DASHBOARD_PORT
+    );
     eprintln!("[cortex_sync] ═══════════════════════════════════════════");
 
     // ── Journal writer ───────────────────────────────────────────────────────
@@ -254,24 +267,19 @@ pub async fn start_daemon(
     }
 
     // ── Exclusive port ownership ─────────────────────────────────────────────
-    // Try to bind immediately.  If the port is taken, kill the stale process,
-    // wait briefly, then retry — so `tauri dev` hot-reloads always succeed.
+    // Single attempt only — no killing.  If the port is already taken it means
+    // another `cortex-mcp` / Tauri instance is the Highlander leader and owns
+    // the daemon.  Callers that want the Highlander pattern should probe the
+    // port *before* calling `start_daemon` and skip the call when it's active.
     let dashboard_listener = {
         let addr = format!("127.0.0.1:{}", api::DASHBOARD_PORT);
-        match tokio::net::TcpListener::bind(&addr).await {
-            Ok(l) => l,
-            Err(_) => {
-                eprintln!(
-                    "[cortex_sync] Port {} busy — killing stale process…",
-                    api::DASHBOARD_PORT
-                );
-                kill_port(api::DASHBOARD_PORT);
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                tokio::net::TcpListener::bind(&addr)
-                    .await
-                    .context("Failed to bind dashboard port after killing stale process")?
-            }
-        }
+        tokio::net::TcpListener::bind(&addr)
+            .await
+            .with_context(|| format!(
+                "Port {} already in use — another cortex-sync instance is the \"Leader\". \
+                 This instance should run as a thin client (Highlander pattern).",
+                api::DASHBOARD_PORT
+            ))?
     };
 
     // ── Cursor watcher ───────────────────────────────────────────────────────
@@ -384,11 +392,114 @@ pub async fn start_daemon(
         w.set_broadcast(dashboard_state.broadcast_tx.clone());
     }
 
+    let dashboard_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
-        if let Err(e) = api::serve_on(dashboard_listener, dashboard_state).await {
+        if let Err(e) = api::serve_on(dashboard_listener, dashboard_state, dashboard_shutdown).await {
             eprintln!("[cortex_sync] Dashboard error: {e}");
         }
     });
+
+    // ── Background code indexer ──────────────────────────────────────────────
+    // Opens its own LanceDB connection so it never contends with the journal
+    // writer.  Soft-fail: if the DB can't be opened the daemon still works,
+    // just without code-symbol indexing.
+    let indexer_handle: Option<indexer::IndexerHandle> =
+        match cortex_db::LanceDb::open_default_sync() {
+            Ok(idx_db) => {
+                eprintln!("[cortex_sync] Code indexer started.");
+                let handle = indexer::spawn_indexer(idx_db, shutdown_rx.clone());
+                // Trigger an immediate full scan of the discovered workspace
+                // root so the LanceDB `code_nodes` table is populated on first
+                // boot without waiting for individual file-touch events.
+                let scan_path = cwd.to_string_lossy().to_string();
+                let _ = handle.tx.try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
+                eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
+                Some(handle)
+            }
+            Err(e) => {
+                eprintln!("[cortex_sync] Code indexer unavailable (DB open failed): {e}");
+                None
+            }
+        };
+
+    // ── OS file-delete watcher (Tombstone Protocol) ──────────────────────────
+    // Lists all tracked projects and installs a notify watcher on each.
+    // When a file is removed from disk the ghost code_nodes rows are purged
+    // immediately via IndexEvent::FileDeleted — no re-index needed.
+    if let Some(ref idx_handle) = indexer_handle {
+        match cortex_db::LanceDb::open_default_sync() {
+            Ok(watcher_db) => {
+                let projects = cortex_db::project_store::list_paths(&watcher_db)
+                    .unwrap_or_default();
+                if !projects.is_empty() {
+                    let idx_tx         = idx_handle.tx.clone();
+                    let mut watch_rx   = shutdown_rx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+                        let (ntx, nrx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+                        let mut watcher = match RecommendedWatcher::new(ntx, Config::default()) {
+                            Ok(w) => w,
+                            Err(e) => {
+                                eprintln!("[cortex_sync] file-delete watcher init failed: {e}");
+                                return;
+                            }
+                        };
+                        for proj in &projects {
+                            let _ = watcher.watch(
+                                std::path::Path::new(proj),
+                                RecursiveMode::Recursive,
+                            );
+                        }
+                        eprintln!(
+                            "[cortex_sync] File-delete watcher active on {} project(s)",
+                            projects.len()
+                        );
+                        loop {
+                            if *watch_rx.borrow_and_update() {
+                                break;
+                            }
+                            match nrx.recv_timeout(std::time::Duration::from_secs(1)) {
+                                Ok(Ok(event)) => {
+                                    let is_tombstone = matches!(
+                                        event.kind,
+                                        EventKind::Remove(_)
+                                            | EventKind::Modify(
+                                                notify::event::ModifyKind::Name(_)
+                                            )
+                                    );
+                                    if is_tombstone {
+                                        for path in &event.paths {
+                                            let file_str = path.to_string_lossy().to_string();
+                                            // Map file → owning project by prefix.
+                                            if let Some(proj) = projects.iter().find(|p| {
+                                                file_str.starts_with(p.as_str())
+                                            }) {
+                                                let _ = idx_tx.try_send(
+                                                    indexer::IndexEvent::FileDeleted {
+                                                        project_path: proj.clone(),
+                                                        file_path:    file_str,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(Err(e)) => {
+                                    eprintln!("[cortex_sync] watch event error: {e}");
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(_) => break, // channel closed
+                            }
+                        }
+                        eprintln!("[cortex_sync] File-delete watcher stopped.");
+                    });
+                }
+            }
+            Err(e) => eprintln!(
+                "[cortex_sync] File-delete watcher: DB open failed: {e}"
+            ),
+        }
+    }
 
     // ── Adapter-event → journal receiver ────────────────────────────────────
     let writer_evt = writer;
@@ -446,6 +557,15 @@ pub async fn start_daemon(
                 Ok(mut w) => {
                     if let Err(e) = w.write_entry(&entry) {
                         eprintln!("[cortex_sync] write_entry failed: {e}");
+                    } else if let Some(ref idx) = indexer_handle {
+                        // Post a FileModified event for every touched file so
+                        // the background indexer keeps `code_nodes` up to date.
+                        for file in &entry.files_touched {
+                            let _ = idx.tx.try_send(indexer::IndexEvent::FileModified {
+                                project_path: entry.project_path.clone(),
+                                file_path:    file.clone(),
+                            });
+                        }
                     }
                 }
                 Err(_) => eprintln!("[cortex_sync] writer mutex poisoned"),
@@ -474,8 +594,8 @@ pub async fn run_daemon(sync_running: Arc<AtomicBool>) -> Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate())
-            .context("Failed to install SIGTERM handler")?;
+        let mut sigterm =
+            signal(SignalKind::terminate()).context("Failed to install SIGTERM handler")?;
         tokio::select! {
             res = tokio::signal::ctrl_c() => {
                 res.context("Failed to listen for Ctrl-C signal")?;
