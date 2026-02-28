@@ -98,19 +98,18 @@ impl McpServer {
                             "required": ["file", "edits"]
                         }
                     },
-                    // ── Unified File Patcher (Config / Docs / Env) ──────────
+                    // ── Unified File Patcher (.env / .ini / key=value) ──────
                     {
                         "name": "cortex_patch_file",
-                        "description": "Surgically patch config (JSON/YAML/TOML via dot-path), markdown docs (section heading), or .env (key). Avoids full-file rewrites. type=config: target='dependencies.serde'. type=docs: target='Installation'. type=env: target='API_KEY'.",
+                        "description": "Surgically patch key-value text files (`.env`, `.ini`, or plain `key=value`) by key name. Avoids full-file rewrites. Use cortex_act_edit_markup for Markdown/HTML/XML and cortex_act_edit_data_graph for JSON/YAML/TOML.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "file":          { "type": "string", "description": "Abs path to target file." },
-                                "type":          { "type": "string", "enum": ["config", "docs", "env"], "description": "File type to patch." },
-                                "action":        { "type": "string", "enum": ["set", "delete"], "description": "set: upsert value. delete: remove key/section." },
-                                "target":        { "type": "string", "description": "Dot-path for config, heading text for docs, key name for env." },
-                                "value":         { "description": "New value (required for set)." },
-                                "heading_level": { "type": "integer", "description": "Heading level for docs (1-4). Default 2 (##).", "default": 2 }
+                                "type":          { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format to patch." },
+                                "action":        { "type": "string", "enum": ["set", "delete"], "description": "set: upsert key/value. delete: remove key." },
+                                "target":        { "type": "string", "description": "Key name to modify (e.g. API_KEY)." },
+                                "value":         { "description": "New value (required for set)." }
                             },
                             "required": ["file", "type", "action", "target"]
                         }
@@ -221,20 +220,6 @@ impl McpServer {
                                 }
                             },
                             "required": ["file", "edits"]
-                        }
-                    },
-                    // ── DuckDB Query (Discovery & Mutation) ──────────────────
-                    {
-                        "name": "cortex_act_duckdb_query",
-                        "description": "Run SQL against CSV/JSONL/Parquet on disk via DuckDB for fast discovery and mutations at low token cost.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "file":           { "type": "string", "description": "Abs path to data file." },
-                                "query":          { "type": "string", "description": "Discovery query (e.g. 'SELECT * FROM data LIMIT 5')." },
-                                "mutation_query": { "type": "string", "description": "Mutation query using safe-swap (e.g. 'SELECT id, \"NEW\" as status FROM data')." }
-                            },
-                            "required": ["file", "query"]
                         }
                     },
                     // ── Synchronous Shell Exec ────────────────────────────────

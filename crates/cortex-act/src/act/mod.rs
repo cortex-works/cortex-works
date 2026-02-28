@@ -1,9 +1,7 @@
 pub mod auto_healer;
 pub mod batch_executor;
-pub mod config_patcher;
 pub mod data_editor;
 pub mod dispatch;
-pub mod docs_patcher;
 pub mod editor;
 pub mod env_patcher;
 pub mod job_manager;
@@ -13,6 +11,5 @@ pub mod memory_retriever;
 pub mod search_exact;
 pub mod semantic_search;
 pub mod shell_exec;
-pub mod skeleton;
 pub mod sql_editor;
 pub mod write_file;

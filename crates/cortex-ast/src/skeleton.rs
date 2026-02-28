@@ -1,49 +1,24 @@
-//! # cortex_generate_skeleton — Project Constitution Generator
-//!
-//! Scans a project and produces an ultra-compressed YAML "skeleton" containing
-//! ONLY struct/class names and function signatures — all bodies, comments, and
-//! blank lines are stripped.  This gives the agent instant architectural
-//! understanding without consuming massive tokens.
-//!
-//! ## Parameters
-//! | Name         | Type    | Required | Description                                     |
-//! |--------------|---------|----------|-------------------------------------------------|
-//! | project_path | string  | no       | Root directory to scan (defaults to cwd)        |
-//! | max_files    | integer | no       | Max files to include (default 200, cap 500)     |
-//! | extensions   | array   | no       | File extensions to include (default: all supported) |
-//!
-//! ## Output (compressed YAML)
-//! ```yaml
-//! src/main.rs:
-//!   fn: [main(), setup_db(url: &str) -> Result<()>]
-//!   struct: [Config, AppState]
-//! src/lib.rs:
-//!   fn: [run(cfg: Config)]
-//! ```
-
 use anyhow::Result;
 use ignore::WalkBuilder;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::Path;
 
 const MAX_FILES_DEFAULT: usize = 200;
 const MAX_FILES_CAP: usize = 500;
 
-/// Supported extensions (must match what cortex-ast's tree-sitter drivers handle).
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "cs", "cpp", "c",
-    "h", "hpp", "rb", "php", "dart", "swift", "kt",
+    "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "cs", "cpp", "c", "h", "hpp",
+    "rb", "php", "dart", "swift", "kt",
 ];
 
-pub fn run(args: &Value) -> Result<String> {
-    // ── Parse params ──────────────────────────────────────────────────────────
-    let project_path: PathBuf = args
-        .get("project_path")
-        .and_then(|v| v.as_str())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+#[derive(Default)]
+struct FileSkeleton {
+    fns: Vec<String>,
+    structs: Vec<String>,
+}
 
+pub fn render_project_skeleton(project_root: &Path, args: &Value) -> Result<String> {
     let max_files = args
         .get("max_files")
         .and_then(|v| v.as_u64())
@@ -61,12 +36,10 @@ pub fn run(args: &Value) -> Result<String> {
         })
         .unwrap_or_default();
 
-    // ── Walk project ──────────────────────────────────────────────────────────
-    // BTreeMap keeps file paths sorted for deterministic output.
     let mut file_symbols: BTreeMap<String, FileSkeleton> = BTreeMap::new();
     let mut files_processed = 0usize;
 
-    for entry in WalkBuilder::new(&project_path)
+    for entry in WalkBuilder::new(project_root)
         .hidden(false)
         .git_ignore(true)
         .git_global(true)
@@ -97,41 +70,35 @@ pub fn run(args: &Value) -> Result<String> {
         }
 
         let rel = path
-            .strip_prefix(&project_path)
+            .strip_prefix(project_root)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string_lossy().into_owned());
 
-        // Read source for symbol extraction.
         let source = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(_) => continue,
         };
 
-        let symbols = cortexast::inspector::extract_symbols_from_source(&path, &source);
+        let symbols = crate::inspector::extract_symbols_from_source(&path, &source);
         if symbols.is_empty() {
             continue;
         }
 
         let rel_lower = rel.to_lowercase();
-
         let mut skel = FileSkeleton::default();
         for sym in &symbols {
-            // Extract raw body bytes for tag analysis.
-            let sym_text: &str = if sym.end_byte > sym.start_byte
-                && sym.end_byte <= source.len()
-            {
+            let sym_text: &str = if sym.end_byte > sym.start_byte && sym.end_byte <= source.len() {
                 &source[sym.start_byte..sym.end_byte]
             } else {
                 sym.signature.as_deref().unwrap_or(sym.name.as_str())
             };
 
-            // ── Orphan tag detection (mirrors indexer.rs logic) ────────────
             let mut tag_parts: Vec<&str> = Vec::new();
             if sym_text.contains("todo!()")
                 || sym_text.contains("todo! ()")
                 || sym_text.contains("unimplemented!()")
                 || sym_text.contains("// TODO")
-                || sym_text.contains("pass")          // Python stub pattern
+                || sym_text.contains("pass")
             {
                 tag_parts.push("INCOMPLETE");
             }
@@ -149,7 +116,6 @@ pub fn run(args: &Value) -> Result<String> {
                 format!(" <{}>", tag_parts.join(","))
             };
 
-            // Use the signature if available, fall back to bare name.
             let display = sym
                 .signature
                 .as_deref()
@@ -158,12 +124,8 @@ pub fn run(args: &Value) -> Result<String> {
                 .unwrap_or_else(|| sym.name.clone());
 
             match sym.kind.as_str() {
-                "function" | "method" => {
-                    skel.fns.push(format!("{}{}", display, tag_suffix));
-                }
-                "struct" | "class"
-                | "interface" | "enum"
-                | "trait" | "type" => {
+                "function" | "method" => skel.fns.push(format!("{}{}", display, tag_suffix)),
+                "struct" | "class" | "interface" | "enum" | "trait" | "type" => {
                     skel.structs.push(format!("{}{}", sym.name, tag_suffix));
                 }
                 _ => {}
@@ -183,15 +145,13 @@ pub fn run(args: &Value) -> Result<String> {
     if file_symbols.is_empty() {
         return Ok(format!(
             "*No supported source files found in `{}`.*",
-            project_path.display()
+            project_root.display()
         ));
     }
 
-    // ── Render YAML ───────────────────────────────────────────────────────────
     let mut out = format!(
-        "# Project Skeleton — `{}`\n\
-         # Files: {}  (cap: {})\n\n",
-        project_path.display(),
+        "# Project Skeleton — `{}`\n# Files: {}  (cap: {})\n\n",
+        project_root.display(),
         files_processed,
         max_files,
     );
@@ -208,7 +168,6 @@ pub fn run(args: &Value) -> Result<String> {
 
     let total_lines = out.lines().count();
     if total_lines > 2000 {
-        // Hard truncate with note to avoid blowing the context window.
         let truncated: String = out.lines().take(2000).collect::<Vec<_>>().join("\n");
         Ok(format!(
             "{}\n# ... (truncated at 2000 lines / {} total)",
@@ -217,12 +176,4 @@ pub fn run(args: &Value) -> Result<String> {
     } else {
         Ok(out)
     }
-}
-
-// ─── Internal ─────────────────────────────────────────────────────────────────
-
-#[derive(Default)]
-struct FileSkeleton {
-    fns:     Vec<String>,
-    structs: Vec<String>,
 }

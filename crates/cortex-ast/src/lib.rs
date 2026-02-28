@@ -17,6 +17,7 @@ pub mod mapper;
 pub mod memory;
 pub mod rules;
 pub mod scanner;
+pub mod skeleton;
 pub mod server;
 pub mod slicer;
 pub mod universal;

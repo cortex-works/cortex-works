@@ -83,7 +83,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .map_err(|e| format!("cortex_act_edit_ast failed: {}", e))
         }
 
-        // ── Unified File Patcher (Config / Docs / Env) ────────────────────
+        // ── Unified File Patcher (.env / .ini / key=value text) ───────────
         "cortex_patch_file" => {
             let file_str = req_str!("file");
             let patch_type = req_str!("type");
@@ -106,38 +106,13 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
             });
 
             match patch_type {
-                "env" => {
+                "env" | "ini" | "kv" => {
                     let value = value_as_string.as_deref();
                     crate::act::env_patcher::patch_env(file_str, action, target, value)
-                        .map_err(|e| format!("cortex_patch_file(env) failed: {}", e))
-                }
-                "config" => {
-                    let value = args.get("value").cloned();
-                    crate::act::config_patcher::patch_config(
-                        file_str,
-                        action,
-                        target,
-                        value.as_ref(),
-                    )
-                    .map_err(|e| format!("cortex_patch_file(config) failed: {}", e))
-                }
-                "docs" => {
-                    let content = if action == "delete" {
-                        ""
-                    } else {
-                        value_as_string
-                            .as_deref()
-                            .ok_or_else(|| "'value' required for docs 'set' action".to_string())?
-                    };
-                    let level = args
-                        .get("heading_level")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(2) as usize;
-                    crate::act::docs_patcher::patch_docs(file_str, target, content, level)
-                        .map_err(|e| format!("cortex_patch_file(docs) failed: {}", e))
+                        .map_err(|e| format!("cortex_patch_file({patch_type}) failed: {}", e))
                 }
                 other => Err(format!(
-                    "Unknown patch type: '{}'. Use: config | docs | env",
+                    "Unknown patch type: '{}'. Use: env | ini | kv",
                     other
                 )),
             }
@@ -313,9 +288,6 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_learn_rule" => crate::act::learn_rule::run(args)
             .map_err(|e| format!("cortex_learn_rule failed: {e}")),
 
-        "cortex_generate_skeleton" => crate::act::skeleton::run(args)
-            .map_err(|e| format!("cortex_generate_skeleton failed: {e}")),
-
         "cortex_write_file" => crate::act::write_file::run(args)
             .map_err(|e| format!("cortex_write_file failed: {e}")),
 
@@ -325,7 +297,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
-             cortex_learn_rule, cortex_generate_skeleton, cortex_write_file",
+             cortex_learn_rule, cortex_write_file",
             other
         )),
     }

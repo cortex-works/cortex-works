@@ -313,14 +313,14 @@ impl ServerState {
                 "tools": [
                     {
                         "name": "cortex_code_explorer",
-                        "description": "Codebase explorer. Use INSTEAD of ls/tree/find/cat. Two modes: `map_overview` (fast symbol map, near-zero tokens — run first on any repo) and `deep_slice` (token-budgeted XML with function bodies, vector-ranked by query). Use map_overview to orient; deep_slice to get code for editing.",
+                        "description": "Codebase explorer. Use INSTEAD of ls/tree/find/cat. Modes: `map_overview` (fast symbol map), `deep_slice` (token-budgeted XML with function bodies), and `skeleton` (ultra-compressed YAML with signatures only).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "action": {
                                     "type": "string",
-                                    "enum": ["map_overview", "deep_slice"],
-                                    "description": "map_overview: bird's-eye symbol map of a dir (requires target_dir='.'). deep_slice: token-budgeted XML with bodies (requires target file/dir; use single_file=true for a specific file, query for semantic ranking)."
+                                    "enum": ["map_overview", "deep_slice", "skeleton"],
+                                    "description": "map_overview: bird's-eye symbol map of a dir (requires target_dir='.'). deep_slice: token-budgeted XML with bodies (requires target file/dir; use single_file=true for a specific file, query for semantic ranking). skeleton: project-wide YAML signatures-only constitution."
                                 },
                                 "repoPath": { "type": "string", "description": "Abs path to repo root. Default: cwd." },
                                 "target_project": { "type": "string", "description": "Cross-project: ID or abs path from network map. Overrides repoPath." },
@@ -335,7 +335,9 @@ impl ServerState {
                                 "query": { "type": "string", "description": "(deep_slice) Semantic query for vector-ranked file selection." },
                                 "query_limit": { "type": "integer", "description": "(deep_slice) Max files returned in query mode." },
                                 "single_file": { "type": "boolean", "description": "(deep_slice) Skip vector search; return only the exact target file." },
-                                "only_dir": { "type": "string", "description": "(deep_slice) Restrict semantic search to this subdir only." }
+                                "only_dir": { "type": "string", "description": "(deep_slice) Restrict semantic search to this subdir only." },
+                                "max_files": { "type": "integer", "description": "(skeleton) Max source files to include (default 200, hard cap 500)." },
+                                "extensions": { "type": "array", "items": { "type": "string" }, "description": "(skeleton) Optional list of file extensions to include (e.g. ['rs','ts']). Omit for all supported languages." }
                             },
                             "required": ["action"]
                         }
@@ -394,7 +396,7 @@ impl ServerState {
                         }
                     },
                     {
-                        "name": "run_diagnostics",
+                        "name": "cortex_run_diagnostics",
                         "description": "Run compiler diagnostics (cargo check / tsc / gcc). Call after any code edit to catch errors before proceeding. Returns file, line, code, message — structured for targeted fixes.",
                         "inputSchema": {
                             "type": "object",
@@ -655,6 +657,16 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             Err(e) => err(format!("repo_map failed: {e}")),
                         }
                     }
+                    "skeleton" => {
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
+                        match crate::skeleton::render_project_skeleton(&repo_root, &args) {
+                            Ok(s) => ok(s),
+                            Err(e) => err(format!("skeleton failed: {e}")),
+                        }
+                    }
                     "deep_slice" => {
                         let repo_root = match self.resolve_target_project(&args) {
                             Ok(r) => r,
@@ -791,7 +803,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                     }
                     _ => err(format!(
                         "Error: Invalid or missing 'action' for cortex_code_explorer: received '{action}'. \
-                        Choose one of: 'map_overview' (repo structure map) or 'deep_slice' (token-budgeted content slice). \
+                        Choose one of: 'map_overview' (repo structure map), 'deep_slice' (token-budgeted content slice), or 'skeleton' (project-wide YAML signatures). \
                         Example: cortex_code_explorer with action='map_overview' and target_dir='.'"
                     )),
                 }
@@ -981,7 +993,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 out.push_str("- Regenerate Rust stubs (prost/tonic build, buf, or your codegen pipeline)\n");
                                 out.push_str("- Regenerate TypeScript/JS clients (grpc-web/connect/buf generate, etc.)\n");
                                 out.push_str("- Update server handlers for any renamed RPCs/messages/enums\n");
-                                out.push_str("- Run `run_diagnostics` and service-level tests\n\n");
+                                out.push_str("- Run `cortex_run_diagnostics` and service-level tests\n\n");
                                 out.push_str("Suggested CortexAST probes (fast, AST-accurate):\n");
                                 out.push_str("- `cortex_code_explorer` action=map_overview with `search_filter` set to the service/message name\n");
                                 out.push_str("- `cortex_symbol_analyzer` action=find_usages for each renamed message/service to find all consumers\n");
@@ -989,7 +1001,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 out.push_str("Checklist (API change propagation):\n");
                                 out.push_str("- `cortex_symbol_analyzer` action=find_usages on the changed symbol(s) to locate all call sites\n");
                                 out.push_str("- `cortex_symbol_analyzer` action=blast_radius to understand blast radius before refactoring\n");
-                                out.push_str("- Update dependent modules/services and re-run `run_diagnostics`\n");
+                                out.push_str("- Update dependent modules/services and re-run `cortex_run_diagnostics`\n");
                             }
 
                             return ok(out);
@@ -1227,7 +1239,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
             }
 
             // Standalone tool
-            "run_diagnostics" => {
+            "cortex_run_diagnostics" => {
                 let repo_root = match self.repo_root_from_params(&args) {
                     Ok(r) => r,
                     Err(e) => return err(e),

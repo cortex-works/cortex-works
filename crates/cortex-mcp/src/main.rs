@@ -106,7 +106,7 @@ fn main() -> anyhow::Result<()> {
     // ── 3. Background auto-indexing: scan sibling repos and persist to DB ─
     // Pure synchronous I/O — runs in a plain OS thread, never blocks the MCP loop.
     // Results land in `known_projects` (SQLite) so they survive across sessions
-    // and are shared with cortex_mesh_track_project / cortex_mesh_refresh_map.
+    // and are shared with cortex_mesh_manage_map actions (track / refresh).
     std::thread::Builder::new()
         .name("cortex-mesh-autodiscovery".into())
         .spawn(move || {

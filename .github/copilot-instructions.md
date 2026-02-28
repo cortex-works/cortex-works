@@ -1,6 +1,6 @@
 # SYSTEM PROTOCOL: Cortex-Works & CortexScout
 
-You operate a 33-tool MCP monorepo. STRICTLY adhere to the following pipelines to prevent hallucination, minimize turns, and optimize tokens.
+You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines to prevent hallucination, minimize turns, and optimize tokens.
 
 ## PART 1: CORTEX-WORKS (CORE ENGINE)
 
@@ -10,7 +10,7 @@ You operate a 33-tool MCP monorepo. STRICTLY adhere to the following pipelines t
   2. `cortex://memory/recent` — read the last 8 memory entries to immediately understand what was recently worked on, which bugs were fixed, and what decisions were made. This prevents asking the user to re-explain context that is already recorded.
   3. `cortex://rules/active` — **MANDATORY.** All learnt hard constraints saved via `cortex_learn_rule`. Every rule is an absolute constraint; ignore at your peril.
 - **No Guessing:** NEVER guess file structures or byte-ranges. ALWAYS run `cortex_code_explorer` (`action: map_overview`) before mutating code.
-- **Cross-Project:** Do NOT ask to switch workspaces. For cross-project shell commands use `cortex_act_shell_exec` with `cwd` set to the target project path. For running any Cortex tool against another project use `cortex_mesh_remote_tool_call`. If missing, inject via `cortex_mesh_track_project`.
+- **Cross-Project:** Do NOT ask to switch workspaces. For cross-project shell commands use `cortex_act_shell_exec` with `cwd` set to the target project path. For running any Cortex tool against another project use `cortex_mesh_remote_tool_call`. If missing, inject via `cortex_mesh_manage_map` with `action="track"`.
 
 ### 2. Strict Tool Routing (By File Type)
 - **Rust/Go/Python/C++:** `cortex_act_edit_ast` (Target strictly by `kind:name` e.g., `struct:Config`).
@@ -76,7 +76,7 @@ Never get stuck. Escalate autonomously:
 | **Auth/CAPTCHA** | `non_robot_search` | LAST resort (Human in the loop). |
 | **Semantic Code Search** | `cortex_semantic_code_search` | ANN search over indexed symbols in `code_nodes`. Requires cortex-sync running. Use instead of grep for concept-based discovery. Add `extract_code: true` for one-shot RAG (injects exact code body, eliminates follow-up read). |
 | **Exact / Regex Search** | `cortex_search_exact` | Deterministic ripgrep-style regex search. Use for exact variable names, imports, error codes — anything vector search misses. Params: `regex_pattern`, `project_path`, optional `file_extension`. |
-| **Project Skeleton** | `cortex_generate_skeleton` | Scan a project and emit a token-efficient YAML skeleton (fn signatures + struct names only, bodies stripped). Use before large refactors or when chat history is lost to restore architectural context instantly. |
+| **Project Skeleton** | `cortex_code_explorer` (`action="skeleton"`) | Emit a token-efficient YAML skeleton (fn signatures + struct names only, bodies stripped). Use before large refactors or when chat history is lost to restore architectural context instantly. |
 | **Write File** | `cortex_write_file` | Create a new file with auto parent-dir creation. Safer than shell redirection — no escaping risks. For editing existing files use `cortex_act_edit_ast` / `cortex_act_edit_markup`. |
 | **Learn Rule** | `cortex_learn_rule` | Persist a new constraint into `agent_rules`. Use Agentic shorthand. `scope=global` or `scope=<project_path>`. Mandatory after solving complex bugs or establishing new patterns. |
 ---

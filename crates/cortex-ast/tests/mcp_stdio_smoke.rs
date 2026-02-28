@@ -158,7 +158,7 @@ fn mcp_stdio_smoke() {
             "cortex_code_explorer",
             "cortex_symbol_analyzer",
             "cortex_chronos",
-            "run_diagnostics",
+            "cortex_run_diagnostics",
         ] {
             assert!(names.contains(required), "missing tool: {required}");
         }

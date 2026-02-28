@@ -1,32 +1,34 @@
-use std::io::{BufRead, Write};
-use serde_json::{json, Value};
 use anyhow::Result;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
 
 mod tools;
 
 fn main() -> Result<()> {
     let mut server = McpServer::default();
-    let stdin  = std::io::stdin();
+    let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
 
     for line in stdin.lock().lines() {
         let line = line?;
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
 
         let msg: Value = match serde_json::from_str(&line) {
-            Ok(v)  => v,
+            Ok(v) => v,
             Err(_) => continue,
         };
 
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let id     = msg.get("id").cloned().unwrap_or(Value::Null);
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
         let response = match method {
-            "initialize"         => server.initialize(id, &params),
-            "tools/list"         => server.tools_list(id),
-            "tools/call"         => server.tool_call(id, &params),
+            "initialize" => server.initialize(id, &params),
+            "tools/list" => server.tools_list(id),
+            "tools/call" => server.tool_call(id, &params),
             "notifications/initialized" | "notifications/cancelled" => continue,
             _ => json!({
                 "jsonrpc": "2.0",
@@ -93,22 +95,31 @@ impl McpServer {
                 "tools": [
                     // ── Global Project Locator ───────────────────────────────
                     {
-                        "name": "cortex_mesh_discover",
-                        "description": "Find and index all related projects in the Cortex ecosystem. Recursively scans a base directory (up to depth 3) looking for folders that contain both a .git folder and a Cargo.toml. Returns project names and paths.",
+                        "name": "cortex_mesh_manage_map",
+                        "description": "Manage the Cortex Mesh project map with one tool. Actions: discover (scan projects), track (manually register one project), refresh (prune + re-scan).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["discover", "track", "refresh"],
+                                    "description": "discover: scan and return projects. track: register a single project path. refresh: prune stale entries then re-scan."
+                                },
                                 "base_dir": {
                                     "type": "string",
-                                    "description": "Absolute path to scan for projects (e.g., /Users/hero/Documents/GitHub)."
+                                    "description": "(discover/refresh) Absolute path to scan for projects (e.g., /Users/hero/Documents/GitHub)."
                                 },
                                 "max_depth": {
                                     "type": "integer",
-                                    "description": "Maximum recursion depth (default 3, max 5).",
+                                    "description": "(discover/refresh) Maximum recursion depth (default 3, max 5).",
                                     "default": 3
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "description": "(track) Absolute path to the project root directory to register."
                                 }
                             },
-                            "required": ["base_dir"]
+                            "required": ["action"]
                         }
                     },
                     // ── Cross-Project Interface Reader ───────────────────────
@@ -136,10 +147,7 @@ impl McpServer {
     }
 
     fn tool_call(&mut self, id: Value, params: &Value) -> Value {
-        let name = params
-            .get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or("");
+        let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
 
         let args = params
             .get("arguments")
@@ -147,14 +155,14 @@ impl McpServer {
             .unwrap_or_else(|| json!({}));
 
         let result = match name {
-            "cortex_mesh_discover"             => tools::discover::run(&args),
+            "cortex_mesh_manage_map" => tools::manage_map::run(&args),
             "cortex_mesh_cross_read_interface" => tools::cross_read::run(&args),
             other => Err(format!("Unknown tool: {other}")),
         };
 
         match result {
             Ok(text) => ok_id(id, text),
-            Err(e)   => err_id(id, e),
+            Err(e) => err_id(id, e),
         }
     }
 }

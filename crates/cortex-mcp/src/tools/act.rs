@@ -22,7 +22,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_semantic_code_search",
     "cortex_search_exact",
     "cortex_learn_rule",
-    "cortex_generate_skeleton",
     "cortex_write_file",
 ];
 
@@ -55,19 +54,18 @@ pub fn tools() -> Vec<Value> {
                 "required": ["file", "edits"]
             }
         }),
-        // ── Env / Docs Patcher ────────────────────────────────────────────
+        // ── Env / INI / KV Patcher ────────────────────────────────────────
         json!({
             "name": "cortex_patch_file",
-            "description": "Surgically patch unstructured/semi-structured files: `.env` (key) and Markdown docs (section heading). Avoids full-file rewrites. Do NOT use for JSON/YAML/TOML — use cortex_act_edit_data_graph for those. type=docs: target='Installation'. type=env: target='API_KEY'.",
+            "description": "Surgically patch key-value text files (`.env`, `.ini`, and plain `key=value` files) by key name. Avoids full-file rewrites. Do NOT use for Markdown/HTML/XML (use cortex_act_edit_markup) or JSON/YAML/TOML (use cortex_act_edit_data_graph).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file":          { "type": "string", "description": "Abs path to target file." },
-                    "type":          { "type": "string", "enum": ["docs", "env"], "description": "File type to patch: docs (Markdown heading) or env (.env key)." },
-                    "action":        { "type": "string", "enum": ["set", "delete"], "description": "set: upsert value. delete: remove key/section." },
-                    "target":        { "type": "string", "description": "Heading text for docs, key name for env." },
-                    "value":         { "description": "New value (required for set)." },
-                    "heading_level": { "type": "integer", "description": "Heading level for docs (1-4). Default 2 (##).", "default": 2 }
+                    "type":          { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format: env (.env), ini (.ini), or generic key=value text (kv)." },
+                    "action":        { "type": "string", "enum": ["set", "delete"], "description": "set: upsert key/value. delete: remove key." },
+                    "target":        { "type": "string", "description": "Key name to modify (e.g. API_KEY)." },
+                    "value":         { "description": "New value (required for set)." }
                 },
                 "required": ["file", "type", "action", "target"]
             }
@@ -280,20 +278,6 @@ pub fn tools() -> Vec<Value> {
                     "rule":  { "type": "string", "description": "The constraint or best-practice text to memorise (e.g. 'Never create a new function without running cortex_semantic_code_search first')." }
                 },
                 "required": ["scope", "rule"]
-            }
-        }),
-        // ── Project Constitution Generator ────────────────────────────────────
-        json!({
-            "name": "cortex_generate_skeleton",
-            "description": "Scan a project and produce an ultra-compressed YAML 'skeleton' containing ONLY struct/class names and function signatures — all bodies, comments, and blank lines are stripped. Use this to get instant architectural understanding of a complex project without consuming massive tokens. Ideal as a 'Project Constitution' before starting a large refactor. Symbols tagged <INCOMPLETE> or <MOCK> are orphan-tracked by the indexer.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "project_path": { "type": "string",  "description": "Absolute path to the project root to scan. Defaults to cwd." },
-                    "max_files":    { "type": "integer", "description": "Max source files to include (default 200, hard cap 500)." },
-                    "extensions":   { "type": "array",   "items": {"type": "string"}, "description": "Optional list of file extensions to include (e.g. ['rs', 'ts']). Omit to include all supported types." }
-                },
-                "required": []
             }
         }),
         // ── Write File ────────────────────────────────────────────────────────
