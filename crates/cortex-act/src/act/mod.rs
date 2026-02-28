@@ -16,3 +16,4 @@ pub mod semantic_search;
 pub mod shell_exec;
 pub mod skeleton;
 pub mod sql_editor;
+pub mod write_file;
