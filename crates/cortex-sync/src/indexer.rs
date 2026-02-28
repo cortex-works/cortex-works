@@ -326,7 +326,12 @@ fn rel_path(project_path: &str, file_path: &str) -> String {
 
 fn is_hard_excluded_path(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
-    if normalized.starts_with("/usr/local/") || normalized.contains("/usr/local/") {
+    if normalized.contains("/usr/local/")
+        || normalized.contains("/library/")
+        || normalized.contains("/.cargo/")
+        || normalized.contains("/.rustup/")
+        || normalized.contains("/.vscode/")
+    {
         return true;
     }
 
@@ -337,7 +342,14 @@ fn is_hard_excluded_path(path: &Path) -> bool {
         let seg = seg.to_string_lossy().to_lowercase();
         if matches!(
             seg.as_str(),
-            "orbstack" | "docker" | "node_modules" | ".venv" | "venv" | "__pycache__" | ".git"
+            "orbstack"
+                | "docker"
+                | "node_modules"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".git"
+                | "library"
         ) {
             return true;
         }
@@ -356,7 +368,7 @@ fn is_indexable_extension(path: &Path) -> bool {
         path.extension().and_then(|e| e.to_str()).unwrap_or(""),
         "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go"
             | "java" | "kt" | "cs" | "cpp" | "c" | "h" | "rb"
-            | "php" | "dart" | "swift" | "scala" | "toml" | "json"
-            | "yaml" | "yml" | "html" | "xml" | "md"
+            | "php" | "dart" | "swift" | "scala" | "toml"
+            | "yaml" | "yml" | "md"
     )
 }
