@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { NavLink } from "react-router-dom";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -93,6 +94,14 @@ const IconIdeSync = () => (
     <rect x="9" y="2.5" width="5.5" height="5.5" rx="1" />
     <rect x="1.5" y="10" width="5.5" height="3.5" rx="1" />
     <path d="M9 11.75h5.5M12 10.25l2.5 1.5-2.5 1.5" />
+  </svg>
+);
+const IconCodeIndex = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+    strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 4h12M2 8h8M2 12h5" />
+    <circle cx="13" cy="11.5" r="2" />
+    <path d="M14.4 13l1.1 1" strokeWidth="1.6" />
   </svg>
 );
 const IconChevron = ({ open }: { open: boolean }) => (
@@ -267,6 +276,56 @@ function StatusFooter() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ProjectsPanel — live list of known_projects from cortex-db
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface ProjectEntry {
+  path: string;
+  name: string;
+  is_manual: boolean;
+  last_scanned_at: string;
+}
+
+const IconFolder = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1.5 12.5V5a1 1 0 011-1h4l1.5 2H13a1 1 0 011 1v5.5a1 1 0 01-1 1h-10a1 1 0 01-1-1z" />
+  </svg>
+);
+
+function ProjectsPanel() {
+  const [projects, setProjects] = useState<ProjectEntry[]>([]);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    invoke<{ count: number; projects: ProjectEntry[] }>("get_project_map")
+      .then((res) => setProjects(res.projects ?? []))
+      .catch(() => setError(true));
+  }, []);
+
+  if (error || projects.length === 0) return null;
+
+  return (
+    <Section label={`Projects (${projects.length})`}>
+      {projects.map((p) => (
+        <div
+          key={p.path}
+          title={p.path}
+          className="flex items-center gap-2 px-3 py-1.5 rounded-md text-[12px] text-zinc-400 hover:text-zinc-200 hover:bg-surface-3 transition-colors cursor-default select-none"
+        >
+          <span className="flex-shrink-0 text-[11px] leading-none">
+            {p.is_manual ? "📌" : "◦"}
+          </span>
+          <span className="truncate flex-1">{p.name}</span>
+          {p.is_manual && (
+            <span className="text-[9px] px-1 py-px rounded bg-accent/10 text-accent border border-accent/20 font-semibold tracking-wide">PIN</span>
+          )}
+        </div>
+      ))}
+    </Section>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Sidebar root
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -321,7 +380,11 @@ export default function Sidebar() {
           <NavItem to="/device" icon={<IconDevice />} label="By Device" isPhase2 />
         </Section>
 
+        {/* ── Live project map from cortex-db ──────────────────────── */}
+        <ProjectsPanel />
+
         <Section label="Data">
+          <NavItem to="/projects" icon={<IconFolder />} label="Project Map" />
           <NavItem to="/codebases" icon={<IconDatabase />} label="Codebase Manager" isPhase2 />
           <NavItem to="/import-export" icon={<IconTransfer />} label="Import / Export" isPhase2 />
         </Section>
@@ -332,6 +395,7 @@ export default function Sidebar() {
           <NavItem to="/ast/codebase-sync" icon={<IconCodebaseSync />} label="Codebase Sync" isPhase2 />
           <NavItem to="/ast/rules" icon={<IconRules />} label="Rules Engine" />
           <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" isPhase2 />
+          <NavItem to="/code-index" icon={<IconCodeIndex />} label="Code Index" isPhase2 />
         </Section>
 
         {/* ── Bottom divider + Settings ───────────────────────────────── */}

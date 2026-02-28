@@ -159,8 +159,8 @@ fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntr
                 SourceIde::Gemini     => "gemini",
                 SourceIde::Antigravity => "antigravity",
                 SourceIde::ClaudeDesktop => "claudedesktop",
-                SourceIde::ChatGPT_Web => "chatgpt",
-                SourceIde::Gemini_Web  => "geminiweb",
+                SourceIde::ChatGptWeb => "chatgpt",
+                SourceIde::GeminiWeb  => "geminiweb",
                 SourceIde::Trae       => "trae",
                 SourceIde::Unknown    => "unknown",
             }
@@ -479,6 +479,144 @@ async fn full_sync_codebase(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// cortex-db backed commands
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Return the full project map from the cortex-db LanceDB store.
+///
+/// Shape: `{ "count": N, "projects": [{ "path", "name", "is_manual", "last_scanned_at" }] }`
+#[tauri::command]
+fn get_project_map() -> Result<serde_json::Value, String> {
+    let pool = cortex_db::LanceDb::open_default_sync().map_err(|e| e.to_string())?;
+    cortex_db::project_store::list_all(&pool).map_err(|e| e.to_string())
+}
+
+/// Return recent memory entries from the cortex-db SQLite store (newest-first).
+///
+/// Complements `get_memories` (which reads the flat JSONL file) — this reads
+/// from the SQLite mirror kept in sync by the cortex-sync daemon.
+/// `limit` defaults to 300.
+#[tauri::command]
+fn get_memory_timeline(limit: Option<usize>) -> Vec<FrontendEntry> {
+    let Ok(pool) = cortex_db::LanceDb::open_default_sync() else {
+        return vec![];
+    };
+    let Ok(rows) = cortex_db::memory_store::load_all_json(&pool) else {
+        return vec![];
+    };
+    let cap = limit.unwrap_or(300);
+    rows.into_iter()
+        .rev()
+        .take(cap)
+        .filter_map(|json_str| {
+            let e: cortex_sync::schema::MemoryEntry = serde_json::from_str(&json_str).ok()?;
+            let codebase = std::path::Path::new(&e.project_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&e.project_path)
+                .to_string();
+            let ide = match e.source_ide {
+                SourceIde::Cursor        => "cursor",
+                SourceIde::VSCode        => "vscode",
+                SourceIde::Windsurf      => "windsurf",
+                SourceIde::ClaudeCode    => "claude",
+                SourceIde::Codex         => "codex",
+                SourceIde::Droid         => "droid",
+                SourceIde::Gemini        => "gemini",
+                SourceIde::Antigravity   => "antigravity",
+                SourceIde::ClaudeDesktop => "claudedesktop",
+                SourceIde::ChatGptWeb    => "chatgpt",
+                SourceIde::GeminiWeb     => "geminiweb",
+                SourceIde::Trae          => "trae",
+                SourceIde::Unknown       => "unknown",
+            }
+            .to_string();
+            Some(FrontendEntry {
+                id:            e.id.to_string(),
+                session_id:    e.session_id.to_string(),
+                intent:        e.intent,
+                decision:      e.decision,
+                codebase,
+                ide,
+                timestamp:     e.timestamp.to_rfc3339(),
+                tags:          e.tags,
+                files_touched: e.files_touched,
+            })
+        })
+        .collect()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Code Index commands
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Per-project code-node statistics sent to the frontend.
+#[derive(serde::Serialize, Clone)]
+pub struct CodeIndexStats {
+    pub project_path: String,
+    pub file_count:   usize,
+    pub symbol_count: usize,
+}
+
+/// Return symbol and file counts for every project in the `code_nodes` table.
+#[tauri::command]
+fn get_code_index_stats() -> Vec<CodeIndexStats> {
+    let Ok(db) = cortex_db::LanceDb::open_default_sync() else {
+        return vec![];
+    };
+    cortex_db::code_store::get_index_stats(&db)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| CodeIndexStats {
+            project_path: s.project_path,
+            file_count:   s.file_count,
+            symbol_count: s.symbol_count,
+        })
+        .collect()
+}
+
+/// Lightweight symbol search result returned to the frontend.
+#[derive(serde::Serialize, Clone)]
+pub struct CodeSymbolResult {
+    pub project_path: String,
+    pub file_path:    String,
+    pub symbol_name:  String,
+    pub kind:         String,
+}
+
+/// Semantic symbol search over the `code_nodes` table.
+///
+/// Embeds `query` with Model2Vec and runs an ANN vector search.
+/// Optionally scopes results to a single project via `project_path`.
+#[tauri::command]
+fn search_code_symbols(
+    query:        String,
+    project_path: Option<String>,
+    limit:        Option<usize>,
+) -> Vec<CodeSymbolResult> {
+    let Ok(db) = cortex_db::LanceDb::open_default_sync() else {
+        return vec![];
+    };
+    let query_vec = cortex_db::embed::embed_query(&query)
+        .unwrap_or_else(|| vec![0.0_f32; 512]);
+    cortex_db::code_store::search_code_semantic(
+        &db,
+        query_vec,
+        project_path.as_deref(),
+        limit.unwrap_or(10),
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|r| CodeSymbolResult {
+        project_path: r.project_path,
+        file_path:    r.file_path,
+        symbol_name:  r.symbol_name,
+        kind:         r.kind,
+    })
+    .collect()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -555,6 +693,10 @@ fn main() {
             import_memories,
             compile_rules,
             optimize_rule_to_json,
+            get_project_map,
+            get_memory_timeline,
+            get_code_index_stats,
+            search_code_symbols,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {
@@ -685,7 +827,7 @@ fn main() {
             let handle2  = app.handle().clone();
             let sync_flag = app.state::<AppState>().sync_running.clone();
             tauri::async_runtime::spawn(async move {
-                match cortex_sync::start_daemon(sync_flag).await {
+                match cortex_sync::start_daemon(sync_flag, Arc::new(cortex_sync::ModuleFlags::default())).await {
                     Ok(dh) => {
                         let state = handle2.state::<AppState>();
                         let mut g = state.daemon_handle.lock().unwrap();

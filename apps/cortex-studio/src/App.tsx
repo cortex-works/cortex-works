@@ -16,13 +16,15 @@ import CodebaseSyncPage from "./pages/ast/CodebaseSync";
 import RulesEnginePage from "./pages/ast/RulesEngine";
 import SettingsPage from "./pages/SettingsPage";
 import IdeSettingsPage from "./pages/IdeSettingsPage";
+import ProjectMapPage from "./pages/ProjectMapPage";
+import CodeIndexPage from "./pages/CodeIndexPage";
 
 export default function App() {
   return (
     <HashRouter>
       <Routes>
         <Route element={<Layout />}>
-          <Route index element={<Navigate to="/timeline" replace />} />
+          <Route index element={<Navigate to="/dashboard" replace />} />
 
           {/* ── Cortex Memory ───────────────────────────── */}
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -32,6 +34,7 @@ export default function App() {
           <Route path="/device" element={<ByDevicePage />} />
 
           {/* ── Data ────────────────────────────────────── */}
+          <Route path="/projects" element={<ProjectMapPage />} />
           <Route path="/full-sync" element={<FullSyncPage />} />
           <Route path="/import-export" element={<ImportExportPage />} />
           <Route path="/codebases" element={<CodebasesPage />} />
@@ -42,6 +45,7 @@ export default function App() {
           <Route path="/ast/codebase-sync" element={<CodebaseSyncPage />} />
           <Route path="/ast/rules" element={<RulesEnginePage />} />
           <Route path="/tool-stats" element={<ToolStatsPage />} />
+          <Route path="/code-index" element={<CodeIndexPage />} />
 
           {/* ── Settings ─────────────────────────────── */}
           <Route path="/settings" element={<SettingsPage />} />
