@@ -112,6 +112,10 @@ async fn indexer_loop(
                 match e {
                     // ── Full project scan (no debounce) ───────────────────
                     IndexEvent::ScanProject(project_path) => {
+                        if is_disallowed_project_root(&project_path) {
+                            eprintln!("[indexer] Skip full scan for disallowed project root: {project_path}");
+                            continue;
+                        }
                         eprintln!("[indexer] Starting full scan: {project_path}");
                         scan_project(&db, &project_path);
                         eprintln!("[indexer] Full scan complete: {project_path}");
@@ -119,6 +123,9 @@ async fn indexer_loop(
 
                     // ── File deleted (no debounce — purge immediately) ────
                     IndexEvent::FileDeleted { project_path, file_path } => {
+                        if is_disallowed_project_root(&project_path) {
+                            continue;
+                        }
                         let rel = rel_path(&project_path, &file_path);
                         match delete_file_nodes(&db, &project_path, &rel) {
                             Ok(_) => eprintln!("[indexer] Tombstoned: {rel}"),
@@ -128,6 +135,9 @@ async fn indexer_loop(
 
                     // ── Single-file change (debounced) ────────────────────
                     IndexEvent::FileModified { project_path, file_path } => {
+                        if is_disallowed_project_root(&project_path) {
+                            continue;
+                        }
                         pending.insert((project_path, file_path), ());
 
                         // Drain additional events within the quiet window.
@@ -144,12 +154,18 @@ async fn indexer_loop(
                                     pending.insert((p, f), ());
                                 }
                                 Ok(Some(IndexEvent::ScanProject(proj))) => {
+                                    if is_disallowed_project_root(&proj) {
+                                        continue;
+                                    }
                                     // Scan arrived mid-debounce — handle immediately.
                                     eprintln!("[indexer] Starting full scan (mid-debounce): {proj}");
                                     scan_project(&db, &proj);
                                     eprintln!("[indexer] Full scan complete: {proj}");
                                 }
                                 Ok(Some(IndexEvent::FileDeleted { project_path, file_path })) => {
+                                    if is_disallowed_project_root(&project_path) {
+                                        continue;
+                                    }
                                     // Tombstone immediately — no deferral.
                                     let rel = rel_path(&project_path, &file_path);
                                     let _ = delete_file_nodes(&db, &project_path, &rel);
@@ -324,6 +340,26 @@ fn rel_path(project_path: &str, file_path: &str) -> String {
         .unwrap_or_else(|_| file_path.to_string())
 }
 
+fn is_disallowed_project_root(project_path: &str) -> bool {
+    let normalized = project_path
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+
+    if normalized.is_empty() || normalized == "/" {
+        return true;
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let home_norm = home.replace('\\', "/").trim_end_matches('/').to_string();
+        if !home_norm.is_empty() && normalized == home_norm {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn is_hard_excluded_path(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
     if normalized.contains("/usr/local/")
@@ -369,6 +405,6 @@ fn is_indexable_extension(path: &Path) -> bool {
         "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go"
             | "java" | "kt" | "cs" | "cpp" | "c" | "h" | "rb"
             | "php" | "dart" | "swift" | "scala" | "toml"
-            | "yaml" | "yml" | "md"
+            | "yaml" | "yml"
     )
 }

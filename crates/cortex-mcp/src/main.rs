@@ -81,7 +81,9 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // Override with RUST_LOG env var (e.g. RUST_LOG=debug).
     fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                EnvFilter::new("info,lance=warn,datafusion=warn")
+            }),
         )
         .with_writer(std::io::stderr)
         .with_target(true) // shows e.g. [cortex_ast] or [cortex_sync::writer]

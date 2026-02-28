@@ -256,8 +256,10 @@ pub async fn start_daemon(
     // This prevents the daemon from watching `desktop/src-tauri` when started via `bun run dev`.
     let mut cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let original_cwd = cwd.clone();
+    let mut found_workspace_marker = false;
     loop {
         if cwd.join(".git").exists() || cwd.join(".cortexast.json").exists() {
+            found_workspace_marker = true;
             break;
         }
         if !cwd.pop() {
@@ -411,9 +413,16 @@ pub async fn start_daemon(
                 // Trigger an immediate full scan of the discovered workspace
                 // root so the LanceDB `code_nodes` table is populated on first
                 // boot without waiting for individual file-touch events.
-                let scan_path = cwd.to_string_lossy().to_string();
-                let _ = handle.tx.try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
-                eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
+                if found_workspace_marker {
+                    let scan_path = cwd.to_string_lossy().to_string();
+                    let _ = handle.tx.try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
+                    eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
+                } else {
+                    eprintln!(
+                        "[cortex_sync] Skipping initial full scan (no workspace marker found from cwd={})",
+                        cwd.display()
+                    );
+                }
                 Some(handle)
             }
             Err(e) => {
