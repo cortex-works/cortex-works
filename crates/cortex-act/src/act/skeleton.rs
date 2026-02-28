@@ -112,8 +112,43 @@ pub fn run(args: &Value) -> Result<String> {
             continue;
         }
 
+        let rel_lower = rel.to_lowercase();
+
         let mut skel = FileSkeleton::default();
-        for sym in symbols {
+        for sym in &symbols {
+            // Extract raw body bytes for tag analysis.
+            let sym_text: &str = if sym.end_byte > sym.start_byte
+                && sym.end_byte <= source.len()
+            {
+                &source[sym.start_byte..sym.end_byte]
+            } else {
+                sym.signature.as_deref().unwrap_or(sym.name.as_str())
+            };
+
+            // ── Orphan tag detection (mirrors indexer.rs logic) ────────────
+            let mut tag_parts: Vec<&str> = Vec::new();
+            if sym_text.contains("todo!()")
+                || sym_text.contains("todo! ()")
+                || sym_text.contains("unimplemented!()")
+                || sym_text.contains("// TODO")
+                || sym_text.contains("pass")          // Python stub pattern
+            {
+                tag_parts.push("INCOMPLETE");
+            }
+            if rel_lower.contains("mock")
+                || rel_lower.contains("stub")
+                || rel_lower.contains("test_helper")
+                || sym.name.to_lowercase().contains("mock")
+                || sym.name.to_lowercase().contains("stub")
+            {
+                tag_parts.push("MOCK");
+            }
+            let tag_suffix = if tag_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" <{}>", tag_parts.join(","))
+            };
+
             // Use the signature if available, fall back to bare name.
             let display = sym
                 .signature
@@ -123,11 +158,15 @@ pub fn run(args: &Value) -> Result<String> {
                 .unwrap_or_else(|| sym.name.clone());
 
             match sym.kind.as_str() {
-                "function" | "method"   => skel.fns.push(display),
+                "function" | "method" => {
+                    skel.fns.push(format!("{}{}", display, tag_suffix));
+                }
                 "struct" | "class"
                 | "interface" | "enum"
-                | "trait" | "type"      => skel.structs.push(sym.name.clone()),
-                _                       => {}
+                | "trait" | "type" => {
+                    skel.structs.push(format!("{}{}", sym.name, tag_suffix));
+                }
+                _ => {}
             }
         }
 
