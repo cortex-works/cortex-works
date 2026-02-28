@@ -42,7 +42,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "cortex_mesh_cross_read_interface",
-            "description": "Peek into another project's public API without opening it in the IDE. Extracts only public signatures (pub fn, pub struct, pub enum, pub trait, pub type, pub const) from a Rust source file — strips all internal logic to save tokens.",
+            "description": "Peek into another project's public API without opening it in the IDE. Extracts public signatures from Rust (`pub` items) and Go (exported symbols) source files, stripping internal logic to save tokens.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -52,7 +52,7 @@ pub fn tools() -> Vec<Value> {
                     },
                     "file_path": {
                         "type": "string",
-                        "description": "Relative path to the Rust source file within the project (e.g., src/main.rs or src/act/editor.rs)."
+                        "description": "Relative path to a Rust (`.rs`) or Go (`.go`) source file within the project."
                     }
                 },
                 "required": ["target_project_path", "file_path"]

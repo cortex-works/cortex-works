@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -668,21 +668,21 @@ impl Default for LanguageConfig {
 /// Map a language name to its actual file extensions.
 fn lang_extensions(lang: &str) -> Vec<&'static str> {
     match lang {
-        "go"       => vec!["go"],
-        "php"      => vec!["php", "php5", "phtml"],
-        "cpp"      => vec!["cpp", "cc", "cxx", "hpp", "hxx"],
-        "c"        => vec!["c", "h"],
-        "c_sharp"  => vec!["cs"],
-        "java"     => vec!["java"],
-        "ruby"     => vec!["rb", "rake"],
-        "dart"     => vec!["dart"],
+        "go" => vec!["go"],
+        "php" => vec!["php", "php5", "phtml"],
+        "cpp" => vec!["cpp", "cc", "cxx", "hpp", "hxx"],
+        "c" => vec!["c", "h"],
+        "c_sharp" => vec!["cs"],
+        "java" => vec!["java"],
+        "ruby" => vec!["rb", "rake"],
+        "dart" => vec!["dart"],
         // Structured markup / config — routed through tree-sitter so
         // cortex_act patchers can target byte-accurate AST nodes.
-        "json"     => vec!["json"],
-        "yaml"     => vec!["yaml", "yml"],
-        "toml"     => vec!["toml"],
+        "json" => vec!["json"],
+        "yaml" => vec!["yaml", "yml"],
+        "toml" => vec!["toml"],
         "markdown" => vec!["md", "markdown"],
-        other      => vec![Box::leak(other.to_string().into_boxed_str())],
+        other => vec![Box::leak(other.to_string().into_boxed_str())],
     }
 }
 
@@ -695,7 +695,8 @@ impl LanguageConfig {
                     let path = entry.path();
                     if path.extension().and_then(|s| s.to_str()) == Some("wasm") {
                         if let Some(lang) = path.file_stem().and_then(|s| s.to_str()) {
-                            let lang_str: &'static str = Box::leak(lang.to_string().into_boxed_str());
+                            let lang_str: &'static str =
+                                Box::leak(lang.to_string().into_boxed_str());
                             let exts = lang_extensions(lang_str);
                             if let Some(driver) = WasmDriver::try_new(lang_str, exts) {
                                 let idx = self.drivers.len();
@@ -725,7 +726,7 @@ impl LanguageConfig {
             anyhow::bail!("Failed to load Wasm grammar for {}", lang)
         }
     }
-    
+
     pub fn active_languages(&self) -> Vec<String> {
         self.drivers.iter().map(|d| d.name().to_string()).collect()
     }
@@ -1246,16 +1247,16 @@ impl LanguageDriver for PythonDriver {
 /// and we hold the `Engine` by `Arc` so clones are cheap.
 pub struct WasmDriver {
     /// Language name (e.g. "go", "dart", "java").
-    lang:      String,
+    lang: String,
     /// File extensions handled by this driver (lowercase, no dot).
-    exts:      Vec<String>,
+    exts: Vec<String>,
     /// Compiled tree-sitter `Language` loaded from the `.wasm` (kept for
     /// `language_for_path`; each `make_parser` call reloads a fresh instance).
-    language:  Language,
+    language: Language,
     /// The wasmtime Engine used to instantiate grammars.  `WasmStore` instances
     /// created from the *same* `Engine` can host languages loaded by that
     /// engine — this is what makes cross-call language reuse correct.
-    engine:    std::sync::Arc<tree_sitter::wasmtime::Engine>,
+    engine: std::sync::Arc<tree_sitter::wasmtime::Engine>,
     /// Raw `.wasm` bytes kept so that each `make_parser` call can reload the
     /// language into a fresh `WasmStore` that is tied to `self.engine`.
     wasm_bytes: std::sync::Arc<Vec<u8>>,
@@ -1320,10 +1321,10 @@ impl WasmDriver {
 
         eprintln!("[wasm_driver] {lang}: loaded .wasm grammar successfully");
         Some(Self {
-            lang:       lang.to_string(),
-            exts:       exts.iter().map(|e| e.to_string()).collect(),
+            lang: lang.to_string(),
+            exts: exts.iter().map(|e| e.to_string()).collect(),
             language,
-            engine:     engine_arc,
+            engine: engine_arc,
             wasm_bytes: wasm_bytes_arc,
             prune_scm,
         })
@@ -1347,7 +1348,9 @@ impl LanguageDriver for WasmDriver {
         parser
             .set_wasm_store(fresh_store)
             .map_err(|e| anyhow::anyhow!("set_wasm_store failed: {:?}", e))?;
-        parser.set_language(&lang).context("Failed to set language")?;
+        parser
+            .set_language(&lang)
+            .context("Failed to set language")?;
         Ok(parser)
     }
 
@@ -1396,8 +1399,12 @@ impl LanguageDriver for WasmDriver {
                     (method_declaration   name: (field_identifier) @name) @def
                 "#;
                 let q_type = r#"(type_spec name: (type_identifier) @name) @def"#;
-                syms.extend(run_query(source, root, &language, q_fn,   "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_type, "type",     true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn, "function", true).unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_type, "type", true).unwrap_or_default(),
+                );
             }
 
             // ── PHP ───────────────────────────────────────────────────────────
@@ -1411,8 +1418,12 @@ impl LanguageDriver for WasmDriver {
                     (interface_declaration name: (name) @name) @def
                     (trait_declaration     name: (name) @name) @def
                 "#;
-                syms.extend(run_query(source, root, &language, q_fn,    "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_class,  "class",    true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn, "function", true).unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_class, "class", true).unwrap_or_default(),
+                );
             }
 
             // ── Java ──────────────────────────────────────────────────────────
@@ -1426,8 +1437,12 @@ impl LanguageDriver for WasmDriver {
                     (interface_declaration name: (identifier) @name) @def
                     (enum_declaration      name: (identifier) @name) @def
                 "#;
-                syms.extend(run_query(source, root, &language, q_fn,    "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_class,  "class",    true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn, "function", true).unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_class, "class", true).unwrap_or_default(),
+                );
             }
 
             // ── C++ ───────────────────────────────────────────────────────────
@@ -1449,9 +1464,17 @@ impl LanguageDriver for WasmDriver {
                     (class_specifier  name: (type_identifier) @name) @def
                     (struct_specifier name: (type_identifier) @name) @def
                 "#;
-                syms.extend(run_query(source, root, &language, q_fn_simple,    "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_fn_qualified,  "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_class,         "class",    true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn_simple, "function", true)
+                        .unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_fn_qualified, "function", true)
+                        .unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_class, "class", true).unwrap_or_default(),
+                );
             }
 
             // ── C# ────────────────────────────────────────────────────────────
@@ -1466,8 +1489,12 @@ impl LanguageDriver for WasmDriver {
                     (struct_declaration    name: (identifier) @name) @def
                     (enum_declaration      name: (identifier) @name) @def
                 "#;
-                syms.extend(run_query(source, root, &language, q_fn,    "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_class,  "class",    true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn, "function", true).unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_class, "class", true).unwrap_or_default(),
+                );
             }
 
             // ── Ruby ──────────────────────────────────────────────────────────
@@ -1480,8 +1507,12 @@ impl LanguageDriver for WasmDriver {
                     (class  name: (constant) @name) @def
                     (module name: (constant) @name) @def
                 "#;
-                syms.extend(run_query(source, root, &language, q_fn,    "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_class,  "class",    true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn, "function", true).unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_class, "class", true).unwrap_or_default(),
+                );
             }
 
             // ── C ─────────────────────────────────────────────────────────────
@@ -1495,8 +1526,12 @@ impl LanguageDriver for WasmDriver {
                     (struct_specifier  name: (type_identifier) @name) @def
                     (type_definition   declarator: (type_identifier) @name) @def
                 "#;
-                syms.extend(run_query(source, root, &language, q_fn,    "function", true).unwrap_or_default());
-                syms.extend(run_query(source, root, &language, q_type,   "type",     true).unwrap_or_default());
+                syms.extend(
+                    run_query(source, root, &language, q_fn, "function", true).unwrap_or_default(),
+                );
+                syms.extend(
+                    run_query(source, root, &language, q_type, "type", true).unwrap_or_default(),
+                );
             }
 
             // ── Generic fallback for any other Wasm language ──────────────────
@@ -1527,8 +1562,8 @@ impl LanguageDriver for WasmDriver {
         let Some(scm) = &self.prune_scm else {
             return Ok(vec![]); // No .scm — graceful skip.
         };
-        let bodies = run_query_byte_ranges(source, root, &language, scm, "body")
-            .unwrap_or_default();
+        let bodies =
+            run_query_byte_ranges(source, root, &language, scm, "body").unwrap_or_default();
         Ok(bodies
             .into_iter()
             .map(|(s, e)| (s, e, "{ /* ... */ }".to_string()))
@@ -1925,7 +1960,9 @@ pub fn read_symbol_with_options(
     }
 
     // Select the requested instance (default: first).
-    let idx = instance_index.unwrap_or(0).min(total_matches.saturating_sub(1));
+    let idx = instance_index
+        .unwrap_or(0)
+        .min(total_matches.saturating_sub(1));
     let (name, kind, start_byte, end_byte) = all_matches[idx];
 
     // ── Step 3: format and return ─────────────────────────────────────────
@@ -2427,9 +2464,15 @@ pub fn propagation_checklist(
             if !is_rust && !is_ts {
                 continue;
             }
-            let Ok(raw) = std::fs::read(path) else { continue };
-            if raw.contains(&0u8) { continue; }
-            let Ok(source_text) = std::str::from_utf8(&raw) else { continue };
+            let Ok(raw) = std::fs::read(path) else {
+                continue;
+            };
+            if raw.contains(&0u8) {
+                continue;
+            }
+            let Ok(source_text) = std::str::from_utf8(&raw) else {
+                continue;
+            };
 
             let rel = path
                 .strip_prefix(&abs_dir)
@@ -2438,9 +2481,11 @@ pub fn propagation_checklist(
 
             if is_rust {
                 // Detect: file has `#[tauri::command]` (or `#[command]`) AND references symbol.
-                let has_tauri_attr = source_text.contains("#[tauri::command]")
-                    || source_text.contains("#[command]");
-                if !has_tauri_attr { continue; }
+                let has_tauri_attr =
+                    source_text.contains("#[tauri::command]") || source_text.contains("#[command]");
+                if !has_tauri_attr {
+                    continue;
+                }
                 if !omni_names.iter().any(|n| source_text.contains(n.as_str())) {
                     continue;
                 }
@@ -2502,7 +2547,8 @@ pub fn propagation_checklist(
     py.sort_by(|a, b| a.0.cmp(&b.0));
     other.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let total_files_affected = proto.len() + rust.len() + ts.len() + tauri_cmds.len() + py.len() + other.len();
+    let total_files_affected =
+        proto.len() + rust.len() + ts.len() + tauri_cmds.len() + py.len() + other.len();
     let mut total_files_printed: usize = 0;
     let truncated_by_file_limit = std::cell::Cell::new(false);
     let truncated_by_char_limit = std::cell::Cell::new(false);
@@ -2586,7 +2632,13 @@ pub fn propagation_checklist(
         ));
     }
 
-    if proto.is_empty() && rust.is_empty() && ts.is_empty() && tauri_cmds.is_empty() && py.is_empty() && other.is_empty() {
+    if proto.is_empty()
+        && rust.is_empty()
+        && ts.is_empty()
+        && tauri_cmds.is_empty()
+        && py.is_empty()
+        && other.is_empty()
+    {
         out.push_str(&format!(
             "No AST-accurate usages found under {}.\n",
             abs_dir.display()
@@ -3515,14 +3567,13 @@ Supported extensions include: rs, ts, tsx, js, jsx, py, go.",
         FoldersOnly,
     }
 
-    let disclosure =
-        if kept_source_files <= DEEP_MAX_FILES {
-            Disclosure::Deep
-        } else if kept_source_files <= FILES_ONLY_MAX_FILES {
-            Disclosure::FilesOnly
-        } else {
-            Disclosure::FoldersOnly
-        };
+    let disclosure = if kept_source_files <= DEEP_MAX_FILES {
+        Disclosure::Deep
+    } else if kept_source_files <= FILES_ONLY_MAX_FILES {
+        Disclosure::FilesOnly
+    } else {
+        Disclosure::FoldersOnly
+    };
 
     // Push text while enforcing a hard maximum length.
     let mut push = |s: &str| -> bool {
@@ -3561,7 +3612,9 @@ Supported extensions include: rs, ts, tsx, js, jsx, py, go.",
             || sf.contains('[')
             || sf.contains(']');
         if looks_regex {
-            push("> ⚠️ **NOTE:** `search_filter` is a simple case-insensitive substring match (with `|` for OR). Regex characters (like `.*`) are treated as literal text. Consider simplifying your filter to plain keywords if you get no results.\n\n");
+            push(
+                "> ⚠️ **NOTE:** `search_filter` is a simple case-insensitive substring match (with `|` for OR). Regex characters (like `.*`) are treated as literal text. Consider simplifying your filter to plain keywords if you get no results.\n\n",
+            );
         }
     }
 
@@ -3586,14 +3639,22 @@ Supported extensions include: rs, ts, tsx, js, jsx, py, go.",
         Disclosure::Deep => {}
         Disclosure::FilesOnly => {
             if kept_source_files > STRICT_SUMMARY_THRESHOLD {
-                push("> ⚠️ LARGE REPO DETECTED (50+ files). Enforcing Summary-First mode. Symbols are hidden to save context.\n");
-                push("> Next step: call cortex_code_explorer(action=map_overview) on a smaller sub-folder to reveal symbols, or use cortex_symbol_analyzer(action=find_usages) to jump directly to call sites.\n\n");
+                push(
+                    "> ⚠️ LARGE REPO DETECTED (50+ files). Enforcing Summary-First mode. Symbols are hidden to save context.\n",
+                );
+                push(
+                    "> Next step: call cortex_code_explorer(action=map_overview) on a smaller sub-folder to reveal symbols, or use cortex_symbol_analyzer(action=find_usages) to jump directly to call sites.\n\n",
+                );
             } else {
-                push("> ⚠️ Repo Overview: Showing files only (symbols hidden to save context). Target a specific sub-folder to see symbols.\n\n");
+                push(
+                    "> ⚠️ Repo Overview: Showing files only (symbols hidden to save context). Target a specific sub-folder to see symbols.\n\n",
+                );
             }
         }
         Disclosure::FoldersOnly => {
-            push("> ⚠️ Massive Directory: Showing folders only. You MUST call cortex_code_explorer(action=map_overview) on a specific sub-folder to see files.\n\n");
+            push(
+                "> ⚠️ Massive Directory: Showing folders only. You MUST call cortex_code_explorer(action=map_overview) on a specific sub-folder to see files.\n\n",
+            );
         }
     }
 
@@ -3609,10 +3670,9 @@ Supported extensions include: rs, ts, tsx, js, jsx, py, go.",
         Disclosure::FilesOnly => {
             for (dir_rel, mut files) in by_dir_files {
                 files.sort_by(|a, b| a.0.cmp(&b.0));
-                if !dir_rel.is_empty()
-                    && !push(&format!("\n{dir_rel}/\n")) {
-                        break;
-                    }
+                if !dir_rel.is_empty() && !push(&format!("\n{dir_rel}/\n")) {
+                    break;
+                }
                 for (filename, _abs) in files {
                     if !push(&format!("  {filename}\n")) {
                         break;
@@ -3625,10 +3685,9 @@ Supported extensions include: rs, ts, tsx, js, jsx, py, go.",
             // Deep mode: read files + extract symbols.
             for (dir_rel, mut files) in by_dir_files {
                 files.sort_by(|a, b| a.0.cmp(&b.0));
-                if !dir_rel.is_empty()
-                    && !push(&format!("\n{dir_rel}/\n")) {
-                        break;
-                    }
+                if !dir_rel.is_empty() && !push(&format!("\n{dir_rel}/\n")) {
+                    break;
+                }
 
                 for (filename, abs_file) in files {
                     if !push(&format!("  {filename}\n")) {
@@ -3993,7 +4052,9 @@ pub fn call_hierarchy(target_dir: &Path, symbol_name: &str) -> Result<String> {
 
         // Extract skeleton (symbol list) for this file — used for definition
         // detection AND for resolving enclosing function context.
-        let syms: Vec<Symbol> = driver.extract_skeleton(path, source, root, language.clone()).unwrap_or_default();
+        let syms: Vec<Symbol> = driver
+            .extract_skeleton(path, source, root, language.clone())
+            .unwrap_or_default();
 
         // 1) Definitions + outgoing calls from definition body
         for sym in &syms {
@@ -4188,11 +4249,7 @@ fn extract_trailing_call_identifier<'a>(target: Node, source: &'a [u8]) -> Optio
 
     // Fallback: use the full slice and strip module/attribute/namespace prefixes.
     let text = std::str::from_utf8(&source[target.start_byte()..target.end_byte()]).ok()?;
-    let last = text
-        .rsplit(['.', ':'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let last = text.rsplit(['.', ':']).next().unwrap_or("").trim();
 
     if last.is_empty() {
         return None;
@@ -4214,6 +4271,9 @@ fn extract_trailing_call_identifier<'a>(target: Node, source: &'a [u8]) -> Optio
 /// **Project detection:**
 /// - `Cargo.toml` present → `cargo check --message-format=json --quiet`
 /// - `package.json` present → `npx tsc --noEmit --pretty false`
+/// - `go.mod` present → `go build ./...`
+/// - `pom.xml` present → `./mvnw compile -q` (fallback: `mvn compile -q`)
+/// - `build.gradle`/`build.gradle.kts` present → `./gradlew assemble -q` (fallback: `gradle assemble -q`)
 ///
 /// Errors are capped at 20; warnings at 10. Each entry includes a 1-line
 /// code context window extracted from the source file.
@@ -4233,12 +4293,15 @@ pub fn run_diagnostics(repo_root: &Path) -> Result<String> {
 
     let has_cargo = abs_root.join("Cargo.toml").exists();
     let has_package_json = abs_root.join("package.json").exists();
+    let has_go = abs_root.join("go.mod").exists();
+    let has_pom = abs_root.join("pom.xml").exists();
+    let has_gradle = abs_root.join("build.gradle").exists() || abs_root.join("build.gradle.kts").exists();
 
-    if !has_cargo && !has_package_json {
+    if !has_cargo && !has_package_json && !has_go && !has_pom && !has_gradle {
         return Ok(format!(
-            "No Cargo.toml or package.json found in {}.\n\
-             `run_diagnostics` supports Rust (`cargo check`) and \
-             TypeScript (`tsc --noEmit`) projects.",
+            "No supported manifest found in {}.\n\
+             `run_diagnostics` supports Rust (`cargo check`), TypeScript (`tsc --noEmit`), \
+             Go (`go build ./...`), Maven (`mvn compile -q`), and Gradle (`gradle assemble -q`) projects.",
             abs_root.display()
         ));
     }
@@ -4254,7 +4317,7 @@ pub fn run_diagnostics(repo_root: &Path) -> Result<String> {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         diagnostics_parse_cargo(&stdout, &abs_root)
-    } else {
+    } else if has_package_json {
         let output = Command::new("npx")
             .args(["tsc", "--noEmit", "--pretty", "false"])
             .current_dir(&abs_root)
@@ -4266,7 +4329,97 @@ pub fn run_diagnostics(repo_root: &Path) -> Result<String> {
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         diagnostics_parse_tsc(&stdout, &stderr)
+    } else if has_go {
+        let output = Command::new("go")
+            .args(["build", "./..."])
+            .current_dir(&abs_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .context("Failed to run `go build ./...` — is Go installed?")?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        Ok(format_generic_diagnostics("go build ./...", output.status.code().unwrap_or(-1), &stdout, &stderr))
+    } else if has_pom {
+        let (cmd, args) = if abs_root.join("mvnw").exists() {
+            ("./mvnw", vec!["compile", "-q"])
+        } else {
+            ("mvn", vec!["compile", "-q"])
+        };
+
+        let output = Command::new(cmd)
+            .args(args)
+            .current_dir(&abs_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("Failed to run `{cmd} compile -q` — is Maven installed?"))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        Ok(format_generic_diagnostics(
+            if cmd == "./mvnw" {
+                "./mvnw compile -q"
+            } else {
+                "mvn compile -q"
+            },
+            output.status.code().unwrap_or(-1),
+            &stdout,
+            &stderr,
+        ))
+    } else {
+        let (cmd, args) = if abs_root.join("gradlew").exists() {
+            ("./gradlew", vec!["assemble", "-q"])
+        } else {
+            ("gradle", vec!["assemble", "-q"])
+        };
+
+        let output = Command::new(cmd)
+            .args(args)
+            .current_dir(&abs_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("Failed to run `{cmd} assemble -q` — is Gradle installed?"))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        Ok(format_generic_diagnostics(
+            if cmd == "./gradlew" {
+                "./gradlew assemble -q"
+            } else {
+                "gradle assemble -q"
+            },
+            output.status.code().unwrap_or(-1),
+            &stdout,
+            &stderr,
+        ))
     }
+}
+
+fn format_generic_diagnostics(command: &str, exit_code: i32, stdout: &str, stderr: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Diagnostics command: `{command}`\n"));
+    out.push_str(&format!("Exit code: {exit_code}\n\n"));
+
+    if stdout.trim().is_empty() && stderr.trim().is_empty() {
+        out.push_str("No output — diagnostics completed successfully.\n");
+        return out;
+    }
+
+    if !stdout.trim().is_empty() {
+        out.push_str("=== STDOUT ===\n");
+        out.push_str(stdout.trim());
+        out.push_str("\n\n");
+    }
+    if !stderr.trim().is_empty() {
+        out.push_str("=== STDERR ===\n");
+        out.push_str(stderr.trim());
+        out.push('\n');
+    }
+
+    out
 }
 
 fn diagnostics_parse_cargo(cargo_output: &str, repo_root: &Path) -> Result<String> {

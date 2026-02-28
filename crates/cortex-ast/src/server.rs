@@ -90,30 +90,6 @@ fn extract_path_from_uri(uri: &str) -> Option<PathBuf> {
     }
 }
 
-/// Helper to read the central codebase map (CortexSync config `codebases.json`)
-fn get_network_map() -> Result<serde_json::Value, String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_default();
-
-    // Path for CortexSync codebases config
-    let config_path = PathBuf::from(home)
-        .join(".cortexast")
-        .join("codebases.json");
-
-    if !config_path.exists() {
-        return Err(
-            "Network map configuration not found at ~/.cortexast/codebases.json.".to_string(),
-        );
-    }
-
-    match std::fs::read_to_string(&config_path) {
-        Ok(contents) => serde_json::from_str::<serde_json::Value>(&contents)
-            .map_err(|e| format!("Failed to parse network map JSON: {}", e)),
-        Err(e) => Err(format!("Failed to read network map: {}", e)),
-    }
-}
-
 impl ServerState {
     /// Called once when the MCP `initialize` request is received.
     /// Extracts the workspace root from standard LSP/MCP protocol fields and
@@ -243,8 +219,8 @@ impl ServerState {
         Ok(fallback)
     }
 
-    /// Resolves the Omni-AST target project logic, enforcing strict whitelisting.
-    /// Supports resolving from `codebases.json` via either ID or absolute path.
+    /// Resolves the Omni-AST target project logic using the Cortex-DB project map.
+    /// `target_project` must be a path that exists in the DB-backed known_projects map.
     fn resolve_target_project(&mut self, params: &serde_json::Value) -> Result<PathBuf, String> {
         // 1. Retrieve standard `repo_root` as fallback
         let base_root = self.repo_root_from_params(params)?;
@@ -255,37 +231,48 @@ impl ServerState {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            // 3. Load Whitelist
-            let network_map = get_network_map()?;
-            let codebases = network_map
-                .as_array()
-                .or_else(|| network_map.get("codebases").and_then(|v| v.as_array()))
-                .ok_or_else(|| "Invalid network map format: missing codebase array.".to_string())?;
+            // 3. Load Cortex-DB project map
+            let db = cortex_db::LanceDb::open_default_sync()
+                .map_err(|e| format!("Failed to open Cortex DB for project map lookup: {e}"))?;
+            let project_map = cortex_db::project_store::list_all(&db)
+                .map_err(|e| format!("Failed to read project map from Cortex DB: {e}"))?;
 
-            // 4. Resolve by ID first, then fallback to match absolute path
+            let codebases = project_map
+                .get("projects")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "Invalid project map format: missing `projects` array.".to_string())?;
+
+            // 4. Resolve by exact path match (or canonical-equivalent match)
             let mut resolved_path = None;
+            let target_canon = std::fs::canonicalize(target_proj_str).ok();
             for codebase in codebases {
-                let id = codebase
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
                 let path = codebase
                     .get("path")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
+                if path.is_empty() {
+                    continue;
+                }
 
-                if target_proj_str == id || target_proj_str == path {
+                if target_proj_str == path {
                     resolved_path = Some(PathBuf::from(path));
                     break;
                 }
+
+                if let (Some(tc), Ok(pc)) = (target_canon.as_ref(), std::fs::canonicalize(path)) {
+                    if *tc == pc {
+                        resolved_path = Some(PathBuf::from(path));
+                        break;
+                    }
+                }
             }
 
-            // 5. Enforce Security Constraints
+            // 5. Enforce project-map membership
             let override_path = match resolved_path {
                 Some(p) => p,
                 None => {
                     return Err(format!(
-                        "CRITICAL: Omni-AST target_project '{}' is NOT in the approved network map whitelist. Access denied.",
+                        "CRITICAL: Omni-AST target_project '{}' is not present in the Cortex DB project map. Track it first via cortex_mesh_manage_map(action='track').",
                         target_proj_str
                     ));
                 }
@@ -397,7 +384,7 @@ impl ServerState {
                     },
                     {
                         "name": "cortex_run_diagnostics",
-                        "description": "Run compiler diagnostics (cargo check / tsc / gcc). Call after any code edit to catch errors before proceeding. Returns file, line, code, message — structured for targeted fixes.",
+                        "description": "Run project diagnostics based on detected manifests: cargo check (Rust), tsc (TypeScript), go build ./... (Go), mvn/./mvnw compile -q (Maven), gradle/./gradlew assemble -q (Gradle). Call after edits to catch compile errors.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {

@@ -22,6 +22,11 @@ You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 ### 3. Execution & Focus-Lock
 - **ALWAYS BATCH:** Group operations (Edit -> Check -> Shell) into ONE `cortex_act_batch_execute` call. Sequential single-tool calls are FORBIDDEN.
 - **State Management:** Write a numbered `Task Checklist`. If forced into a Self-Healing loop, fix the error, explicitly state the fix, and IMMEDIATELY resume the next checklist item. Ignore non-blocking warnings.
+
+### 3a. Self-Healing Protocol (CRITICAL)
+- **Stale Runtime Warning:** If you patch Cortex-Works Rust code, compiling it is **NOT** enough. The IDE may keep the MCP server process in memory.
+- After rebuilding, you MUST instruct the user: **"Please Reload the IDE Window"** before testing new behavior.
+
 ### 4. Workflow, Commits & Self-Evolution (The Autonomy Protocol)
 - **Atomic Commits (Mandatory):** Whenever you complete a logical milestone or finish a task from your checklist, and you have verified the build is clean (e.g., via `cargo check`), you MUST autonomously commit the changes using `cortex_act_shell_exec` (e.g., `git add . && git commit -m "feat(module): description"`). Do not wait for the user to ask you to commit. Keep the commit history atomic and descriptive.
 - **Self-Updating Instructions:** You are a self-improving system. If you create a new MCP tool, upgrade an existing tool's capabilities, or discover a significantly better architectural workflow, you MUST automatically patch this `copilot-instructions.md` file using `cortex_act_edit_markup` to document the new best practice. Never let your own instruction manual become obsolete.
@@ -76,6 +81,8 @@ Never get stuck. Escalate autonomously:
 | **Auth/CAPTCHA** | `non_robot_search` | LAST resort (Human in the loop). |
 | **Semantic Code Search** | `cortex_semantic_code_search` | ANN search over indexed symbols in `code_nodes`. Requires cortex-sync running. Use instead of grep for concept-based discovery. Add `extract_code: true` for one-shot RAG (injects exact code body, eliminates follow-up read). |
 | **Exact / Regex Search** | `cortex_search_exact` | Deterministic ripgrep-style regex search. Use for exact variable names, imports, error codes — anything vector search misses. Params: `regex_pattern`, `project_path`, optional `file_extension`. |
+| **Diagnostics (Polyglot)** | `cortex_run_diagnostics` | Runs manifest-aware diagnostics: Rust (`cargo check`), TypeScript (`tsc`), Go (`go build ./...`), Maven (`mvn/./mvnw compile -q`), Gradle (`gradle/./gradlew assemble -q`). |
+| **Cross-Read Interface** | `cortex_mesh_cross_read_interface` | Cross-project API peek for Rust (`.rs`) and Go (`.go`) files; returns signature-only structural interface without bodies. |
 | **Project Skeleton** | `cortex_code_explorer` (`action="skeleton"`) | Emit a token-efficient YAML skeleton (fn signatures + struct names only, bodies stripped). Use before large refactors or when chat history is lost to restore architectural context instantly. |
 | **Write File** | `cortex_write_file` | Create a new file with auto parent-dir creation. Safer than shell redirection — no escaping risks. For editing existing files use `cortex_act_edit_ast` / `cortex_act_edit_markup`. |
 | **Learn Rule** | `cortex_learn_rule` | Persist a new constraint into `agent_rules`. Use Agentic shorthand. `scope=global` or `scope=<project_path>`. Mandatory after solving complex bugs or establishing new patterns. |

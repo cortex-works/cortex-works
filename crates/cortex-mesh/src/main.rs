@@ -125,7 +125,7 @@ impl McpServer {
                     // ── Cross-Project Interface Reader ───────────────────────
                     {
                         "name": "cortex_mesh_cross_read_interface",
-                        "description": "Peek into another project's public API without opening it in the IDE. Extracts only public signatures (pub fn, pub struct, pub enum, pub trait, pub type, pub const) from a Rust source file — strips all internal logic to save tokens. Returns a structural hologram of the file's interface.",
+                        "description": "Peek into another project's public API without opening it in the IDE. Extracts public signatures from Rust (`pub` items) and Go (exported symbols) source files, stripping internal logic to save tokens. Returns a structural hologram of the file's interface.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -135,7 +135,7 @@ impl McpServer {
                                 },
                                 "file_path": {
                                     "type": "string",
-                                    "description": "Relative path to the Rust source file within the project (e.g., src/main.rs or src/act/editor.rs)."
+                                    "description": "Relative path to a Rust (`.rs`) or Go (`.go`) source file within the project."
                                 }
                             },
                             "required": ["target_project_path", "file_path"]

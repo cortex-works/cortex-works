@@ -1,6 +1,8 @@
 /// `cortex_mesh_discover` — scan a base directory (up to `max_depth`) for git
 /// repositories that also contain a project manifest (`Cargo.toml`, `package.json`,
-/// or a Python indicator) and return their names, paths, and project kind.
+/// `go.mod`, Java/Kotlin build files, C/C++ build files, PHP/Ruby manifests,
+/// C# solution/project files, or a Python indicator) and return names, paths,
+/// and project kind.
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -9,10 +11,7 @@ pub fn run(args: &Value) -> Result<String, String> {
         .as_str()
         .ok_or_else(|| "Missing required field: base_dir".to_string())?;
 
-    let max_depth = args["max_depth"]
-        .as_u64()
-        .unwrap_or(3)
-        .min(5) as usize;
+    let max_depth = args["max_depth"].as_u64().unwrap_or(3).min(5) as usize;
 
     let base = Path::new(base_dir);
     if !base.exists() {
@@ -40,8 +39,7 @@ pub fn run(args: &Value) -> Result<String, String> {
         "projects":   projects
     });
 
-    serde_json::to_string_pretty(&result)
-        .map_err(|e| format!("JSON serialization failed: {e}"))
+    serde_json::to_string_pretty(&result).map_err(|e| format!("JSON serialization failed: {e}"))
 }
 
 /// Python project indicators (any one of these files marks a Python repo).
@@ -53,28 +51,80 @@ const PYTHON_MARKERS: &[&str] = &[
     "main.py",
 ];
 
+/// Java build markers (any one of these files marks a Java repo).
+const JAVA_MARKERS: &[&str] = &["pom.xml", "build.gradle", "build.gradle.kts"];
+
+/// C/C++ build markers.
+const CPP_MARKERS: &[&str] = &["CMakeLists.txt", "Makefile"];
+
+/// PHP/Ruby markers.
+const PHP_MARKERS: &[&str] = &["composer.json"];
+const RUBY_MARKERS: &[&str] = &["Gemfile"];
+
 /// Recursively walk `dir`.  When a directory contains `.git/` and at least one
-/// project manifest (Cargo.toml / package.json / python marker) it is a project
-/// root — we record it and stop descending (nested git repos are independent).
+/// project manifest, it is a project root — we record it and stop descending
+/// (nested git repos are independent).
 fn scan_dir(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<Value>) {
     if depth > max_depth {
         return;
     }
 
-    let has_git    = dir.join(".git").is_dir();
+    let has_git = dir.join(".git").is_dir();
     let cargo_path = dir.join("Cargo.toml");
-    let pkg_path   = dir.join("package.json");
-    let has_cargo  = cargo_path.is_file();
-    let has_node   = pkg_path.is_file();
+    let pkg_path = dir.join("package.json");
+    let go_mod_path = dir.join("go.mod");
+
+    let has_cargo = cargo_path.is_file();
+    let has_node = pkg_path.is_file();
+    let has_go = go_mod_path.is_file();
+    let has_java = JAVA_MARKERS.iter().any(|m| dir.join(m).is_file());
+    let has_cpp = CPP_MARKERS.iter().any(|m| dir.join(m).is_file());
+    let has_php = PHP_MARKERS.iter().any(|m| dir.join(m).is_file());
+    let has_ruby = RUBY_MARKERS.iter().any(|m| dir.join(m).is_file());
+    let has_csharp = has_csharp_manifest(dir);
     let has_python = PYTHON_MARKERS.iter().any(|m| dir.join(m).is_file());
 
-    if has_git && (has_cargo || has_node || has_python) {
-        let kind = if has_cargo { "rust" } else if has_node { "node" } else { "python" };
+    if has_git
+        && (has_cargo
+            || has_node
+            || has_go
+            || has_java
+            || has_cpp
+            || has_php
+            || has_ruby
+            || has_csharp
+            || has_python)
+    {
+        let kind = if has_cargo {
+            "rust"
+        } else if has_node {
+            "node"
+        } else if has_go {
+            "go"
+        } else if has_java {
+            "java"
+        } else if has_cpp {
+            "cpp"
+        } else if has_php {
+            "php"
+        } else if has_ruby {
+            "ruby"
+        } else if has_csharp {
+            "csharp"
+        } else {
+            "python"
+        };
 
         let name = if has_cargo {
             parse_cargo_name(&cargo_path)
         } else if has_node {
             parse_node_name(&pkg_path)
+        } else if has_go {
+            parse_go_module_name(&go_mod_path)
+        } else if has_java {
+            parse_java_name(dir)
+        } else if has_csharp {
+            parse_csharp_name(dir)
         } else {
             None
         }
@@ -100,21 +150,19 @@ fn scan_dir(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<Value>) {
     }
 
     // Recurse into sub-directories (skip hidden dirs and common noise folders)
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut children: Vec<_> = entries.flatten().collect();
-    children.sort_by_key(|e| e.file_name()); // deterministic order
+    children.sort_by_key(|e| e.file_name());
 
     for entry in children {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
-        let fname = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
-        // Skip irrelevant directories
         if SKIP_DIRS.contains(&fname) || fname.starts_with('.') {
             continue;
         }
@@ -124,8 +172,17 @@ fn scan_dir(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<Value>) {
 }
 
 const SKIP_DIRS: &[&str] = &[
-    "target", "node_modules", ".git", "dist", "build", "out",
-    "__pycache__", ".venv", "venv", ".cargo", ".rustup",
+    "target",
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    "out",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".cargo",
+    ".rustup",
 ];
 
 /// Pull `name` from a `package.json` (Node.js projects).
@@ -146,10 +203,85 @@ fn parse_cargo_name(cargo_path: &Path) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+/// Pull module name from a `go.mod`.
+fn parse_go_module_name(go_mod_path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(go_mod_path).ok()?;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("module ") {
+            let module = rest.trim();
+            if !module.is_empty() {
+                return Some(module.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Pull Java project name from `pom.xml` artifactId when present.
+fn parse_java_name(dir: &Path) -> Option<String> {
+    let pom = dir.join("pom.xml");
+    if !pom.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(pom).ok()?;
+
+    let start = content.find("<artifactId>")? + "<artifactId>".len();
+    let end_rel = content[start..].find("</artifactId>")?;
+    let artifact = content[start..start + end_rel].trim();
+    if artifact.is_empty() {
+        None
+    } else {
+        Some(artifact.to_string())
+    }
+}
+
+/// Pull C# project name from `.sln` or `.csproj` (filename stem).
+fn parse_csharp_name(dir: &Path) -> Option<String> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if (ext.eq_ignore_ascii_case("sln") || ext.eq_ignore_ascii_case("csproj"))
+            && path.file_stem().is_some()
+        {
+            return path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// Detect C# manifests by extension in the current directory.
+fn has_csharp_manifest(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("sln") || ext.eq_ignore_ascii_case("csproj"))
+                .unwrap_or(false)
+    })
+}
+
 /// Pull `workspace.members` list (if the Cargo.toml is a workspace root).
 fn parse_workspace_members(cargo_path: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(cargo_path) else { return vec![] };
-    let Ok(table): Result<toml::Value, _> = toml::from_str(&content) else { return vec![] };
+    let Ok(content) = std::fs::read_to_string(cargo_path) else {
+        return vec![];
+    };
+    let Ok(table): Result<toml::Value, _> = toml::from_str(&content) else {
+        return vec![];
+    };
 
     table
         .get("workspace")
