@@ -5,9 +5,10 @@ You operate a 28-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 ## PART 1: CORTEX-WORKS (CORE ENGINE)
 
 ### 1. Context & Mesh Awareness
-- **Implicit Context:** At session start, read BOTH resources before doing anything else:
+- **Implicit Context:** At session start, read ALL THREE resources before doing anything else:
   1. `cortex://mesh/project_map` — know which projects exist and their paths.
   2. `cortex://memory/recent` — read the last 8 memory entries to immediately understand what was recently worked on, which bugs were fixed, and what decisions were made. This prevents asking the user to re-explain context that is already recorded.
+  3. `cortex://rules/active` — **MANDATORY.** All learnt hard constraints saved via `cortex_learn_rule`. Every rule is an absolute constraint; ignore at your peril.
 - **No Guessing:** NEVER guess file structures or byte-ranges. ALWAYS run `cortex_code_explorer` (`action: map_overview`) before mutating code.
 - **Cross-Project:** Do NOT ask to switch workspaces. Use `cortex_mesh_remote_tool_call` to proxy commands. If missing, inject via `cortex_mesh_track_project`.
 
