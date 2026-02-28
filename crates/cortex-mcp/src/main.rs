@@ -19,6 +19,14 @@
 //! `cortex_sync::run_daemon` runs in a *separate* thread that owns its own
 //! `tokio::Runtime`, guaranteeing the two systems never interfere.
 //!
+//! ## Highlander Pattern (Leader Election)
+//! Only **one** `cortex-mcp` instance hosts the live `cortex-sync` daemon
+//! (the "Leader").  Every subsequent IDE window that starts a new instance
+//! detects the leader via a lightweight TCP probe to `127.0.0.1:47474` and
+//! immediately enters **thin-client mode** — it skips spawning the daemon
+//! entirely and goes straight to the MCP stdin loop.  This means 5 open IDE
+//! windows cost no more OS resources than 1.
+//!
 //! ## Logging
 //! All crates emit structured logs via the `tracing` façade.  cortex-mcp owns
 //! the single global subscriber (tracing-subscriber fmt → stderr).
@@ -29,11 +37,11 @@ mod tools;
 
 use std::io::{BufRead, Write};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt};
 
 fn main() -> anyhow::Result<()> {
     // ── 0. Tracing subscriber ─────────────────────────────────────────────
@@ -42,48 +50,67 @@ fn main() -> anyhow::Result<()> {
     // Override with RUST_LOG env var (e.g. RUST_LOG=debug).
     fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr)
-        .with_target(true)   // shows e.g. [cortex_ast] or [cortex_sync::writer]
+        .with_target(true) // shows e.g. [cortex_ast] or [cortex_sync::writer]
         .with_thread_names(true)
         .init();
 
-    // ── 1. cortex-sync daemon ─────────────────────────────────────────────
+    // ── 1. Highlander check — is a sync daemon already running? ──────────
+    // Probe port 47474 with a non-blocking TCP connect (timeout 200 ms).
+    // • Port OPEN  → another IDE window is already the "Leader". This instance
+    //   is a thin client: skip spawning the daemon entirely.
+    // • Port CLOSED → this instance becomes the Leader and spawns the daemon.
+    let daemon_already_running = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], cortex_sync::api::DASHBOARD_PORT)),
+        std::time::Duration::from_millis(200),
+    )
+    .is_ok();
+
+    // ── 2. cortex-sync daemon (Leader mode only) ──────────────────────────
     // Runs in a dedicated thread with its own multi-thread tokio runtime.
     // Provides:  IDE chat history ingestion, file watchers, axum REST API
-    //            (localhost:23517) consumed by cortex-studio & cortex-sync-ext.
+    //            (localhost:47474) consumed by cortex-studio & cortex-sync-ext.
     let keep_running = Arc::new(AtomicBool::new(true));
-    let sync_handle = {
+    let sync_handle: Option<std::thread::JoinHandle<()>> = if daemon_already_running {
+        tracing::info!(
+            target: "cortex_sync",
+            port = cortex_sync::api::DASHBOARD_PORT,
+            "Global cortex-sync daemon already running — acting as thin client (Highlander)"
+        );
+        None
+    } else {
         let kr = keep_running.clone();
-        std::thread::Builder::new()
-            .name("cortex-sync".into())
-            .spawn(move || {
-                tracing::info!(target: "cortex_sync", "cortex-sync daemon thread starting");
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .thread_name("sync-worker")
-                    .enable_all()
-                    .build()
-                    .expect("failed to create tokio runtime for cortex-sync")
-                    .block_on(async move {
-                        if let Err(e) = cortex_sync::run_daemon(kr).await {
-                            tracing::error!(target: "cortex_sync", "daemon exited: {e}");
-                        }
-                    });
-            })
-            .expect("failed to spawn cortex-sync thread")
+        Some(
+            std::thread::Builder::new()
+                .name("cortex-sync".into())
+                .spawn(move || {
+                    tracing::info!(target: "cortex_sync", "cortex-sync daemon thread starting (Leader)");
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .thread_name("sync-worker")
+                        .enable_all()
+                        .build()
+                        .expect("failed to create tokio runtime for cortex-sync")
+                        .block_on(async move {
+                            if let Err(e) = cortex_sync::run_daemon(kr).await {
+                                tracing::error!(target: "cortex_sync", "daemon exited: {e}");
+                            }
+                        });
+                })
+                .expect("failed to spawn cortex-sync thread"),
+        )
     };
 
-    // ── 2. DB migration: ensure known_projects table exists ───────────────
+    // ── 3. DB migration: ensure known_projects table exists ───────────────
     // Run once at startup so background scanner and resources/read can safely
     // upsert/query without racing against the first migration.
-    if let Ok(pool) = cortex_db::SqlitePool::open_default() {
+    if let Ok(pool) = cortex_db::LanceDb::open_default_sync() {
         let _ = cortex_db::migrate::run_migrations(&pool);
     }
 
-    // ── 3. Background auto-indexing: scan sibling repos and persist to DB ─
+    // ── 4. Background auto-indexing: scan sibling repos and persist to DB ─
     // Pure synchronous I/O — runs in a plain OS thread, never blocks the MCP loop.
     // Results land in `known_projects` (SQLite) so they survive across sessions
     // and are shared with cortex_mesh_track_project / cortex_mesh_refresh_map.
@@ -110,7 +137,9 @@ fn main() -> anyhow::Result<()> {
             match cortex_mesh::tools::discover::run(&args) {
                 Err(e) => tracing::warn!(target: "cortex_mesh", "auto-discovery failed: {e}"),
                 Ok(json_str) => {
-                    let Ok(pool) = cortex_db::SqlitePool::open_default() else { return };
+                    let Ok(pool) = cortex_db::LanceDb::open_default_sync() else {
+                        return;
+                    };
                     let _ = cortex_db::migrate::run_migrations(&pool);
 
                     if let Ok(data) = serde_json::from_str::<serde_json::Value>(&json_str) {
@@ -120,7 +149,8 @@ fn main() -> anyhow::Result<()> {
                                 let path = proj["path"].as_str().unwrap_or("");
                                 let name = proj["project_name"].as_str().unwrap_or("");
                                 if !path.is_empty() {
-                                    let _ = cortex_db::project_store::upsert(&pool, path, name, false);
+                                    let _ =
+                                        cortex_db::project_store::upsert(&pool, path, name, false);
                                 }
                             }
                         }
@@ -135,10 +165,13 @@ fn main() -> anyhow::Result<()> {
         })
         .expect("failed to spawn cortex-mesh-autodiscovery thread");
 
-    // ── 4. cortex-ast state (stateful: tracks workspace root) ─────────────
+    // ── 5. cortex-ast state (stateful: tracks workspace root) ─────────────
     let mut ast_state = cortexast::server::ServerState::default();
 
-    tracing::info!("cortex-mcp v{} ready — stdin MCP loop started", env!("CARGO_PKG_VERSION"));
+    tracing::info!(
+        "cortex-mcp v{} ready — stdin MCP loop started",
+        env!("CARGO_PKG_VERSION")
+    );
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
@@ -209,25 +242,36 @@ fn main() -> anyhow::Result<()> {
             "resources/list" => serde_json::json!({
                 "jsonrpc": "2.0", "id": id,
                 "result": {
-                    "resources": [{
-                        "uri":         "cortex://mesh/project_map",
-                        "name":        "Cortex Mesh Project Map",
-                        "mimeType":    "application/json",
-                        "description": "A real-time map of all sibling repositories/projects available in the current workspace. Use this to know which projects you can target with cortex_mesh_remote_shell or cortex_mesh_remote_tool_call."
-                    }]
+                    "resources": [
+                        {
+                            "uri":         "cortex://mesh/project_map",
+                            "name":        "Cortex Mesh Project Map",
+                            "mimeType":    "application/json",
+                            "description": "A real-time map of all sibling repositories/projects available in the current workspace. Use this to know which projects you can target with cortex_mesh_remote_shell or cortex_mesh_remote_tool_call."
+                        },
+                        {
+                            "uri":         "cortex://memory/recent",
+                            "name":        "Recent Cortex Memory",
+                            "mimeType":    "text/markdown",
+                            "description": "The 8 most-recent entries saved to the Cortex memory ledger — automatically populated at startup. READ THIS FIRST so you know what was recently worked on before asking a user to clarify context."
+                        },
+                        {
+                            "uri":         "cortex://rules/active",
+                            "name":        "Active Agent Rules",
+                            "mimeType":    "text/markdown",
+                            "description": "All learnt rules persisted via cortex_learn_rule. MANDATORY READ at session start alongside memory/recent — these are hard constraints the agent must follow."
+                        }
+                    ]
                 }
             }),
 
             "resources/read" => {
-                let uri = params
-                    .get("uri")
-                    .and_then(|u| u.as_str())
-                    .unwrap_or("");
+                let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
 
                 if uri == "cortex://mesh/project_map" {
                     // Query the persistent DB for both auto-discovered and
                     // manually-tracked projects (hybrid map).
-                    let content = cortex_db::SqlitePool::open_default()
+                    let content = cortex_db::LanceDb::open_default_sync()
                         .ok()
                         .and_then(|pool| {
                             let _ = cortex_db::migrate::run_migrations(&pool);
@@ -262,6 +306,92 @@ fn main() -> anyhow::Result<()> {
                             }]
                         }
                     })
+                } else if uri == "cortex://memory/recent" {
+                    let content = cortex_db::LanceDb::open_default_sync()
+                        .ok()
+                        .and_then(|pool| cortex_db::memory_store::load_recent(&pool, 8).ok())
+                        .map(|entries| {
+                            if entries.is_empty() {
+                                return "*No memory entries found yet. \
+                                        The ledger will populate as you work.*"
+                                    .to_string();
+                            }
+                            let mut md = String::from(
+                                "# Recent Cortex Memory\n\
+                                 > Auto-injected at session start. \
+                                   Use `cortex_memory_retriever` for semantic search.\n\n",
+                            );
+                            for (i, e) in entries.iter().enumerate() {
+                                md.push_str(&format!(
+                                    "## Entry {} — {}\n\
+                                     **Project:** `{}`  \n\
+                                     **Intent:** {}  \n\
+                                     **Decision:** {}  \n\
+                                     **Tags:** {}  \n\n\
+                                     ---\n\n",
+                                    i + 1,
+                                    e.ts,
+                                    e.project_path,
+                                    e.intent,
+                                    e.decision,
+                                    e.tags.join(", "),
+                                ));
+                            }
+                            md
+                        })
+                        .unwrap_or_else(|| {
+                            "*Cortex memory ledger unavailable (DB not yet initialised).*"
+                                .to_string()
+                        });
+
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "contents": [{
+                                "uri":      "cortex://memory/recent",
+                                "mimeType": "text/markdown",
+                                "text":     content
+                            }]
+                        }
+                    })
+                } else if uri == "cortex://rules/active" {
+                    let content = cortex_db::LanceDb::open_default_sync()
+                        .ok()
+                        .and_then(|pool| cortex_db::rules_store::list_all_rules(&pool).ok())
+                        .map(|rules| {
+                            if rules.is_empty() {
+                                return "*No learnt rules yet. Use `cortex_learn_rule` to add constraints.*"
+                                    .to_string();
+                            }
+                            let mut md = String::from(
+                                "# Active Agent Rules\n\
+                                 > Injected at session start. Treat each rule as a hard constraint.\n\n",
+                            );
+                            for r in &rules {
+                                md.push_str(&format!(
+                                    "- **[{}]** {}  \n",
+                                    r.scope, r.rule,
+                                ));
+                            }
+                            md
+                        })
+                        .unwrap_or_else(|| {
+                            "*Agent rules store unavailable (DB not yet initialised).*"
+                                .to_string()
+                        });
+
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "contents": [{
+                                "uri":      "cortex://rules/active",
+                                "mimeType": "text/markdown",
+                                "text":     content
+                            }]
+                        }
+                    })
                 } else {
                     serde_json::json!({
                         "jsonrpc": "2.0",
@@ -269,7 +399,7 @@ fn main() -> anyhow::Result<()> {
                         "error": { "code": -32602, "message": format!("Unknown resource URI: {uri}") }
                     })
                 }
-            },
+            }
             "prompts/list" => serde_json::json!({
                 "jsonrpc": "2.0", "id": id,
                 "result": { "prompts": [] }
@@ -278,13 +408,14 @@ fn main() -> anyhow::Result<()> {
             _ => {
                 tracing::warn!(method = method, "unknown MCP method");
                 serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {
-                    "code": -32601,
-                    "message": format!("Method not found: {method}")
-                }
-            })}
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32601,
+                        "message": format!("Method not found: {method}")
+                    }
+                })
+            }
         };
 
         let mut s = serde_json::to_string(&response)?;
@@ -294,10 +425,15 @@ fn main() -> anyhow::Result<()> {
     }
 
     // Signal sync daemon to stop when stdin closes (IDE disconnected).
+    // Thin-client instances skip this — there is no daemon to stop.
     keep_running.store(false, Ordering::Relaxed);
-    tracing::info!("stdin closed — waiting for cortex-sync to flush WAL and exit…");
-    // Joining ensures in-progress SQLite writes complete before the process exits.
-    // Without this, a DuckDB / SQLite WAL flush in progress could be interrupted.
-    sync_handle.join().ok();
+    if let Some(handle) = sync_handle {
+        tracing::info!("stdin closed — waiting for cortex-sync to flush WAL and exit…");
+        // Joining ensures in-progress SQLite writes complete before the process exits.
+        // Without this, a DuckDB / SQLite WAL flush in progress could be interrupted.
+        handle.join().ok();
+    } else {
+        tracing::info!("stdin closed — thin-client exiting (daemon owned by another instance).");
+    }
     Ok(())
 }
