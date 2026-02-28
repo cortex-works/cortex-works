@@ -355,30 +355,54 @@ fn main() -> anyhow::Result<()> {
                             }]
                         }
                     })
-                } else if uri == "cortex://rules/active" {
-                    let content = cortex_db::LanceDb::open_default_sync()
-                        .ok()
-                        .and_then(|pool| cortex_db::rules_store::list_all_rules(&pool).ok())
-                        .map(|rules| {
-                            if rules.is_empty() {
-                                return "*No learnt rules yet. Use `cortex_learn_rule` to add constraints.*"
-                                    .to_string();
-                            }
-                            let mut md = String::from(
-                                "# Active Agent Rules\n\
-                                 > Injected at session start. Treat each rule as a hard constraint.\n\n",
-                            );
-                            for r in &rules {
-                                md.push_str(&format!(
-                                    "- **[{}]** {}  \n",
-                                    r.scope, r.rule,
-                                ));
-                            }
-                            md
+                } else if uri.starts_with("cortex://rules/active") {
+                    // Optional project scope: URI query param `?project=/abs/path`
+                    // or `params.project_path`.  Falls back to cwd.
+                    let project_scope: String = uri
+                        .find('?')
+                        .and_then(|i| {
+                            uri[i + 1..].split('&').find_map(|kv| {
+                                let mut parts = kv.splitn(2, '=');
+                                let k = parts.next()?;
+                                let v = parts.next()?;
+                                if k == "project" {
+                                    Some(v.to_string())
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                        .or_else(|| {
+                            params
+                                .get("project_path")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
                         })
                         .unwrap_or_else(|| {
-                            "*Agent rules store unavailable (DB not yet initialised).*"
-                                .to_string()
+                            std::env::current_dir()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        });
+
+                    let scopes: Vec<&str> = vec!["global", project_scope.as_str()];
+
+                    // Primary: load from LanceDB rules store.
+                    let content = cortex_db::LanceDb::open_default_sync()
+                        .ok()
+                        .and_then(|pool| {
+                            cortex_db::rules_store::list_rules_for_scopes(&pool, &scopes).ok()
+                        })
+                        .map(|rules| format_rules_markdown(&rules, &project_scope))
+                        .unwrap_or_else(|| {
+                            // Fallback: read `.cortex/rules.md` in workspace root.
+                            let fallback_path = std::env::current_dir()
+                                .map(|d| d.join(".cortex").join("rules.md"))
+                                .unwrap_or_else(|_| std::path::PathBuf::from(".cortex/rules.md"));
+                            std::fs::read_to_string(&fallback_path)
+                                .unwrap_or_else(|_| {
+                                    "*Agent rules store unavailable. Create `.cortex/rules.md` as a fallback.*"
+                                        .to_string()
+                                })
                         });
 
                     serde_json::json!({
@@ -436,4 +460,49 @@ fn main() -> anyhow::Result<()> {
         tracing::info!("stdin closed — thin-client exiting (daemon owned by another instance).");
     }
     Ok(())
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/// Render rules as dense Markdown, grouped by scope (global first, then project).
+fn format_rules_markdown(
+    rules: &[cortex_db::rules_store::AgentRule],
+    project_scope: &str,
+) -> String {
+    if rules.is_empty() {
+        return format!(
+            "*No learnt rules for `global` or `{project_scope}`. \
+             Use `cortex_learn_rule` to add constraints.*"
+        );
+    }
+
+    let mut md = String::from(
+        "# Active Agent Rules\n\
+         > Injected at session start. Every rule is a hard constraint — ignore at your peril.\n\n",
+    );
+
+    // Global section
+    let global: Vec<_> = rules.iter().filter(|r| r.scope == "global").collect();
+    if !global.is_empty() {
+        md.push_str("## [GLOBAL]\n");
+        for r in &global {
+            md.push_str(&format!("- `[GLOBAL]` {}\n", r.rule));
+        }
+        md.push('\n');
+    }
+
+    // Project-specific section
+    let project: Vec<_> = rules
+        .iter()
+        .filter(|r| r.scope != "global")
+        .collect();
+    if !project.is_empty() {
+        md.push_str(&format!("## [PROJECT: {}]\n", project_scope));
+        for r in &project {
+            md.push_str(&format!("- `[{}]` {}\n", r.scope, r.rule));
+        }
+        md.push('\n');
+    }
+
+    md
 }
