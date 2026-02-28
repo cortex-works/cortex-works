@@ -145,3 +145,47 @@ pub fn delete_rule(db: &LanceDb, id: &str) -> Result<()> {
         Ok(())
     })
 }
+
+/// Return rules matching any of the given scopes, sorted by `ts` ascending.
+///
+/// Designed for the scope-aware session injection pattern:
+/// ```text
+/// list_rules_for_scopes(&db, &["global", "/path/to/project"])
+/// ```
+pub fn list_rules_for_scopes(db: &LanceDb, scopes: &[&str]) -> Result<Vec<AgentRule>> {
+    if scopes.is_empty() {
+        return list_all_rules(db);
+    }
+    // Build SQL IN clause: scope IN ('global', '/path/to/project')
+    let quoted: Vec<String> = scopes
+        .iter()
+        .map(|s| format!("'{}'", s.replace('\'', "''")))
+        .collect();
+    let predicate = format!("scope IN ({})", quoted.join(", "));
+
+    block(async move {
+        let table = get_table(db).await?;
+        let batches: Vec<RecordBatch> = table
+            .query()
+            .only_if(predicate)
+            .limit(10_000)
+            .execute()
+            .await?
+            .try_collect()
+            .await?;
+
+        let mut rules = Vec::new();
+        for batch in &batches {
+            for i in 0..batch.num_rows() {
+                rules.push(AgentRule {
+                    id:    read_str(batch, "id",    i),
+                    scope: read_str(batch, "scope", i),
+                    rule:  read_str(batch, "rule",  i),
+                    ts:    read_str(batch, "ts",    i),
+                });
+            }
+        }
+        rules.sort_by(|a, b| a.ts.cmp(&b.ts));
+        Ok(rules)
+    })
+}
