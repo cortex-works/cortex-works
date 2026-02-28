@@ -1,0 +1,9 @@
+[build]
+rustc-wrapper = "/opt/homebrew/bin/sccache"
+
+[alias]
+# Fast local build helpers
+bfast = "build --profile release-fast"
+mcp-fast = "build -p cortex-mcp --profile release-fast"
+ws-fast = "build --workspace --profile release-fast"
+ckws = "check --workspace"

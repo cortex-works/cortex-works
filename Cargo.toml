@@ -138,18 +138,18 @@ cortex-sync = { path = "crates/cortex-sync", package = "cortex_sync"  }
 cortex-mesh = { path = "crates/cortex-mesh" }
 cortex-db   = { path = "crates/cortex-db" }
 
-# ── Profile optimizations (workspace-wide) ──────────────────────────────────
-[profile.dev]
-opt-level     = 0
-debug         = true
-codegen-units = 256
-
-[profile.dev.package."*"]
-opt-level     = 3
-
+# ── Unified release profile ─────────────────────────────────────────────────
 [profile.release]
-opt-level     = 3
 lto           = "thin"
-codegen-units = 16
-debug         = false
-strip         = "debuginfo"
+codegen-units = 1
+strip         = true
+opt-level     = 3
+
+# Fast local iteration profile (use with: --profile release-fast)
+# Keeps release-like behavior but drastically reduces compile/link time.
+[profile.release-fast]
+inherits      = "release"
+opt-level     = 2
+lto           = "off"
+codegen-units = 64
+incremental   = true
