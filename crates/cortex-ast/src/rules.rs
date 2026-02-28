@@ -119,7 +119,9 @@ pub fn get_merged_rules(project_path: &str, file_path_context: Option<&str>) -> 
             }
         }
     } else {
-        eprintln!("[cortex_get_rules] INFO: Tier 2 (team) skipped — enable_sync=false in .cortexast.json");
+        eprintln!(
+            "[cortex_get_rules] INFO: Tier 2 (team) skipped — enable_sync=false in .cortexast.json"
+        );
     }
 
     // ── Tier 3: Project (highest priority) ───────────────────────────────────
@@ -142,29 +144,62 @@ pub fn get_merged_rules(project_path: &str, file_path_context: Option<&str>) -> 
         if !ctx_path.trim().is_empty() {
             let p = ctx_path.to_lowercase();
             // Basic heuristics for context detection
-            let is_frontend = p.ends_with(".tsx") || p.ends_with(".jsx") || p.ends_with(".ts") || p.ends_with(".js") || p.ends_with(".css") || p.contains("frontend") || p.contains("ui/") || p.contains("components/");
-            let is_backend = p.ends_with(".rs") || p.ends_with(".go") || p.ends_with(".py") || p.ends_with(".java") || p.contains("backend") || p.contains("api/");
-            let is_db = p.ends_with(".sql") || p.contains("db/") || p.contains("database/") || p.contains("schema");
-            
+            let is_frontend = p.ends_with(".tsx")
+                || p.ends_with(".jsx")
+                || p.ends_with(".ts")
+                || p.ends_with(".js")
+                || p.ends_with(".css")
+                || p.contains("frontend")
+                || p.contains("ui/")
+                || p.contains("components/");
+            let is_backend = p.ends_with(".rs")
+                || p.ends_with(".go")
+                || p.ends_with(".py")
+                || p.ends_with(".java")
+                || p.contains("backend")
+                || p.contains("api/");
+            let is_db = p.ends_with(".sql")
+                || p.contains("db/")
+                || p.contains("database/")
+                || p.contains("schema");
+
             if let Value::Object(ref mut map) = merged {
                 let keys: Vec<String> = map.keys().cloned().collect();
                 for key in keys {
                     let k_lower = key.to_lowercase();
                     let mut keep = true;
-                    
-                    if k_lower.contains("frontend") || k_lower.contains("ui_") || k_lower.contains("react") || k_lower.contains("vue") {
-                        if !is_frontend && (is_backend || is_db) { keep = false; }
-                    } else if k_lower.contains("backend") || k_lower.contains("api_") || k_lower.contains("server_") || k_lower.contains("rust_") || k_lower.contains("go_") {
-                        if !is_backend && (is_frontend || is_db) { keep = false; }
-                    } else if k_lower.contains("database") || k_lower.contains("db_") || k_lower.contains("sql") {
-                        if !is_db && (is_frontend || is_backend) { keep = false; }
+
+                    if k_lower.contains("frontend")
+                        || k_lower.contains("ui_")
+                        || k_lower.contains("react")
+                        || k_lower.contains("vue")
+                    {
+                        if !is_frontend && (is_backend || is_db) {
+                            keep = false;
+                        }
+                    } else if k_lower.contains("backend")
+                        || k_lower.contains("api_")
+                        || k_lower.contains("server_")
+                        || k_lower.contains("rust_")
+                        || k_lower.contains("go_")
+                    {
+                        if !is_backend && (is_frontend || is_db) {
+                            keep = false;
+                        }
+                    } else if k_lower.contains("database")
+                        || k_lower.contains("db_")
+                        || k_lower.contains("sql")
+                    {
+                        if !is_db && (is_frontend || is_backend) {
+                            keep = false;
+                        }
                     }
-                    
+
                     if !keep {
                         map.remove(&key);
                     }
                 }
-                
+
                 // ── Inject Context Cache Instruction ──────────────────────────
                 map.insert(
                     "SYSTEM_OVERRIDE_CACHE".to_string(),
@@ -219,14 +254,20 @@ fn read_cortexast_json(config_path: &Path) -> (bool, Option<String>) {
     let content = match std::fs::read_to_string(config_path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("[cortex_get_rules] WARN: could not read {}: {e}", config_path.display());
+            eprintln!(
+                "[cortex_get_rules] WARN: could not read {}: {e}",
+                config_path.display()
+            );
             return (true, None);
         }
     };
     let json: Value = match serde_json::from_str(&content) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("[cortex_get_rules] WARN: could not parse {}: {e}", config_path.display());
+            eprintln!(
+                "[cortex_get_rules] WARN: could not parse {}: {e}",
+                config_path.display()
+            );
             return (true, None);
         }
     };
@@ -312,11 +353,21 @@ mod tests {
         load_tier_into(&mut merged, &t3_path, "project");
 
         println!("[three_tiers] merged: {merged}");
-        assert_eq!(merged["persona"], "silent",  "Project must override Global");
+        assert_eq!(merged["persona"], "silent", "Project must override Global");
         let banned = merged["banned_tools"].as_array().unwrap();
-        assert_eq!(banned.len(), 2, "Array union: ['rm'] ∪ ['rm','git push'] = 2 items");
-        assert!(merged.get("require_tests").is_some(), "Team key must survive");
-        assert_eq!(merged["vision_model"], "mlx",   "Project-only key must be present");
+        assert_eq!(
+            banned.len(),
+            2,
+            "Array union: ['rm'] ∪ ['rm','git push'] = 2 items"
+        );
+        assert!(
+            merged.get("require_tests").is_some(),
+            "Team key must survive"
+        );
+        assert_eq!(
+            merged["vision_model"], "mlx",
+            "Project-only key must be present"
+        );
     }
 
     // ── Integration: get_merged_rules() with real filesystem layout ──────────
@@ -333,25 +384,34 @@ mod tests {
 
         // Tier 1 — Global
         let global_file = tmp.path().join("global_rules.yml");
-        std::fs::write(&global_file,
-            "persona: verbose\nbanned_tools:\n  - rm\n").unwrap();
+        std::fs::write(&global_file, "persona: verbose\nbanned_tools:\n  - rm\n").unwrap();
 
         // Tier 2 — Team
         let cluster_file = cluster_dir.join("alpha_rules.yml");
-        std::fs::write(&cluster_file,
-            "require_tests: true\nbanned_tools:\n  - rm\n  - git push\n").unwrap();
+        std::fs::write(
+            &cluster_file,
+            "require_tests: true\nbanned_tools:\n  - rm\n  - git push\n",
+        )
+        .unwrap();
 
         // Tier 3 — Project
-        std::fs::write(project_dir.join(".cortex_rules.yml"),
-            "persona: silent\nvision_model: mlx\n").unwrap();
+        std::fs::write(
+            project_dir.join(".cortex_rules.yml"),
+            "persona: silent\nvision_model: mlx\n",
+        )
+        .unwrap();
 
         // .cortexast.json: enable_sync=true, team_cluster_id="alpha"
-        std::fs::write(project_dir.join(".cortexast.json"), r#"{
+        std::fs::write(
+            project_dir.join(".cortexast.json"),
+            r#"{
             "rules_engine": {
                 "enable_sync": true,
                 "team_cluster_id": "alpha"
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
 
         // Patch path helpers for the test: call helper functions directly.
         // We exercise load_tier_into in order using real paths.
@@ -363,8 +423,7 @@ mod tests {
             tiers_loaded += 1;
         }
         // Simulate enable_sync=true branch
-        let (enable_sync, team_id) =
-            read_cortexast_json(&project_dir.join(".cortexast.json"));
+        let (enable_sync, team_id) = read_cortexast_json(&project_dir.join(".cortexast.json"));
         assert!(enable_sync, "enable_sync should be true");
         assert_eq!(team_id.as_deref(), Some("alpha"));
         if enable_sync {
@@ -385,7 +444,10 @@ mod tests {
         println!("[full_filesystem] tiers_loaded={tiers_loaded}  merged={merged}");
 
         assert_eq!(tiers_loaded, 3, "All three tiers must be loaded");
-        assert_eq!(merged["persona"], "silent",  "Project (silent) > Global (verbose)");
+        assert_eq!(
+            merged["persona"], "silent",
+            "Project (silent) > Global (verbose)"
+        );
         assert_eq!(merged["vision_model"], "mlx");
         assert_eq!(merged["require_tests"], true, "Team key survives");
         let banned = merged["banned_tools"].as_array().unwrap();
@@ -403,19 +465,25 @@ mod tests {
         std::fs::create_dir_all(&cluster_dir).unwrap();
 
         // Tier 2 file exists on disk with a key that would prove contamination
-        std::fs::write(cluster_dir.join("blocked_rules.yml"),
-            "poisoned_key: true\n").unwrap();
+        std::fs::write(
+            cluster_dir.join("blocked_rules.yml"),
+            "poisoned_key: true\n",
+        )
+        .unwrap();
 
         // .cortexast.json: enable_sync=false
-        std::fs::write(project_dir.join(".cortexast.json"), r#"{
+        std::fs::write(
+            project_dir.join(".cortexast.json"),
+            r#"{
             "rules_engine": {
                 "enable_sync": false,
                 "team_cluster_id": "blocked"
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
 
-        let (enable_sync, team_id) =
-            read_cortexast_json(&project_dir.join(".cortexast.json"));
+        let (enable_sync, team_id) = read_cortexast_json(&project_dir.join(".cortexast.json"));
 
         println!("[enable_sync=false] enable_sync={enable_sync}  team_id={team_id:?}");
 
@@ -459,8 +527,10 @@ mod tests {
         };
 
         println!("[no_rules_found] result: {result}");
-        assert_eq!(result["status"], "no_rules_found",
-            "Must return sentinel when no rule files exist");
+        assert_eq!(
+            result["status"], "no_rules_found",
+            "Must return sentinel when no rule files exist"
+        );
         drop(merged);
     }
 }

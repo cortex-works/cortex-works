@@ -26,6 +26,7 @@ You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 ### 3a. Self-Healing Protocol (CRITICAL)
 - **Stale Runtime Warning:** If you patch Cortex-Works Rust code, compiling it is **NOT** enough. The IDE may keep the MCP server process in memory.
 - After rebuilding, you MUST instruct the user: **"Please Reload the IDE Window"** before testing new behavior.
+- After successfully compiling a fix to Cortex-Works, you MUST call `cortex_mcp_hot_reload` to swap to the new worker binary before testing.
 
 ### 4. Workflow, Commits & Self-Evolution (The Autonomy Protocol)
 - **Atomic Commits (Mandatory):** Whenever you complete a logical milestone or finish a task from your checklist, and you have verified the build is clean (e.g., via `cargo check`), you MUST autonomously commit the changes using `cortex_act_shell_exec` (e.g., `git add . && git commit -m "feat(module): description"`). Do not wait for the user to ask you to commit. Keep the commit history atomic and descriptive.

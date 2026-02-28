@@ -291,13 +291,16 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_write_file" => crate::act::write_file::run(args)
             .map_err(|e| format!("cortex_write_file failed: {e}")),
 
+        "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
+            .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
+
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
              cortex_act_run_async, cortex_check_job, cortex_kill_job, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
-             cortex_learn_rule, cortex_write_file",
+             cortex_learn_rule, cortex_write_file, cortex_mcp_hot_reload",
             other
         )),
     }

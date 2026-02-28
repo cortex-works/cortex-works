@@ -23,6 +23,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_search_exact",
     "cortex_learn_rule",
     "cortex_write_file",
+    "cortex_mcp_hot_reload",
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -291,6 +292,17 @@ pub fn tools() -> Vec<Value> {
                     "content":   { "type": "string", "description": "Full content to write. Overwrites existing file." }
                 },
                 "required": ["file_path", "content"]
+            }
+        }),
+        // ── MCP Worker Hot Reload ─────────────────────────────────────────
+        json!({
+            "name": "cortex_mcp_hot_reload",
+            "description": "Request a supervised hot-reload of the active cortex-mcp worker process. Sends a success response, waits briefly for stdout flush, then exits worker with code 42 for supervisor restart.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string", "description": "Optional reason string for stderr logging." }
+                }
             }
         }),
     ]

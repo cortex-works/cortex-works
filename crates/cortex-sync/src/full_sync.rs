@@ -98,22 +98,12 @@ fn collect_all_files(project_filter: Option<&str>) -> Vec<CandidateFile> {
 
     // ── VS Code Copilot ──────────────────────────────────────────────────────
     if let Ok(root) = vscode_copilot::vscode_workspace_storage_root() {
-        collect_workspace_storage_files(
-            &root,
-            SourceIde::VSCode,
-            project_filter,
-            &mut files,
-        );
+        collect_workspace_storage_files(&root, SourceIde::VSCode, project_filter, &mut files);
     }
 
     // ── Windsurf ─────────────────────────────────────────────────────────────
     if let Ok(root) = windsurf_adapter::default_storage_root() {
-        collect_workspace_storage_files(
-            &root,
-            SourceIde::Windsurf,
-            project_filter,
-            &mut files,
-        );
+        collect_workspace_storage_files(&root, SourceIde::Windsurf, project_filter, &mut files);
     }
 
     // ── Codex CLI ────────────────────────────────────────────────────────────
@@ -142,25 +132,38 @@ fn collect_claude_files(
     project_filter: Option<&str>,
     out: &mut Vec<CandidateFile>,
 ) {
-    let Ok(entries) = fs::read_dir(projects_dir) else { return };
+    let Ok(entries) = fs::read_dir(projects_dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let project_dir = entry.path();
         if !project_dir.is_dir() {
             continue;
         }
         // Decode the encoded directory name back to project path
-        let encoded_name = project_dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let encoded_name = project_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
         let decoded_project = decode_claude_path(encoded_name);
 
         if let Some(filter) = project_filter {
-            let filter_name = Path::new(filter).file_name().and_then(|n| n.to_str()).unwrap_or(filter);
-            let decoded_name = Path::new(&decoded_project).file_name().and_then(|n| n.to_str()).unwrap_or(&decoded_project);
+            let filter_name = Path::new(filter)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(filter);
+            let decoded_name = Path::new(&decoded_project)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&decoded_project);
             if !decoded_name.contains(filter_name) && !decoded_project.contains(filter) {
                 continue;
             }
         }
 
-        let Ok(session_files) = fs::read_dir(&project_dir) else { continue };
+        let Ok(session_files) = fs::read_dir(&project_dir) else {
+            continue;
+        };
         for sf in session_files.flatten() {
             let p = sf.path();
             if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
@@ -183,7 +186,9 @@ fn collect_workspace_storage_files(
     if !root.exists() {
         return;
     }
-    let Ok(hash_dirs) = fs::read_dir(root) else { return };
+    let Ok(hash_dirs) = fs::read_dir(root) else {
+        return;
+    };
     for entry in hash_dirs.flatten() {
         let storage_dir = entry.path();
         if !storage_dir.is_dir() {
@@ -194,8 +199,14 @@ fn collect_workspace_storage_files(
             .unwrap_or_else(|| "Unknown Project".to_string());
 
         if let Some(filter) = project_filter {
-            let filter_name = Path::new(filter).file_name().and_then(|n| n.to_str()).unwrap_or(filter);
-            let proj_name = Path::new(&project_path).file_name().and_then(|n| n.to_str()).unwrap_or(&project_path);
+            let filter_name = Path::new(filter)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(filter);
+            let proj_name = Path::new(&project_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&project_path);
             if !proj_name.contains(filter_name) && !project_path.contains(filter) {
                 continue;
             }
@@ -231,7 +242,9 @@ fn walk_jsonl(
     project_filter: Option<&str>,
     out: &mut Vec<CandidateFile>,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
@@ -270,7 +283,9 @@ fn decode_claude_path(encoded: &str) -> String {
 /// Load all existing `session_id` values from the journal for deduplication.
 pub fn load_existing_session_ids(journal_path: &Path) -> HashSet<String> {
     let mut ids = HashSet::new();
-    let Ok(file) = fs::File::open(journal_path) else { return ids };
+    let Ok(file) = fs::File::open(journal_path) else {
+        return ids;
+    };
     let reader = BufReader::new(file);
     for line in reader.lines().flatten() {
         if line.trim().is_empty() {
@@ -325,7 +340,13 @@ fn parse_file(candidate: &mut CandidateFile) -> Option<(String, String, String, 
             let session_id = meta
                 .pointer("/payload/id")
                 .and_then(|v| v.as_str())
-                .unwrap_or_else(|| candidate.path.file_stem().and_then(|s| s.to_str()).unwrap_or(""))
+                .unwrap_or_else(|| {
+                    candidate
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                })
                 .to_string();
 
             let (intent, decision) = extract_codex_messages(&content);
@@ -337,7 +358,8 @@ fn parse_file(candidate: &mut CandidateFile) -> Option<(String, String, String, 
 
         SourceIde::Droid => {
             let content = fs::read_to_string(&candidate.path).ok()?;
-            let (session_id, project_path, intent, decision) = extract_droid_messages(&content, &candidate.path)?;
+            let (session_id, project_path, intent, decision) =
+                extract_droid_messages(&content, &candidate.path)?;
             candidate.project_path = project_path.clone();
             Some((session_id, project_path, intent, decision))
         }
@@ -349,7 +371,13 @@ fn parse_file(candidate: &mut CandidateFile) -> Option<(String, String, String, 
             let session_id = session
                 .get("sessionId")
                 .and_then(|v| v.as_str())
-                .unwrap_or_else(|| candidate.path.file_stem().and_then(|s| s.to_str()).unwrap_or(""))
+                .unwrap_or_else(|| {
+                    candidate
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                })
                 .to_string();
             let project_hash = candidate
                 .path
@@ -376,9 +404,14 @@ fn extract_codex_messages(content: &str) -> (String, String) {
     let mut intents = Vec::new();
     let mut decisions = Vec::new();
     for line in content.lines().skip(1) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
         if v.get("type").and_then(|t| t.as_str()) == Some("event_msg") {
-            let payload_type = v.pointer("/payload/type").and_then(|t| t.as_str()).unwrap_or("");
+            let payload_type = v
+                .pointer("/payload/type")
+                .and_then(|t| t.as_str())
+                .unwrap_or("");
             match payload_type {
                 "user_message" => {
                     if let Some(msg) = v.pointer("/payload/message").and_then(|m| m.as_str()) {
@@ -403,22 +436,32 @@ fn extract_codex_messages(content: &str) -> (String, String) {
 
 /// Extract messages from a Factory Droid JSONL file.
 fn extract_droid_messages(content: &str, path: &Path) -> Option<(String, String, String, String)> {
-    let mut session_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let mut session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
     let mut project_path = String::new();
     let mut intents = Vec::new();
     let mut decisions = Vec::new();
 
     for line in content.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
         match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
             "session_start" => {
                 if let Some(id) = v.get("id").and_then(|i| i.as_str()) {
-                    if session_id.is_empty() { session_id = id.to_string(); }
+                    if session_id.is_empty() {
+                        session_id = id.to_string();
+                    }
                 }
                 // CWD / WorkspaceRoot
                 for key in &["cwd", "WorkspaceRoot", "workspaceRoot"] {
                     if let Some(p) = v.get(key).and_then(|p| p.as_str()) {
-                        if project_path.is_empty() { project_path = p.to_string(); }
+                        if project_path.is_empty() {
+                            project_path = p.to_string();
+                        }
                     }
                 }
             }
@@ -426,7 +469,9 @@ fn extract_droid_messages(content: &str, path: &Path) -> Option<(String, String,
                 let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
                 // Content can be a string or array
                 let text = extract_message_text(&v);
-                if text.is_empty() { continue; }
+                if text.is_empty() {
+                    continue;
+                }
                 match role {
                     "user" | "human" => intents.push(text),
                     "assistant" | "agent" => decisions.push(text),
@@ -443,7 +488,12 @@ fn extract_droid_messages(content: &str, path: &Path) -> Option<(String, String,
     if project_path.is_empty() {
         project_path = "Unknown Project".to_string();
     }
-    Some((session_id, project_path, intents.join("\n\n"), decisions.join("\n\n")))
+    Some((
+        session_id,
+        project_path,
+        intents.join("\n\n"),
+        decisions.join("\n\n"),
+    ))
 }
 
 fn extract_message_text(v: &serde_json::Value) -> String {
@@ -455,7 +505,9 @@ fn extract_message_text(v: &serde_json::Value) -> String {
             .iter()
             .filter_map(|item| {
                 if item.get("type").and_then(|t| t.as_str()) == Some("text") {
-                    item.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())
+                    item.get("text")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s.to_string())
                 } else {
                     None
                 }
@@ -469,7 +521,9 @@ fn extract_message_text(v: &serde_json::Value) -> String {
 /// Extract user/gemini messages from a Gemini session JSON.
 fn extract_gemini_messages(session: &serde_json::Value) -> (String, String) {
     let messages = session.get("messages").and_then(|m| m.as_array());
-    let Some(messages) = messages else { return (String::new(), String::new()) };
+    let Some(messages) = messages else {
+        return (String::new(), String::new());
+    };
 
     let mut intents = Vec::new();
     let mut decisions = Vec::new();
@@ -483,7 +537,9 @@ fn extract_gemini_messages(session: &serde_json::Value) -> (String, String) {
             } else if let Some(arr) = c.as_array() {
                 arr.iter()
                     .filter_map(|item| {
-                        item.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())
+                        item.get("text")
+                            .and_then(|t| t.as_str())
+                            .map(|s| s.to_string())
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -519,18 +575,18 @@ fn extract_gemini_messages(session: &serde_json::Value) -> (String, String) {
 fn ide_label(source: &SourceIde) -> &'static str {
     match source {
         SourceIde::ClaudeCode => "Claude",
-        SourceIde::VSCode     => "VS Code",
-        SourceIde::Windsurf   => "Windsurf",
-        SourceIde::Codex      => "Codex",
-        SourceIde::Droid      => "Factory",
-        SourceIde::Gemini     => "Gemini",
+        SourceIde::VSCode => "VS Code",
+        SourceIde::Windsurf => "Windsurf",
+        SourceIde::Codex => "Codex",
+        SourceIde::Droid => "Factory",
+        SourceIde::Gemini => "Gemini",
         SourceIde::Antigravity => "Antigravity",
-        SourceIde::Cursor     => "Cursor",
+        SourceIde::Cursor => "Cursor",
         SourceIde::ClaudeDesktop => "Claude Desktop",
-        SourceIde::ChatGPT_Web => "ChatGPT Web",
-        SourceIde::Gemini_Web  => "Gemini Web",
-        SourceIde::Trae       => "Trae IDE",
-        SourceIde::Unknown    => "Unknown",
+        SourceIde::ChatGptWeb => "ChatGPT Web",
+        SourceIde::GeminiWeb => "Gemini Web",
+        SourceIde::Trae => "Trae IDE",
+        SourceIde::Unknown => "Unknown",
     }
 }
 
@@ -545,7 +601,9 @@ pub fn list_syncable_codebases() -> Vec<CodebaseInfo> {
     let mut map: HashMap<String, (usize, HashSet<&'static str>)> = HashMap::new();
 
     for f in &files {
-        let entry = map.entry(f.project_path.clone()).or_insert((0, HashSet::new()));
+        let entry = map
+            .entry(f.project_path.clone())
+            .or_insert((0, HashSet::new()));
         entry.0 += 1;
         entry.1.insert(ide_label(&f.source));
     }
@@ -560,7 +618,12 @@ pub fn list_syncable_codebases() -> Vec<CodebaseInfo> {
                 .to_string();
             let mut source_ides: Vec<String> = ides.into_iter().map(|s| s.to_string()).collect();
             source_ides.sort();
-            CodebaseInfo { name, project_path, file_count, source_ides }
+            CodebaseInfo {
+                name,
+                project_path,
+                file_count,
+                source_ides,
+            }
         })
         .collect();
 
@@ -671,10 +734,10 @@ where
             project_path,
             intent,
             decision,
-            vec![],              // tool_calls
-            vec![],              // files_touched
+            vec![],                        // tool_calls
+            vec![],                        // files_touched
             vec!["full_sync".to_string()], // tags
-            vec![],              // heavy_artifacts
+            vec![],                        // heavy_artifacts
         );
 
         // Write to journal

@@ -60,8 +60,7 @@ impl Embedder {
 
     /// Resolve the model ID: env var `CORTEXSYNC_MODEL_ID` → [`DEFAULT_MODEL_ID`].
     pub fn resolve_model_id() -> String {
-        std::env::var("CORTEXSYNC_MODEL_ID")
-            .unwrap_or_else(|_| DEFAULT_MODEL_ID.to_string())
+        std::env::var("CORTEXSYNC_MODEL_ID").unwrap_or_else(|_| DEFAULT_MODEL_ID.to_string())
     }
 
     /// Embed `text` and return a 256-dim f32 vector.

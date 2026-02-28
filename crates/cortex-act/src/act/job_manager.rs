@@ -48,14 +48,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub enum JobState {
     Queued,
     Running,
-    Done(i32),          // exit code
-    Failed(String),     // error message (spawn error, kill, timeout, etc.)
+    Done(i32),      // exit code
+    Failed(String), // error message (spawn error, kill, timeout, etc.)
 }
 
 impl JobState {
     pub fn label(&self) -> &'static str {
         match self {
-            JobState::Queued  => "queued",
+            JobState::Queued => "queued",
             JobState::Running => "running",
             JobState::Done(_) => "done",
             JobState::Failed(_) => "failed",
@@ -68,13 +68,13 @@ impl JobState {
 // ─────────────────────────────────────────────────────────────────────────────
 
 struct Job {
-    job_id:      String,
-    command:     String,
-    pid:         Option<u32>,
-    state:       JobState,
-    started_at:  u64,          // unix epoch seconds
+    job_id: String,
+    command: String,
+    pid: Option<u32>,
+    state: JobState,
+    started_at: u64, // unix epoch seconds
     finished_at: Option<u64>,
-    log_path:    PathBuf,
+    log_path: PathBuf,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -84,22 +84,22 @@ struct Job {
 /// Returned by `spawn_job` on success.
 #[derive(Debug, Serialize)]
 pub struct SpawnResult {
-    pub job_id:   String,
-    pub pid:      Option<u32>,
+    pub job_id: String,
+    pub pid: Option<u32>,
     pub log_path: String,
-    pub message:  String,
+    pub message: String,
 }
 
 /// Returned by `check_job`.
 #[derive(Debug, Serialize)]
 pub struct CheckResult {
-    pub job_id:       String,
-    pub status:       String,
-    pub pid:          Option<u32>,
-    pub exit_code:    Option<i32>,
+    pub job_id: String,
+    pub status: String,
+    pub pid: Option<u32>,
+    pub exit_code: Option<i32>,
     pub duration_secs: u64,
-    pub log_tail:     Vec<String>,   // last ≤20 lines from the log file
-    pub log_path:     String,
+    pub log_tail: Vec<String>, // last ≤20 lines from the log file
+    pub log_path: String,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -143,12 +143,12 @@ fn format_unix_as_local(ts: u64) -> String {
     // Format: "2026-02-26 13:30:00 UTC"
     let secs = ts;
     let minutes = secs / 60;
-    let hours   = minutes / 60;
-    let days    = hours / 24;
+    let hours = minutes / 60;
+    let days = hours / 24;
 
-    let s  = secs    % 60;
-    let m  = minutes % 60;
-    let h  = hours   % 24;
+    let s = secs % 60;
+    let m = minutes % 60;
+    let h = hours % 24;
 
     // Approximate Gregorian date from days since epoch (good enough for logs)
     let mut y: u64 = 1970;
@@ -156,14 +156,18 @@ fn format_unix_as_local(ts: u64) -> String {
     loop {
         let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
         let days_in_year: u64 = if leap { 366 } else { 365 };
-        if remaining_days < days_in_year { break; }
+        if remaining_days < days_in_year {
+            break;
+        }
         remaining_days -= days_in_year;
         y += 1;
     }
-    let month_days: &[u64] = &[31,28,31,30,31,30,31,31,30,31,30,31];
+    let month_days: &[u64] = &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let mut month: u64 = 1;
     for &d in month_days {
-        if remaining_days < d { break; }
+        if remaining_days < d {
+            break;
+        }
         remaining_days -= d;
         month += 1;
     }
@@ -178,12 +182,11 @@ fn format_unix_as_local(ts: u64) -> String {
 /// Read the last `n` non-empty lines from a file. O(file) but files are
 /// typically small (< 10 MB) and only read on explicit `check_job` calls.
 fn tail_lines(path: &PathBuf, n: usize) -> Vec<String> {
-    let Ok(f) = std::fs::File::open(path) else { return vec![] };
+    let Ok(f) = std::fs::File::open(path) else {
+        return vec![];
+    };
     let reader = BufReader::new(f);
-    let mut lines: Vec<String> = reader
-        .lines()
-        .filter_map(|l| l.ok())
-        .collect();
+    let mut lines: Vec<String> = reader.lines().filter_map(|l| l.ok()).collect();
     if lines.len() > n {
         lines.drain(..lines.len() - n);
     }
@@ -219,14 +222,16 @@ fn append_notification(job: &Job) {
          - **Log:** `{log}`\n\
          \n\
          ---\n",
-        job_id  = job.job_id,
+        job_id = job.job_id,
         command = job.command,
-        log     = job.log_path.display(),
+        log = job.log_path.display(),
     );
 
     // Append-only; create file if missing.
     if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true).append(true).open(&path)
+        .create(true)
+        .append(true)
+        .open(&path)
     {
         let _ = file.write_all(block.as_bytes());
     }
@@ -239,7 +244,7 @@ fn append_notification(job: &Job) {
 fn cleanup_old_jobs(max_age_secs: u64) {
     let now = now_unix();
     let mut reg = match registry().lock() {
-        Ok(g)  => g,
+        Ok(g) => g,
         Err(_) => return,
     };
     let stale: Vec<String> = reg
@@ -264,21 +269,16 @@ fn cleanup_old_jobs(max_age_secs: u64) {
 ///
 /// The command runs even after this function returns.
 /// `stdout` and `stderr` are both redirected to `.cortexast/jobs/{job_id}.log`.
-pub fn spawn_job(
-    command:      String,
-    cwd:          Option<String>,
-    timeout_secs: u64,
-) -> Result<SpawnResult> {
+pub fn spawn_job(command: String, cwd: Option<String>, timeout_secs: u64) -> Result<SpawnResult> {
     // Lazy cleanup of jobs older than 24 h (runs synchronously, very fast).
     cleanup_old_jobs(86_400);
 
     // Create jobs directory if absent.
     let dir = jobs_dir();
-    std::fs::create_dir_all(&dir)
-        .context("Failed to create ~/.cortexast/jobs/")?;
+    std::fs::create_dir_all(&dir).context("Failed to create ~/.cortexast/jobs/")?;
 
     // Generate a unique, human-readable job ID.
-    let n      = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let n = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
     let job_id = format!("job_{:x}_{}", now_unix(), n);
     let log_path = dir.join(format!("{}.log", job_id));
 
@@ -290,7 +290,8 @@ pub fn spawn_job(
 
     // --- Spawn the child process ---
     let mut cmd = Command::new("sh");
-    cmd.arg("-c").arg(&command)
+    cmd.arg("-c")
+        .arg(&command)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -298,7 +299,8 @@ pub fn spawn_job(
         cmd.current_dir(cwd_str);
     }
 
-    let mut child: Child = cmd.spawn()
+    let mut child: Child = cmd
+        .spawn()
         .with_context(|| format!("Failed to spawn command: {}", command))?;
 
     let pid = child.id();
@@ -310,20 +312,23 @@ pub fn spawn_job(
     // Register the job immediately so `check_job` can find it.
     {
         let mut reg = registry().lock().unwrap();
-        reg.insert(job_id.clone(), Job {
-            job_id:      job_id.clone(),
-            command:     command.clone(),
-            pid:         Some(pid),
-            state:       JobState::Running,
-            started_at,
-            finished_at: None,
-            log_path:    log_path.clone(),
-        });
+        reg.insert(
+            job_id.clone(),
+            Job {
+                job_id: job_id.clone(),
+                command: command.clone(),
+                pid: Some(pid),
+                state: JobState::Running,
+                started_at,
+                finished_at: None,
+                log_path: log_path.clone(),
+            },
+        );
     }
 
     // --- Background thread: drain stdout+stderr → log file, then wait ---
-    let jid_thread  = job_id.clone();
-    let log_path_t  = log_path.clone();
+    let jid_thread = job_id.clone();
+    let log_path_t = log_path.clone();
 
     std::thread::Builder::new()
         .name(format!("cortex-act-{}", job_id))
@@ -334,7 +339,11 @@ pub fn spawn_job(
             let mut log = log_file;
             let _ = writeln!(log, "[cortex-act] job_id={jid_thread}");
             let _ = writeln!(log, "[cortex-act] command={command}");
-            let _ = writeln!(log, "[cortex-act] started={}", format_unix_as_local(started_at));
+            let _ = writeln!(
+                log,
+                "[cortex-act] started={}",
+                format_unix_as_local(started_at)
+            );
             let _ = writeln!(log, "[cortex-act] ---");
 
             // Drain stdout in a sub-thread so stderr doesn't get blocked.
@@ -349,9 +358,11 @@ pub fn spawn_job(
 
             // Drain stderr in this thread (simpler — one writer per handle).
             let log_stderr = match std::fs::OpenOptions::new()
-                .create(true).append(true).open(&log_path_t)
+                .create(true)
+                .append(true)
+                .open(&log_path_t)
             {
-                Ok(f)  => Some(f),
+                Ok(f) => Some(f),
                 Err(_) => None,
             };
             if let (Some(err), Some(mut log_e)) = (child_stderr, log_stderr) {
@@ -375,9 +386,8 @@ pub fn spawn_job(
                         // Still running — check timeout.
                         if start.elapsed() > Duration::from_secs(timeout_secs) {
                             let _ = child.kill();
-                            final_state = JobState::Failed(format!(
-                                "timeout after {timeout_secs}s"
-                            ));
+                            final_state =
+                                JobState::Failed(format!("timeout after {timeout_secs}s"));
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(200));
@@ -394,10 +404,16 @@ pub fn spawn_job(
 
             // Write log footer.
             if let Ok(mut log_footer) = std::fs::OpenOptions::new()
-                .create(true).append(true).open(&log_path_t)
+                .create(true)
+                .append(true)
+                .open(&log_path_t)
             {
                 let _ = writeln!(log_footer, "[cortex-act] ---");
-                let _ = writeln!(log_footer, "[cortex-act] finished={}", format_unix_as_local(finished_at));
+                let _ = writeln!(
+                    log_footer,
+                    "[cortex-act] finished={}",
+                    format_unix_as_local(finished_at)
+                );
                 let _ = writeln!(log_footer, "[cortex-act] duration={duration}s");
                 let _ = writeln!(log_footer, "[cortex-act] status={}", final_state.label());
             }
@@ -405,18 +421,18 @@ pub fn spawn_job(
             // Update registry.
             if let Ok(mut reg) = registry().lock() {
                 if let Some(job) = reg.get_mut(&jid_thread) {
-                    job.state       = final_state;
+                    job.state = final_state;
                     job.finished_at = Some(finished_at);
 
                     // Append notification (clone what we need).
                     let snapshot = Job {
-                        job_id:      job.job_id.clone(),
-                        command:     job.command.clone(),
-                        pid:         job.pid,
-                        state:       job.state.clone(),
-                        started_at:  job.started_at,
+                        job_id: job.job_id.clone(),
+                        command: job.command.clone(),
+                        pid: job.pid,
+                        state: job.state.clone(),
+                        started_at: job.started_at,
                         finished_at: job.finished_at,
-                        log_path:    job.log_path.clone(),
+                        log_path: job.log_path.clone(),
                     };
                     drop(reg); // release lock before I/O
                     append_notification(&snapshot);
@@ -426,10 +442,10 @@ pub fn spawn_job(
         .context("Failed to spawn background thread")?;
 
     Ok(SpawnResult {
-        job_id:   job_id.clone(),
-        pid:      Some(pid),
+        job_id: job_id.clone(),
+        pid: Some(pid),
         log_path: log_path.display().to_string(),
-        message:  format!(
+        message: format!(
             "Job {job_id} started (pid={pid}). Poll with cortex_check_job. Log: {}",
             log_path.display()
         ),
@@ -442,11 +458,14 @@ pub fn spawn_job(
 /// without requesting the whole file.
 pub fn check_job(job_id: &str) -> Result<CheckResult> {
     let reg = registry().lock().unwrap();
-    let job = reg
-        .get(job_id)
-        .with_context(|| format!("Job '{}' not found. It may have been cleaned up (24 h TTL).", job_id))?;
+    let job = reg.get(job_id).with_context(|| {
+        format!(
+            "Job '{}' not found. It may have been cleaned up (24 h TTL).",
+            job_id
+        )
+    })?;
 
-    let now     = now_unix();
+    let now = now_unix();
     let duration = job
         .finished_at
         .unwrap_or(now)
@@ -460,13 +479,13 @@ pub fn check_job(job_id: &str) -> Result<CheckResult> {
     let log_tail = tail_lines(&job.log_path, 20);
 
     Ok(CheckResult {
-        job_id:       job.job_id.clone(),
-        status:       job.state.label().to_string(),
-        pid:          job.pid,
+        job_id: job.job_id.clone(),
+        status: job.state.label().to_string(),
+        pid: job.pid,
         exit_code,
         duration_secs: duration,
         log_tail,
-        log_path:     job.log_path.display().to_string(),
+        log_path: job.log_path.display().to_string(),
     })
 }
 
@@ -502,19 +521,26 @@ pub fn kill_job(job_id: &str) -> Result<String> {
     // Update registry.
     if let Ok(mut reg) = registry().lock() {
         if let Some(job) = reg.get_mut(job_id) {
-            job.state       = JobState::Failed("killed by user".to_string());
+            job.state = JobState::Failed("killed by user".to_string());
             job.finished_at = Some(now_unix());
         }
     }
 
-    Ok(format!("Sent SIGTERM to job {} (pid={:?}). Marked as failed.", job_id, pid))
+    Ok(format!(
+        "Sent SIGTERM to job {} (pid={:?}). Marked as failed.",
+        job_id, pid
+    ))
 }
 
 /// POSIX signal shim — avoids adding `libc` as a dependency.
 #[cfg(unix)]
 fn libc_kill(pid: i32, sig: i32) {
-    unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
-    unsafe { kill(pid, sig); }
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe {
+        kill(pid, sig);
+    }
 }
 
 /// Manually remove jobs older than `max_age_secs`. Also deletes their log files.

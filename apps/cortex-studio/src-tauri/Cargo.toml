@@ -21,13 +21,9 @@ serde_json         = "1"
 # The root crate is compiled as a library and linked directly into this binary.
 # All watcher threads, the Axum dashboard, and the journal writer run inside
 # Tauri's async runtime — no separate process needed.
-cortex_sync = { path = "../../CortexSync", package = "cortex_sync" }
+cortex_sync = { path = "../../../crates/cortex-sync", package = "cortex_sync" }
+cortex-db   = { path = "../../../crates/cortex-db" }
 tokio      = { version = "1", features = ["full"] }
 anyhow     = "1"
 chrono     = { version = "0.4", features = ["serde"] }
 
-[profile.release]
-panic         = "abort"
-codegen-units = 1
-lto           = true
-strip         = true

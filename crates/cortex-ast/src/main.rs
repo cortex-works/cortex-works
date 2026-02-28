@@ -6,11 +6,11 @@ use cortexast::inspector::render_skeleton;
 use cortexast::mapper::{
     build_map_from_manifests, build_module_graph, build_repo_map, build_repo_map_scoped,
 };
-use cortexast::scanner::{scan_workspace, ScanOptions};
+use cortexast::scanner::{ScanOptions, scan_workspace};
 use cortexast::server::run_stdio_server;
 use cortexast::slicer::{slice_paths_to_xml, slice_to_xml};
 use cortexast::vector_store::CodebaseIndex;
-use cortexast::workspace::{discover_workspace_members, WorkspaceDiscoveryOptions};
+use cortexast::workspace::{WorkspaceDiscoveryOptions, discover_workspace_members};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde_json::json;
 use std::path::PathBuf;

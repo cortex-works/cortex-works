@@ -35,6 +35,7 @@
 
 mod tools;
 
+use std::process::{Command, Stdio};
 use std::io::{BufRead, Write};
 use std::sync::{
     Arc,
@@ -44,6 +45,36 @@ use std::sync::{
 use tracing_subscriber::{EnvFilter, fmt};
 
 fn main() -> anyhow::Result<()> {
+    if std::env::var("CORTEX_WORKER_MODE").ok().as_deref() != Some("1") {
+        return run_supervisor_loop();
+    }
+
+    run_worker_stdio_server()
+}
+
+fn run_supervisor_loop() -> anyhow::Result<()> {
+    loop {
+        let exe = std::env::current_exe()?;
+        let mut child = Command::new(exe)
+            .env("CORTEX_WORKER_MODE", "1")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+
+        let status = child.wait()?;
+        let code = status.code().unwrap_or(1);
+
+        if code == 42 {
+            eprintln!("[cortex-mcp supervisor] Hot-reload requested, restarting worker...");
+            continue;
+        }
+
+        std::process::exit(code);
+    }
+}
+
+fn run_worker_stdio_server() -> anyhow::Result<()> {
     // ── 0. Tracing subscriber ─────────────────────────────────────────────
     // Writes structured logs to stderr (never stdout — that's the MCP channel).
     // Format: `2026-02-27T14:00:00Z  INFO cortex_mcp: MCP server starting`.

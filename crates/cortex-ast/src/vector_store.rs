@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::inspector::extract_symbols_from_source;
-use crate::scanner::{scan_workspace, ScanOptions};
+use crate::scanner::{ScanOptions, scan_workspace};
 
 // ---------------------------------------------------------------------------
 // High-Fidelity Vector Index — flat-file JSON storage, no external DB.

@@ -1,8 +1,8 @@
 use crate::config::Config;
 use crate::inspector::try_render_skeleton_from_source;
 use crate::mapper::build_repo_map_scoped;
-use crate::scanner::{scan_workspace, FileEntry, ScanOptions};
-use crate::workspace::{discover_workspace_members, WorkspaceDiscoveryOptions};
+use crate::scanner::{FileEntry, ScanOptions, scan_workspace};
+use crate::workspace::{WorkspaceDiscoveryOptions, discover_workspace_members};
 use crate::xml_builder::build_context_xml;
 use anyhow::{Context, Result};
 use std::collections::HashMap;

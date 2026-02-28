@@ -94,7 +94,9 @@ impl GeminiWatcher {
         if !self.storage_root.exists() {
             return;
         }
-        eprintln!("[gemini_cli] Active — OS events only (kqueue/inotify). Zero CPU between writes.");
+        eprintln!(
+            "[gemini_cli] Active — OS events only (kqueue/inotify). Zero CPU between writes."
+        );
 
         let (notify_tx, notify_rx) = std::sync::mpsc::channel();
         let mut watcher = match RecommendedWatcher::new(
@@ -109,7 +111,10 @@ impl GeminiWatcher {
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
-            eprintln!("[gemini_cli] WARN: cannot watch {}: {e}", self.storage_root.display());
+            eprintln!(
+                "[gemini_cli] WARN: cannot watch {}: {e}",
+                self.storage_root.display()
+            );
             return;
         }
 
@@ -121,18 +126,16 @@ impl GeminiWatcher {
             }
 
             match notify_rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(Ok(event)) => {
-                    match event.kind {
-                        EventKind::Modify(_) | EventKind::Create(_) => {
-                            for path in event.paths {
-                                if self.is_gemini_jsonl(&path) {
-                                    self.handle_file_event(&path);
-                                }
+                Ok(Ok(event)) => match event.kind {
+                    EventKind::Modify(_) | EventKind::Create(_) => {
+                        for path in event.paths {
+                            if self.is_gemini_jsonl(&path) {
+                                self.handle_file_event(&path);
                             }
                         }
-                        _ => {}
                     }
-                }
+                    _ => {}
+                },
                 Ok(Err(e)) => eprintln!("[gemini_cli] WARN: notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -168,7 +171,11 @@ impl GeminiWatcher {
             .unwrap_or("Unknown Project")
             .to_string();
 
-        let session_id = jsonl_path.file_stem().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let session_id = jsonl_path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         let current_hash = format!("{}-{}", file_size, session_id);
 
         let state = self.session_states.get_mut(&key).unwrap();

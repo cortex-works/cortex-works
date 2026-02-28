@@ -109,7 +109,10 @@ impl CodexWatcher {
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
-            eprintln!("[codex_cli] WARN: cannot watch {}: {e}", self.storage_root.display());
+            eprintln!(
+                "[codex_cli] WARN: cannot watch {}: {e}",
+                self.storage_root.display()
+            );
             return;
         }
 
@@ -121,18 +124,16 @@ impl CodexWatcher {
             }
 
             match notify_rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(Ok(event)) => {
-                    match event.kind {
-                        EventKind::Modify(_) | EventKind::Create(_) => {
-                            for path in event.paths {
-                                if self.is_codex_jsonl(&path) {
-                                    self.handle_file_event(&path);
-                                }
+                Ok(Ok(event)) => match event.kind {
+                    EventKind::Modify(_) | EventKind::Create(_) => {
+                        for path in event.paths {
+                            if self.is_codex_jsonl(&path) {
+                                self.handle_file_event(&path);
                             }
                         }
-                        _ => {}
                     }
-                }
+                    _ => {}
+                },
                 Ok(Err(e)) => eprintln!("[codex_cli] WARN: notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -177,7 +178,11 @@ impl CodexWatcher {
             "Unknown Project".to_string()
         };
 
-        let session_id = jsonl_path.file_stem().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let session_id = jsonl_path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         let current_hash = format!("{}-{}", file_size, session_id);
 
         let state = self.session_states.get_mut(&key).unwrap();

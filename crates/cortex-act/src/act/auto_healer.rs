@@ -1,6 +1,6 @@
+use anyhow::{Context, Result};
 use std::path::Path;
 use std::time::Duration;
-use anyhow::{Context, Result};
 
 /// Default LM Studio endpoint — matches the screenshot (127.0.0.1:1234).
 const DEFAULT_LLM_URL: &str = "http://127.0.0.1:1234/v1/chat/completions";
@@ -31,7 +31,7 @@ pub fn try_auto_heal_with_model(
     llm_url: Option<&str>,
     model: Option<&str>,
 ) -> Result<String> {
-    let url   = llm_url.unwrap_or(DEFAULT_LLM_URL);
+    let url = llm_url.unwrap_or(DEFAULT_LLM_URL);
     let model = model.unwrap_or(DEFAULT_MODEL);
 
     let error_context = if ts_errors.is_empty() {
@@ -77,13 +77,17 @@ pub fn try_auto_heal_with_model(
         .post(url)
         .set("Content-Type", "application/json")
         .send_json(payload)
-        .with_context(|| format!(
-            "Failed to reach Local LLM at '{}' (model: '{}'). \
-             Is LM Studio running? Is the model loaded?", url, model
-        ))?;
+        .with_context(|| {
+            format!(
+                "Failed to reach Local LLM at '{}' (model: '{}'). \
+             Is LM Studio running? Is the model loaded?",
+                url, model
+            )
+        })?;
 
-    let json_resp: serde_json::Value =
-        resp.into_json().context("Failed to parse LLM JSON response")?;
+    let json_resp: serde_json::Value = resp
+        .into_json()
+        .context("Failed to parse LLM JSON response")?;
 
     let content = json_resp["choices"][0]["message"]["content"]
         .as_str()

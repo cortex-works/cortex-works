@@ -1,21 +1,21 @@
-use std::path::Path;
-use anyhow::{Context, Result};
 use crate::act::auto_healer::try_auto_heal;
+use anyhow::{Context, Result};
+use std::path::Path;
 
 // ─── Symbol type (local to cortex-act, independent of CortexAST inspector) ───
 
 pub struct Symbol {
-    pub name:       String,
-    pub kind:       String,
+    pub name: String,
+    pub kind: String,
     pub start_byte: usize,
-    pub end_byte:   usize,
+    pub end_byte: usize,
 }
 
 pub struct AstEdit {
     /// e.g. "class:Auth" or "function:login" or just the bare identifier "login"
     pub target: String,
     pub action: String, // "replace", "delete"
-    pub code:   String,
+    pub code: String,
 }
 
 // ─── Tree-sitter based symbol extraction for core-3 languages ─────────────────
@@ -26,18 +26,21 @@ pub fn extract_symbols(file_path: &Path, source: &str) -> Vec<Symbol> {
     let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
     match ext {
         "rs" => extract_via_tree_sitter_rust(source),
-        _    => extract_via_regex(source),
+        _ => extract_via_regex(source),
     }
 }
 
 fn extract_via_tree_sitter_rust(source: &str) -> Vec<Symbol> {
     let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&tree_sitter_rust::language().into()).is_err() {
+    if parser
+        .set_language(&tree_sitter_rust::language().into())
+        .is_err()
+    {
         return Vec::new();
     }
     let tree = match parser.parse(source, None) {
         Some(t) => t,
-        None    => return Vec::new(),
+        None => return Vec::new(),
     };
 
     let mut symbols = Vec::new();
@@ -58,21 +61,21 @@ fn get_name_child<'a>(node: tree_sitter::Node<'a>, source: &str) -> Option<Strin
 
 fn collect_rust_symbols(node: tree_sitter::Node, source: &str, out: &mut Vec<Symbol>) {
     let kind = match node.kind() {
-        "function_item"    => Some("function"),
-        "struct_item"      => Some("struct"),
-        "enum_item"        => Some("enum"),
-        "impl_item"        => Some("impl"),
-        "trait_item"       => Some("trait"),
-        "mod_item"         => Some("mod"),
-        _                  => None,
+        "function_item" => Some("function"),
+        "struct_item" => Some("struct"),
+        "enum_item" => Some("enum"),
+        "impl_item" => Some("impl"),
+        "trait_item" => Some("trait"),
+        "mod_item" => Some("mod"),
+        _ => None,
     };
     if let Some(k) = kind {
         if let Some(name) = get_name_child(node, source) {
             out.push(Symbol {
                 name,
-                kind:       k.to_string(),
+                kind: k.to_string(),
                 start_byte: node.start_byte(),
-                end_byte:   node.end_byte(),
+                end_byte: node.end_byte(),
             });
         }
     }
@@ -91,7 +94,10 @@ fn extract_via_regex(source: &str) -> Vec<Symbol> {
         (r"(?m)^(?:pub\s+)?struct\s+(\w+)", "struct"),
         (r"(?m)^(?:pub\s+)?enum\s+(\w+)", "enum"),
         // TS / JS  (export / async variants)
-        (r"(?m)^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)", "function"),
+        (
+            r"(?m)^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)",
+            "function",
+        ),
         (r"(?m)^(?:export\s+)?(?:default\s+)?class\s+(\w+)", "class"),
         (r"(?m)^(?:export\s+)?interface\s+(\w+)", "interface"),
         // Python
@@ -101,10 +107,16 @@ fn extract_via_regex(source: &str) -> Vec<Symbol> {
         (r"(?m)^func\s+(?:\([^)]+\)\s+)?(\w+)", "function"),
         (r"(?m)^type\s+(\w+)\s+struct", "struct"),
         // PHP  (method / class with visibility modifiers)
-        (r"(?m)^\s+(?:public\s+|private\s+|protected\s+)?(?:static\s+)?function\s+(\w+)", "function"),
+        (
+            r"(?m)^\s+(?:public\s+|private\s+|protected\s+)?(?:static\s+)?function\s+(\w+)",
+            "function",
+        ),
         (r"(?m)^(?:abstract\s+|final\s+)?class\s+(\w+)", "class"),
         // C# / Java / C++ — return-type + name + `(`
-        (r"(?m)^\s+(?:public\s+|private\s+|protected\s+|internal\s+)?(?:static\s+|async\s+|virtual\s+|override\s+)?(?:[\w<>\[\],?]+\s+)(\w+)\s*\(", "function"),
+        (
+            r"(?m)^\s+(?:public\s+|private\s+|protected\s+|internal\s+)?(?:static\s+|async\s+|virtual\s+|override\s+)?(?:[\w<>\[\],?]+\s+)(\w+)\s*\(",
+            "function",
+        ),
     ];
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -112,20 +124,31 @@ fn extract_via_regex(source: &str) -> Vec<Symbol> {
 
     for (pat, kind) in patterns {
         let re = match regex::Regex::new(pat) {
-            Ok(r)  => r,
+            Ok(r) => r,
             Err(_) => continue,
         };
         for cap in re.captures_iter(source) {
-            let name_cap  = match cap.get(1) { Some(m) => m, None => continue };
-            let full_match = match cap.get(0) { Some(m) => m, None => continue };
+            let name_cap = match cap.get(1) {
+                Some(m) => m,
+                None => continue,
+            };
+            let full_match = match cap.get(0) {
+                Some(m) => m,
+                None => continue,
+            };
 
             let name = name_cap.as_str().to_string();
             // Skip reserved / common noise words that regex may catch
-            if matches!(name.as_str(), "if" | "for" | "while" | "return" | "new" | "this" | "var" | "let" | "const") {
+            if matches!(
+                name.as_str(),
+                "if" | "for" | "while" | "return" | "new" | "this" | "var" | "let" | "const"
+            ) {
                 continue;
             }
             // Deduplicate: first pattern wins
-            if seen.contains(&name) { continue; }
+            if seen.contains(&name) {
+                continue;
+            }
             seen.insert(name.clone());
 
             // `decl_start` = beginning of the whole declaration line
@@ -136,11 +159,11 @@ fn extract_via_regex(source: &str) -> Vec<Symbol> {
             // · Python: stop when indent returns to same / shallower level
             let after_decl = &source[decl_start..];
             let block_end = find_block_end(after_decl);
-            let end_byte  = decl_start + block_end;
+            let end_byte = decl_start + block_end;
 
             symbols.push(Symbol {
                 name,
-                kind:       kind.to_string(),
+                kind: kind.to_string(),
                 start_byte: decl_start,
                 end_byte,
             });
@@ -163,11 +186,17 @@ fn find_block_end(src: &str) -> usize {
             for (i, ch) in src.char_indices() {
                 // Rudimentary string & char literal skip (no escape handling)
                 if let Some(delim) = in_str {
-                    if ch == delim && prev != '\\' { in_str = None; }
+                    if ch == delim && prev != '\\' {
+                        in_str = None;
+                    }
                 } else {
                     match ch {
-                        '"' | '\'' | '`' => { in_str = Some(ch); }
-                        '{'              => { depth += 1; }
+                        '"' | '\'' | '`' => {
+                            in_str = Some(ch);
+                        }
+                        '{' => {
+                            depth += 1;
+                        }
                         '}' if depth > 0 => {
                             depth -= 1;
                             if depth == 0 {
@@ -185,7 +214,10 @@ fn find_block_end(src: &str) -> usize {
 
     // ── indentation-based (Python / YAML / …) ────────────────────────────────
     let mut lines = src.lines();
-    let first_line = match lines.next() { Some(l) => l, None => return src.len() };
+    let first_line = match lines.next() {
+        Some(l) => l,
+        None => return src.len(),
+    };
     let base_indent = first_line.len() - first_line.trim_start().len();
     let mut byte_pos = first_line.len() + 1; // +1 for '\n'
     let mut last_content_pos = byte_pos;
@@ -208,8 +240,8 @@ fn find_block_end(src: &str) -> usize {
 
 pub fn apply_ast_edits(
     file_path: &Path,
-    edits:     Vec<AstEdit>,
-    llm_url:   Option<&str>,
+    edits: Vec<AstEdit>,
+    llm_url: Option<&str>,
 ) -> Result<String> {
     // 0. Permission Guard
     check_write_permission(file_path)?;
@@ -230,7 +262,10 @@ pub fn apply_ast_edits(
         if let Some(s) = sym {
             operations.push((s.start_byte, s.end_byte, edit));
         } else {
-            anyhow::bail!("AST target not found in source: '{}'. Use `map_overview` first to discover symbol names.", edit.target);
+            anyhow::bail!(
+                "AST target not found in source: '{}'. Use `map_overview` first to discover symbol names.",
+                edit.target
+            );
         }
     }
 
@@ -243,13 +278,16 @@ pub fn apply_ast_edits(
         let suffix = &current_source[end..];
         let replacement = match edit.action.as_str() {
             "delete" => "",
-            _        => edit.code.as_str(),
+            _ => edit.code.as_str(),
         };
         // Ensure a newline separates the replacement from what follows
         // (critical for Python indentation-based blocks: use double newline)
         let sep = if !replacement.is_empty() && !replacement.ends_with('\n') {
             "\n\n"
-        } else if !replacement.is_empty() && !replacement.ends_with("\n\n") && !suffix.starts_with('\n') {
+        } else if !replacement.is_empty()
+            && !replacement.ends_with("\n\n")
+            && !suffix.starts_with('\n')
+        {
             "\n"
         } else {
             ""
@@ -261,17 +299,24 @@ pub fn apply_ast_edits(
     let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if ext == "rs" {
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_rust::language().into()).ok();
+        parser
+            .set_language(&tree_sitter_rust::language().into())
+            .ok();
         if let Some(tree) = parser.parse(&current_source, None) {
             if tree.root_node().has_error() {
                 let ts_errors = collect_ts_errors(tree.root_node(), &current_source);
-                eprintln!("[cortex-act] AST validation failed ({} errors). Invoking Auto-Healer...", ts_errors.len());
+                eprintln!(
+                    "[cortex-act] AST validation failed ({} errors). Invoking Auto-Healer...",
+                    ts_errors.len()
+                );
                 current_source = try_auto_heal(file_path, &current_source, &ts_errors, llm_url)?;
 
                 // Final re-check
                 if let Some(final_tree) = parser.parse(&current_source, None) {
                     if final_tree.root_node().has_error() {
-                        anyhow::bail!("Auto-Healer produced code still containing syntax errors. Edit aborted safely.");
+                        anyhow::bail!(
+                            "Auto-Healer produced code still containing syntax errors. Edit aborted safely."
+                        );
                     }
                 }
             }
@@ -311,11 +356,18 @@ fn collect_ts_errors_inner(node: tree_sitter::Node, source: &str, out: &mut Vec<
         let snippet: String = source
             .get(node.start_byte()..node.end_byte())
             .unwrap_or("<unknown>")
-            .chars().take(40).collect();
+            .chars()
+            .take(40)
+            .collect();
         if node.is_missing() {
             out.push(format!("Missing '{}' at line {}:{}", node.kind(), row, col));
         } else {
-            out.push(format!("Unexpected '{}' at line {}:{}", snippet.trim(), row, col));
+            out.push(format!(
+                "Unexpected '{}' at line {}:{}",
+                snippet.trim(),
+                row,
+                col
+            ));
         }
     }
     let mut cursor = node.walk();
@@ -340,9 +392,7 @@ mod tests {
     #[test]
     fn bottom_up_sort_preserves_byte_offsets() {
         let source = "AAAA BBBB CCCC";
-        let mut ops: Vec<(usize, usize, &str)> = vec![
-            (0, 4, "X"), (5, 9, "Y"), (10, 14, "Z"),
-        ];
+        let mut ops: Vec<(usize, usize, &str)> = vec![(0, 4, "X"), (5, 9, "Y"), (10, 14, "Z")];
         ops.sort_by(|a, b| b.0.cmp(&a.0));
         let mut buf = source.to_string();
         for (start, end, rep) in ops {
@@ -355,7 +405,9 @@ mod tests {
     fn ts_error_collection_on_broken_rust() {
         use tree_sitter::Parser;
         let mut parser = Parser::new();
-        parser.set_language(&tree_sitter_rust::language().into()).unwrap();
+        parser
+            .set_language(&tree_sitter_rust::language().into())
+            .unwrap();
         let broken = "fn broken() { let x = 5;";
         let tree = parser.parse(broken, None).unwrap();
         assert!(tree.root_node().has_error());

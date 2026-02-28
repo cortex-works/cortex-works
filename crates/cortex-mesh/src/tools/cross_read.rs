@@ -12,8 +12,7 @@
 ///
 /// Items inside `mod`, `fn`, or `impl` bodies are NOT extracted (we only visit
 /// the top-level scope, controlled by a brace-depth counter that we reset at 0).
-
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn run(args: &Value) -> Result<String, String> {
@@ -30,35 +29,93 @@ pub fn run(args: &Value) -> Result<String, String> {
     if !full_path.exists() {
         return Err(format!("File not found: {}", full_path.display()));
     }
-    if full_path.extension().and_then(|e| e.to_str()) != Some("rs") {
+
+    let ext = full_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+
+    if ext != "rs" && ext != "go" {
         return Err(format!(
-            "Only Rust (.rs) files are supported: {}",
+            "Only Rust (.rs) and Go (.go) files are supported: {}",
             full_path.display()
         ));
     }
 
-    let source = std::fs::read_to_string(&full_path)
-        .map_err(|e| format!("Cannot read file: {e}"))?;
+    let source =
+        std::fs::read_to_string(&full_path).map_err(|e| format!("Cannot read file: {e}"))?;
 
-    let signatures = extract_public_interface(&source);
-    let sig_count  = signatures.len();
+    let signatures = if ext == "rs" {
+        extract_public_interface(&source)
+    } else {
+        let mut out: Vec<String> = Vec::new();
+
+        for line in source.lines() {
+            let trimmed = line.trim();
+
+            if trimmed.starts_with("func ") {
+                let mut rest = trimmed.trim_start_matches("func ").trim();
+
+                if rest.starts_with('(') {
+                    if let Some(close) = rest.find(')') {
+                        rest = rest[close + 1..].trim();
+                    }
+                }
+
+                let name_end = rest.find('(').unwrap_or(rest.len());
+                let name = rest[..name_end].trim();
+
+                if name
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_uppercase())
+                    .unwrap_or(false)
+                {
+                    out.push(format!("{} {{ … }}", trimmed));
+                }
+            } else if trimmed.starts_with("type ") {
+                let rest = trimmed.trim_start_matches("type ").trim();
+                let mut parts = rest.split_whitespace();
+                let name = parts.next().unwrap_or("");
+
+                if name
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_uppercase())
+                    .unwrap_or(false)
+                {
+                    if trimmed.contains("struct") || trimmed.contains("interface") {
+                        out.push(format!("{} {{ … }}", trimmed));
+                    } else {
+                        out.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+
+        out
+    };
+
+    let sig_count = signatures.len();
 
     let result = json!({
         "file":             full_path.to_string_lossy(),
         "project":          target,
+        "language":         ext,
         "signature_count":  sig_count,
         "interface":        signatures.join("\n\n")
     });
 
-    serde_json::to_string_pretty(&result)
-        .map_err(|e| format!("JSON serialization failed: {e}"))
+    serde_json::to_string_pretty(&result).map_err(|e| format!("JSON serialization failed: {e}"))
 }
+
+
 
 // ─── Core extractor ──────────────────────────────────────────────────────────
 
 /// Extract all top-level public items from Rust source.
 fn extract_public_interface(source: &str) -> Vec<String> {
-    let clean  = strip_line_comments(source);
+    let clean = strip_line_comments(source);
     let lines: Vec<&str> = clean.lines().collect();
 
     let mut items: Vec<String> = Vec::new();
@@ -77,7 +134,7 @@ fn extract_public_interface(source: &str) -> Vec<String> {
         let (clean_line, still_in) = strip_block_comment_line(line, in_block_comment);
         in_block_comment = still_in;
         let clean_line = clean_line.trim_end();
-        let trimmed    = clean_line.trim();
+        let trimmed = clean_line.trim();
 
         if trimmed.is_empty() {
             if !in_item {
@@ -110,10 +167,10 @@ fn extract_public_interface(source: &str) -> Vec<String> {
         // ── Detect the start of a new top-level public item ──────────────
         if brace_depth == 0 {
             if let Some(kind) = detect_public_item(trimmed) {
-                in_item           = true;
-                item_start_depth  = brace_depth;
-                item_kind         = kind;
-                item_buf          = pending_attrs.clone();
+                in_item = true;
+                item_start_depth = brace_depth;
+                item_kind = kind;
+                item_buf = pending_attrs.clone();
                 item_buf.push(clean_line.to_string());
                 pending_attrs.clear();
                 brace_depth += count_braces(clean_line);
@@ -130,10 +187,10 @@ fn extract_public_interface(source: &str) -> Vec<String> {
 
             // Also capture top-level `impl` blocks (shows what impls exist)
             if is_impl_decl(trimmed) {
-                in_item           = true;
-                item_start_depth  = brace_depth;
-                item_kind         = ItemKind::Impl;
-                item_buf          = pending_attrs.clone();
+                in_item = true;
+                item_start_depth = brace_depth;
+                item_kind = ItemKind::Impl;
+                item_buf = pending_attrs.clone();
                 item_buf.push(clean_line.to_string());
                 pending_attrs.clear();
                 brace_depth += count_braces(clean_line);
@@ -153,7 +210,9 @@ fn extract_public_interface(source: &str) -> Vec<String> {
         // Always track brace depth even for non-collected lines
         brace_depth += count_braces(clean_line);
         // Guard against malformed files
-        if brace_depth < 0 { brace_depth = 0; }
+        if brace_depth < 0 {
+            brace_depth = 0;
+        }
     }
 
     items
@@ -163,13 +222,13 @@ fn extract_public_interface(source: &str) -> Vec<String> {
 
 #[derive(Debug, Clone, PartialEq)]
 enum ItemKind {
-    Function,   // pub fn / pub async fn / pub unsafe fn
-    Struct,     // pub struct
-    Enum,       // pub enum
-    Trait,      // pub trait
-    Impl,       // impl … { }
-    Inline,     // pub type / pub const / pub static / pub use  (single-line)
-    Mod,        // pub mod (may be inline)
+    Function, // pub fn / pub async fn / pub unsafe fn
+    Struct,   // pub struct
+    Enum,     // pub enum
+    Trait,    // pub trait
+    Impl,     // impl … { }
+    Inline,   // pub type / pub const / pub static / pub use  (single-line)
+    Mod,      // pub mod (may be inline)
     Other,
 }
 
@@ -192,10 +251,18 @@ fn detect_public_item(trimmed: &str) -> Option<ItemKind> {
         return Some(ItemKind::Function);
     }
 
-    if rest.starts_with("struct ")  { return Some(ItemKind::Struct);  }
-    if rest.starts_with("enum ")    { return Some(ItemKind::Enum);    }
-    if rest.starts_with("trait ")   { return Some(ItemKind::Trait);   }
-    if rest.starts_with("mod ")     { return Some(ItemKind::Mod);     }
+    if rest.starts_with("struct ") {
+        return Some(ItemKind::Struct);
+    }
+    if rest.starts_with("enum ") {
+        return Some(ItemKind::Enum);
+    }
+    if rest.starts_with("trait ") {
+        return Some(ItemKind::Trait);
+    }
+    if rest.starts_with("mod ") {
+        return Some(ItemKind::Mod);
+    }
 
     if rest.starts_with("type ")
         || rest.starts_with("const ")
@@ -224,9 +291,7 @@ fn skip_visibility(s: &str) -> &str {
 }
 
 fn is_impl_decl(trimmed: &str) -> bool {
-    trimmed.starts_with("impl ")
-        || trimmed.starts_with("impl<")
-        || trimmed == "impl"
+    trimmed.starts_with("impl ") || trimmed.starts_with("impl<") || trimmed == "impl"
 }
 
 // ─── Item closed detection ───────────────────────────────────────────────────
@@ -258,7 +323,12 @@ fn condense_item(buf: &[String], kind: &ItemKind) -> String {
             extract_fn_signature(&raw)
         }
 
-        ItemKind::Struct | ItemKind::Enum | ItemKind::Trait | ItemKind::Impl | ItemKind::Mod | ItemKind::Other => {
+        ItemKind::Struct
+        | ItemKind::Enum
+        | ItemKind::Trait
+        | ItemKind::Impl
+        | ItemKind::Mod
+        | ItemKind::Other => {
             // Keep only the declaration header (first line up to `{`) + `{ … }`
             let header = extract_header(buf);
             if header.ends_with(';') {
@@ -282,19 +352,29 @@ fn extract_fn_signature(raw: &str) -> String {
     let mut depth: i32 = 0;
     let mut sig_end = raw.len();
     let chars: Vec<char> = raw.chars().collect();
-    let mut in_str  = false;
+    let mut in_str = false;
     let mut in_char = false;
-    let mut prev    = '\0';
+    let mut prev = '\0';
 
     for (i, &ch) in chars.iter().enumerate() {
-        if in_str  { if ch == '"'  && prev != '\\' { in_str  = false; } }
-        else if in_char { if ch == '\'' && prev != '\\' { in_char = false; } }
-        else {
+        if in_str {
+            if ch == '"' && prev != '\\' {
+                in_str = false;
+            }
+        } else if in_char {
+            if ch == '\'' && prev != '\\' {
+                in_char = false;
+            }
+        } else {
             match ch {
-                '"'  => in_str  = true,
+                '"' => in_str = true,
                 '\'' => in_char = true,
-                '('  | '[' | '<' => depth += 1,
-                ')' | ']' | '>' => { if depth > 0 { depth -= 1; } }
+                '(' | '[' | '<' => depth += 1,
+                ')' | ']' | '>' => {
+                    if depth > 0 {
+                        depth -= 1;
+                    }
+                }
                 '{' if depth == 0 => {
                     sig_end = i;
                     break;
@@ -348,20 +428,26 @@ fn extract_header(buf: &[String]) -> String {
 /// Count net brace change on a single line, ignoring braces inside strings.
 fn count_braces(line: &str) -> i32 {
     let mut count: i32 = 0;
-    let mut in_str  = false;
+    let mut in_str = false;
     let mut in_char = false;
-    let mut prev    = '\0';
+    let mut prev = '\0';
 
     for ch in line.chars() {
-        if in_str  { if ch == '"'  && prev != '\\' { in_str  = false; } }
-        else if in_char { if ch == '\'' && prev != '\\' { in_char = false; } }
-        else {
+        if in_str {
+            if ch == '"' && prev != '\\' {
+                in_str = false;
+            }
+        } else if in_char {
+            if ch == '\'' && prev != '\\' {
+                in_char = false;
+            }
+        } else {
             match ch {
-                '"'  => in_str  = true,
+                '"' => in_str = true,
                 '\'' => in_char = true,
-                '{'  => count += 1,
-                '}'  => count -= 1,
-                _    => {}
+                '{' => count += 1,
+                '}' => count -= 1,
+                _ => {}
             }
         }
         prev = ch;
@@ -377,10 +463,12 @@ fn strip_line_comments(source: &str) -> String {
         .lines()
         .map(|line| {
             let mut in_str = false;
-            let mut prev   = '\0';
+            let mut prev = '\0';
             for (i, ch) in line.char_indices() {
                 if in_str {
-                    if ch == '"' && prev != '\\' { in_str = false; }
+                    if ch == '"' && prev != '\\' {
+                        in_str = false;
+                    }
                 } else if ch == '"' {
                     in_str = true;
                 } else if ch == '/' && prev == '/' {

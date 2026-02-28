@@ -126,8 +126,8 @@ pub fn parse_jsonl_session(path: &Path) -> Result<(String, String, String)> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("reading JSONL: {}", path.display()))?;
 
-    let mut session_id    = String::new();
-    let mut intent_parts:   Vec<String> = Vec::new();
+    let mut session_id = String::new();
+    let mut intent_parts: Vec<String> = Vec::new();
     let mut decision_parts: Vec<String> = Vec::new();
 
     for line in content.lines() {
@@ -158,7 +158,7 @@ pub fn parse_jsonl_session(path: &Path) -> Result<(String, String, String)> {
         }
 
         match msg_type.as_str() {
-            "human"     => intent_parts.push(text),
+            "human" => intent_parts.push(text),
             "assistant" => decision_parts.push(text),
             _ => {}
         }
@@ -195,8 +195,6 @@ fn extract_claude_text(content: Option<&Value>) -> String {
     }
 }
 
-
-
 // ─────────────────────────────────────────────────────────────────────────────
 // ClaudeWatcher — fsnotify-based file watcher
 // ─────────────────────────────────────────────────────────────────────────────
@@ -218,13 +216,12 @@ impl ClaudeWatcher {
     /// # Errors
     /// Returns an error if the project path cannot be canonicalized.
     pub fn new(project_path: &Path, tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
-        let project_dir = claude_project_dir(project_path)
-            .unwrap_or_else(|_| {
-                // Directory may not exist yet — that's fine, we'll create it
-                // when Claude Code first writes to it.
-                let home = dirs::home_dir().unwrap_or_default();
-                home.join(".claude").join("projects").join("__pending")
-            });
+        let project_dir = claude_project_dir(project_path).unwrap_or_else(|_| {
+            // Directory may not exist yet — that's fine, we'll create it
+            // when Claude Code first writes to it.
+            let home = dirs::home_dir().unwrap_or_default();
+            home.join(".claude").join("projects").join("__pending")
+        });
 
         eprintln!(
             "[claude_code] Watching {} (JSONL dir: {})",

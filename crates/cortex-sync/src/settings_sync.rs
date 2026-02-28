@@ -95,20 +95,20 @@ fn ide_settings_path(ide: &str) -> Option<PathBuf> {
 
     #[cfg(target_os = "macos")]
     let path = match ide {
-        "vscode"    => home.join("Library/Application Support/Code/User/settings.json"),
-        "cursor"    => home.join("Library/Application Support/Cursor/User/settings.json"),
-        "windsurf"  => home.join("Library/Application Support/windsurf/User/settings.json"),
-        "trae"      => home.join("Library/Application Support/Trae/User/settings.json"),
-        _           => return None,
+        "vscode" => home.join("Library/Application Support/Code/User/settings.json"),
+        "cursor" => home.join("Library/Application Support/Cursor/User/settings.json"),
+        "windsurf" => home.join("Library/Application Support/windsurf/User/settings.json"),
+        "trae" => home.join("Library/Application Support/Trae/User/settings.json"),
+        _ => return None,
     };
 
     #[cfg(target_os = "linux")]
     let path = match ide {
-        "vscode"    => home.join(".config/Code/User/settings.json"),
-        "cursor"    => home.join(".config/Cursor/User/settings.json"),
-        "windsurf"  => home.join(".config/windsurf/User/settings.json"),
-        "trae"      => home.join(".config/Trae/User/settings.json"),
-        _           => return None,
+        "vscode" => home.join(".config/Code/User/settings.json"),
+        "cursor" => home.join(".config/Cursor/User/settings.json"),
+        "windsurf" => home.join(".config/windsurf/User/settings.json"),
+        "trae" => home.join(".config/Trae/User/settings.json"),
+        _ => return None,
     };
 
     Some(path)
@@ -132,19 +132,30 @@ fn strip_jsonc_comments(src: &str) -> String {
             }
             '\\' if in_string => {
                 out.push(ch);
-                if let Some(esc) = chars.next() { out.push(esc); }
+                if let Some(esc) = chars.next() {
+                    out.push(esc);
+                }
             }
             '/' if !in_string => {
                 if chars.peek() == Some(&'/') {
                     // Consume the rest of the line.
-                    for c in chars.by_ref() { if c == '\n' { out.push('\n'); break; } }
+                    for c in chars.by_ref() {
+                        if c == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
                 } else if chars.peek() == Some(&'*') {
                     // Block comment /* … */
                     chars.next(); // consume '*'
                     let mut prev = ' ';
                     for c in chars.by_ref() {
-                        if prev == '*' && c == '/' { break; }
-                        if c == '\n' { out.push('\n'); }
+                        if prev == '*' && c == '/' {
+                            break;
+                        }
+                        if c == '\n' {
+                            out.push('\n');
+                        }
                         prev = c;
                     }
                 } else {
@@ -164,28 +175,45 @@ fn strip_jsonc_comments(src: &str) -> String {
 /// Read the Cortex-managed subset of settings from one IDE.
 pub fn read_ide_settings(ide: &str) -> IdeSettingsResult {
     let Some(path) = ide_settings_path(ide) else {
-        return IdeSettingsResult { ide: ide.to_string(), found: false, settings: HashMap::new() };
+        return IdeSettingsResult {
+            ide: ide.to_string(),
+            found: false,
+            settings: HashMap::new(),
+        };
     };
 
     if !path.exists() {
-        return IdeSettingsResult { ide: ide.to_string(), found: false, settings: HashMap::new() };
+        return IdeSettingsResult {
+            ide: ide.to_string(),
+            found: false,
+            settings: HashMap::new(),
+        };
     }
 
     let raw = match std::fs::read_to_string(&path) {
-        Ok(s)  => s,
-        Err(_) => return IdeSettingsResult { ide: ide.to_string(), found: true, settings: HashMap::new() },
+        Ok(s) => s,
+        Err(_) => {
+            return IdeSettingsResult {
+                ide: ide.to_string(),
+                found: true,
+                settings: HashMap::new(),
+            };
+        }
     };
 
     let clean = strip_jsonc_comments(&raw);
-    let obj: Map<String, Value> = serde_json::from_str(&clean)
-        .unwrap_or_else(|_| Map::new());
+    let obj: Map<String, Value> = serde_json::from_str(&clean).unwrap_or_else(|_| Map::new());
 
     let settings = MANAGED_KEYS
         .iter()
         .filter_map(|k| obj.get(*k).map(|v| (k.to_string(), v.clone())))
         .collect();
 
-    IdeSettingsResult { ide: ide.to_string(), found: true, settings }
+    IdeSettingsResult {
+        ide: ide.to_string(),
+        found: true,
+        settings,
+    }
 }
 
 /// Read managed settings from all four IDEs.
@@ -205,8 +233,7 @@ pub fn read_all_ide_settings() -> ReadSettingsResponse {
 /// Returns `Ok(())` on success. On I/O or parse error the function logs a warning
 /// and returns `Err` so higher layers can report partial failure without panicking.
 pub fn push_settings_to_ide(ide: &str, settings: &HashMap<String, Value>) -> Result<()> {
-    let path = ide_settings_path(ide)
-        .with_context(|| format!("unknown IDE target: {ide}"))?;
+    let path = ide_settings_path(ide).with_context(|| format!("unknown IDE target: {ide}"))?;
 
     // Create the parent directory if needed (e.g., first-time setup).
     if let Some(parent) = path.parent() {
@@ -220,7 +247,10 @@ pub fn push_settings_to_ide(ide: &str, settings: &HashMap<String, Value>) -> Res
             .with_context(|| format!("reading {}", path.display()))?;
         let clean = strip_jsonc_comments(&raw);
         serde_json::from_str(&clean).unwrap_or_else(|_| {
-            eprintln!("[settings_sync] WARN: could not parse {}, starting fresh", path.display());
+            eprintln!(
+                "[settings_sync] WARN: could not parse {}, starting fresh",
+                path.display()
+            );
             Map::new()
         })
     } else {
@@ -246,20 +276,24 @@ pub fn push_settings_to_ide(ide: &str, settings: &HashMap<String, Value>) -> Res
     // ── 4. Write back ───────────────────────────────────────────────────────
     let out = serde_json::to_string_pretty(&Value::Object(merged))
         .context("serializing merged settings")?;
-    std::fs::write(&path, out)
-        .with_context(|| format!("writing {}", path.display()))?;
+    std::fs::write(&path, out).with_context(|| format!("writing {}", path.display()))?;
 
-    eprintln!("[settings_sync] ✅ Pushed {} key(s) to {ide}", settings.len());
+    eprintln!(
+        "[settings_sync] ✅ Pushed {} key(s) to {ide}",
+        settings.len()
+    );
     Ok(())
 }
 
 /// Push settings to all requested IDEs. Partial failures are collected and
 /// returned as a summary string rather than aborting the entire batch.
 pub fn push_settings(payload: &PushSettingsPayload) -> Vec<(String, bool, String)> {
-    payload.sync_targets.iter().map(|ide| {
-        match push_settings_to_ide(ide, &payload.settings) {
-            Ok(())  => (ide.clone(), true,  String::new()),
-            Err(e)  => (ide.clone(), false, e.to_string()),
-        }
-    }).collect()
+    payload
+        .sync_targets
+        .iter()
+        .map(|ide| match push_settings_to_ide(ide, &payload.settings) {
+            Ok(()) => (ide.clone(), true, String::new()),
+            Err(e) => (ide.clone(), false, e.to_string()),
+        })
+        .collect()
 }

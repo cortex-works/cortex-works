@@ -82,7 +82,11 @@ enum TickAction {
     /// Nothing to do this tick.
     Nothing,
     /// Start (or reset) the silence window with a new candidate event.
-    ResetPending { intent: String, decision: String, hash: String },
+    ResetPending {
+        intent: String,
+        decision: String,
+        hash: String,
+    },
     /// Silence window satisfied — emit this event and commit the hash.
     Emit { event: AdapterEvent, hash: String },
 }
@@ -243,7 +247,7 @@ fn extract_session_text(db_path: &Path) -> Result<(String, String)> {
         .filter_map(|r| r.ok())
         .collect();
 
-    let mut intent_parts:   Vec<String> = Vec::new();
+    let mut intent_parts: Vec<String> = Vec::new();
     let mut decision_parts: Vec<String> = Vec::new();
 
     for raw in rows {
@@ -259,16 +263,13 @@ fn extract_session_text(db_path: &Path) -> Result<(String, String)> {
         }
 
         match role {
-            "user"      => intent_parts.push(text),
+            "user" => intent_parts.push(text),
             "assistant" => decision_parts.push(text),
             _ => {}
         }
     }
 
-    Ok((
-        intent_parts.join("\n\n"),
-        decision_parts.join("\n\n"),
-    ))
+    Ok((intent_parts.join("\n\n"), decision_parts.join("\n\n")))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -439,10 +440,7 @@ impl CursorWatcher {
     /// This is an `async fn` that should be spawned as a Tokio task.  All
     /// blocking SQLite operations are wrapped in `spawn_blocking` so they
     /// never stall the async executor.
-    pub async fn run(
-        mut self,
-        mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
-    ) {
+    pub async fn run(mut self, mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
         let mut ticker = interval(Duration::from_secs(2));
 
         loop {
@@ -471,21 +469,18 @@ impl CursorWatcher {
     async fn check_for_changes(&mut self) {
         let hash_dir = self.hash_dir.clone();
 
-        let session_dirs = match tokio::task::spawn_blocking(move || {
-            cursor_session_dirs(&hash_dir)
-        })
-        .await
-        {
-            Ok(Ok(dirs)) => dirs,
-            Ok(Err(e)) => {
-                eprintln!("[cursor_cli] WARN: could not list sessions: {e}");
-                return;
-            }
-            Err(e) => {
-                eprintln!("[cursor_cli] WARN: spawn_blocking panicked: {e}");
-                return;
-            }
-        };
+        let session_dirs =
+            match tokio::task::spawn_blocking(move || cursor_session_dirs(&hash_dir)).await {
+                Ok(Ok(dirs)) => dirs,
+                Ok(Err(e)) => {
+                    eprintln!("[cursor_cli] WARN: could not list sessions: {e}");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("[cursor_cli] WARN: spawn_blocking panicked: {e}");
+                    return;
+                }
+            };
 
         for session_dir in session_dirs {
             let session_id = session_dir
@@ -500,21 +495,20 @@ impl CursorWatcher {
             // We read on every tick; the hash comparison below is the cheap
             // guard — SQLite WAL reads are fast for small to mid-size sessions.
             let db_for_extract = db_path.clone();
-            let (intent, decision) = match tokio::task::spawn_blocking(move || {
-                extract_session_text(&db_for_extract)
-            })
-            .await
-            {
-                Ok(Ok(pair)) => pair,
-                Ok(Err(e)) => {
-                    eprintln!("[cursor_cli] WARN: extract_session_text({session_id}): {e}");
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("[cursor_cli] WARN: spawn_blocking panic ({session_id}): {e}");
-                    continue;
-                }
-            };
+            let (intent, decision) =
+                match tokio::task::spawn_blocking(move || extract_session_text(&db_for_extract))
+                    .await
+                {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(e)) => {
+                        eprintln!("[cursor_cli] WARN: extract_session_text({session_id}): {e}");
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("[cursor_cli] WARN: spawn_blocking panic ({session_id}): {e}");
+                        continue;
+                    }
+                };
 
             if intent.is_empty() && decision.is_empty() {
                 continue; // Session exists but has no parseable messages yet.
@@ -526,9 +520,7 @@ impl CursorWatcher {
             // All state mutation happens AFTER this block, from a fresh
             // `get_mut` lookup, so there is no live borrow when we `.await`.
             let action: TickAction = {
-                let state = self.session_states
-                    .entry(session_id.clone())
-                    .or_default();
+                let state = self.session_states.entry(session_id.clone()).or_default();
 
                 if current_hash == state.committed_hash {
                     // Rule 1: content identical to last emitted — nothing to do.
@@ -566,9 +558,12 @@ impl CursorWatcher {
             match action {
                 TickAction::Nothing => {}
 
-                TickAction::ResetPending { intent, decision, hash } => {
-                    let project_path_str =
-                        self.project_path.to_string_lossy().into_owned();
+                TickAction::ResetPending {
+                    intent,
+                    decision,
+                    hash,
+                } => {
+                    let project_path_str = self.project_path.to_string_lossy().into_owned();
                     let state = self.session_states.get_mut(&session_id).unwrap();
                     state.pending = Some(PendingEvent {
                         hash,
@@ -593,9 +588,7 @@ impl CursorWatcher {
                     if let Err(e) = self.tx.send(event).await {
                         eprintln!("[cursor_cli] WARN: channel closed: {e}");
                     } else {
-                        eprintln!(
-                            "[cursor_cli] Session {session_id}: emitted after ≥3 s silence"
-                        );
+                        eprintln!("[cursor_cli] Session {session_id}: emitted after ≥3 s silence");
                     }
                     // Commit the hash and clear the pending window.
                     let state = self.session_states.get_mut(&session_id).unwrap();
@@ -683,10 +676,7 @@ impl CursorGlobalWatcher {
         let db_path = super::db_util::cursor_global_storage_db()
             .context("Cursor globalStorage/state.vscdb not found")?;
 
-        eprintln!(
-            "[cursor_global] Watching {}",
-            db_path.display()
-        );
+        eprintln!("[cursor_global] Watching {}", db_path.display());
 
         let committed = load_cursor_global_state();
         eprintln!(
@@ -694,7 +684,11 @@ impl CursorGlobalWatcher {
             committed.len()
         );
 
-        Ok(Self { db_path, tx, committed })
+        Ok(Self {
+            db_path,
+            tx,
+            committed,
+        })
     }
 
     /// Run the polling loop. Exits when `shutdown_rx` fires.
@@ -721,21 +715,18 @@ impl CursorGlobalWatcher {
         let db_path = self.db_path.clone();
 
         // Do all SQLite work in a blocking thread.
-        let sessions = match tokio::task::spawn_blocking(move || {
-            Self::extract_all_sessions(&db_path)
-        })
-        .await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                eprintln!("[cursor_global] WARN: extract failed: {e}");
-                return;
-            }
-            Err(e) => {
-                eprintln!("[cursor_global] WARN: spawn_blocking panic: {e}");
-                return;
-            }
-        };
+        let sessions =
+            match tokio::task::spawn_blocking(move || Self::extract_all_sessions(&db_path)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    eprintln!("[cursor_global] WARN: extract failed: {e}");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("[cursor_global] WARN: spawn_blocking panic: {e}");
+                    return;
+                }
+            };
 
         for session in sessions {
             if session.intent.is_empty() && session.decision.is_empty() {
@@ -798,7 +789,10 @@ impl CursorGlobalWatcher {
             };
 
             // Extract the ordered bubble list from fullConversationHeadersOnly
-            let headers = match parsed.get("fullConversationHeadersOnly").and_then(|v| v.as_array()) {
+            let headers = match parsed
+                .get("fullConversationHeadersOnly")
+                .and_then(|v| v.as_array())
+            {
                 Some(arr) => arr,
                 None => continue,
             };
@@ -836,18 +830,15 @@ impl CursorGlobalWatcher {
                 if project_path.is_none() {
                     if let Some(uris) = bubble.get("workspaceUris").and_then(|v| v.as_array()) {
                         if let Some(first) = uris.first().and_then(|v| v.as_str()) {
-                            let path = first
-                                .strip_prefix("file://")
-                                .unwrap_or(first)
-                                .to_string();
+                            let path = first.strip_prefix("file://").unwrap_or(first).to_string();
                             project_path = Some(path);
                         }
                     }
                 }
 
                 match msg_type {
-                    1 => intent_parts.push(text),    // User message
-                    2 => decision_parts.push(text),  // Assistant message
+                    1 => intent_parts.push(text),   // User message
+                    2 => decision_parts.push(text), // Assistant message
                     _ => {}
                 }
             }
@@ -1002,7 +993,6 @@ mod tests {
         assert_eq!(extract_content_text(&json), "Done.");
     }
 
-
     // ── compute_hash ──────────────────────────────────────────────────────────
 
     #[test]
@@ -1054,8 +1044,14 @@ mod tests {
 
         let json = serde_json::to_string(&state).unwrap();
         // `pending` must not appear in the JSON.
-        assert!(!json.contains("def456"), "pending hash must not be serialized");
-        assert!(!json.contains("pending"), "pending field must not be serialized");
+        assert!(
+            !json.contains("def456"),
+            "pending hash must not be serialized"
+        );
+        assert!(
+            !json.contains("pending"),
+            "pending field must not be serialized"
+        );
 
         // After round-trip, committed_hash survives; pending is None.
         let restored: SessionState = serde_json::from_str(&json).unwrap();
@@ -1097,10 +1093,16 @@ mod tests {
             let mut asst_blob = vec![0x12u8, 0x20]; // fake PB prefix
             asst_blob.extend_from_slice(asst_json);
 
-            conn.execute("INSERT INTO blobs VALUES ('blob1', ?1)", rusqlite::params![user_blob])
-                .unwrap();
-            conn.execute("INSERT INTO blobs VALUES ('blob2', ?1)", rusqlite::params![asst_blob])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO blobs VALUES ('blob1', ?1)",
+                rusqlite::params![user_blob],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO blobs VALUES ('blob2', ?1)",
+                rusqlite::params![asst_blob],
+            )
+            .unwrap();
         }
 
         let (intent, decision) = extract_session_text(tf.path()).unwrap();

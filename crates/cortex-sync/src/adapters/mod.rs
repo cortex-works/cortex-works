@@ -21,16 +21,16 @@
 //! | Cursor CLI       | 2-second polling + `COUNT(*) FROM blobs` | WAL mtime unreliable |
 //! | VS Code Copilot  | `notify` recursive watch on `workspaceStorage/` | Append-only JSONL delta log |
 
+pub mod antigravity;
 pub mod claude_code;
-pub mod cursor_cli;
-pub mod vscode_copilot;
-pub mod windsurf;
-pub mod trae;
 pub mod codex_cli;
+pub mod cursor_cli;
+mod db_util;
 pub mod droid_cli;
 pub mod gemini_cli;
-pub mod antigravity;
-mod db_util;
+pub mod trae;
+pub mod vscode_copilot;
+pub mod windsurf;
 
 use crate::schema::SourceIde;
 

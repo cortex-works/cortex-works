@@ -85,16 +85,13 @@ fn trae_workspace_storage_root() -> Result<PathBuf> {
     let home = dirs::home_dir().context("cannot resolve $HOME")?;
 
     #[cfg(target_os = "macos")]
-    let root = home
-        .join("Library/Application Support/Trae/User/workspaceStorage");
+    let root = home.join("Library/Application Support/Trae/User/workspaceStorage");
 
     #[cfg(target_os = "linux")]
-    let root = home
-        .join(".config/Trae/User/workspaceStorage");
+    let root = home.join(".config/Trae/User/workspaceStorage");
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let root = home
-        .join(".config/Trae/User/workspaceStorage");
+    let root = home.join(".config/Trae/User/workspaceStorage");
 
     Ok(root)
 }
@@ -138,7 +135,11 @@ impl TraeWatcher {
             processed.len()
         );
 
-        Ok(Self { storage_root, tx, processed })
+        Ok(Self {
+            storage_root,
+            tx,
+            processed,
+        })
     }
 
     /// Run the polling loop.  Exits when `shutdown_rx` fires.
@@ -165,17 +166,16 @@ impl TraeWatcher {
         let storage_root = self.storage_root.clone();
 
         // List workspace directories in a blocking thread.
-        let workspaces = match tokio::task::spawn_blocking(move || {
-            db_util::list_workspace_dirs(&storage_root)
-        })
-        .await
-        {
-            Ok(ws) => ws,
-            Err(e) => {
-                eprintln!("[trae] WARN: spawn_blocking panic: {e}");
-                return;
-            }
-        };
+        let workspaces =
+            match tokio::task::spawn_blocking(move || db_util::list_workspace_dirs(&storage_root))
+                .await
+            {
+                Ok(ws) => ws,
+                Err(e) => {
+                    eprintln!("[trae] WARN: spawn_blocking panic: {e}");
+                    return;
+                }
+            };
 
         for (ws_dir, project_path) in workspaces {
             let db_path = ws_dir.join("state.vscdb");
@@ -190,15 +190,14 @@ impl TraeWatcher {
                 .into_owned();
 
             let db_for_read = db_path.clone();
-            let prompts = match tokio::task::spawn_blocking(move || {
-                Self::read_input_history(&db_for_read)
-            })
-            .await
-            {
-                Ok(Ok(p)) => p,
-                Ok(Err(_)) => continue,
-                Err(_) => continue,
-            };
+            let prompts =
+                match tokio::task::spawn_blocking(move || Self::read_input_history(&db_for_read))
+                    .await
+                {
+                    Ok(Ok(p)) => p,
+                    Ok(Err(_)) => continue,
+                    Err(_) => continue,
+                };
 
             let already_processed = self.processed.get(&ws_key).copied().unwrap_or(0);
 
@@ -248,7 +247,8 @@ impl TraeWatcher {
     /// `state.vscdb` and parse it into a list of user prompt strings.
     fn read_input_history(db_path: &Path) -> Result<Vec<String>> {
         let conn = db_util::open_wal_readonly(db_path)?;
-        let raw = match db_util::read_item_table_key(&conn, "icube-ai-agent-storage-input-history") {
+        let raw = match db_util::read_item_table_key(&conn, "icube-ai-agent-storage-input-history")
+        {
             Some(v) => v,
             None => return Ok(vec![]),
         };
@@ -259,7 +259,8 @@ impl TraeWatcher {
         let prompts: Vec<String> = arr
             .iter()
             .filter_map(|entry| {
-                entry.get("inputText")
+                entry
+                    .get("inputText")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())

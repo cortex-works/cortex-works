@@ -1,6 +1,6 @@
 use anyhow::Result;
-use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesStart, Event};
 use quick_xml::Writer;
+use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesStart, Event};
 use std::io::Cursor;
 
 fn crunch_text_for_cdata(input: &str) -> String {

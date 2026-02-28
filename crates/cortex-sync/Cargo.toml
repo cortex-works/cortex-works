@@ -31,16 +31,21 @@ dirs.workspace         = true
 model2vec-rs.workspace = true
 axum.workspace         = true
 tower-http.workspace   = true
-rusqlite.workspace     = true
 md5.workspace          = true
 notify.workspace       = true
+ignore.workspace       = true
 futures-util.workspace = true
 whoami.workspace       = true
 libc.workspace         = true
 tracing.workspace      = true
 
 # Cortex-Works internal
-cortex-db = { path = "../cortex-db" }
+cortex-db  = { path = "../cortex-db" }
+cortexast  = { path = "../cortex-ast" }
+
+# SQLite — used by IDE adapters (cursor_cli.rs, db_util.rs) to read
+# external IDE databases (Cursor, VS Code store.db etc.)
+rusqlite.workspace = true
 
 [dev-dependencies]
 tower    = { version = "0.5", features = ["util"] }

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use ignore::overrides::{Override, OverrideBuilder};
 use ignore::WalkBuilder;
+use ignore::overrides::{Override, OverrideBuilder};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

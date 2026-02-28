@@ -20,15 +20,15 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Serialize)]
 pub struct ShellResult {
     /// Combined command that was run.
-    pub command:     String,
+    pub command: String,
     /// Standard output, UTF-8.
-    pub stdout:      String,
+    pub stdout: String,
     /// Standard error, UTF-8.
-    pub stderr:      String,
+    pub stderr: String,
     /// Exit code (None if timed out or killed before exit).
-    pub exit_code:   Option<i32>,
+    pub exit_code: Option<i32>,
     /// Whether the timeout fired before the command finished.
-    pub timed_out:   bool,
+    pub timed_out: bool,
     /// Wall-clock execution time in milliseconds.
     pub duration_ms: u64,
 }
@@ -38,10 +38,11 @@ pub struct ShellResult {
 /// On timeout the child process is killed via `kill -9 <pid>`.
 pub fn run_sync(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<ShellResult> {
     let timeout = Duration::from_secs(timeout_secs.max(1));
-    let start   = Instant::now();
+    let start = Instant::now();
 
     let mut cmd = Command::new("sh");
-    cmd.arg("-c").arg(command)
+    cmd.arg("-c")
+        .arg(command)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -49,7 +50,7 @@ pub fn run_sync(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<S
         cmd.current_dir(dir);
     }
 
-    let mut child = cmd.spawn().context("Failed to spawn command")?;
+    let child = cmd.spawn().context("Failed to spawn command")?;
     let pid = child.id();
 
     // Spawn a thread that drains stdout+stderr and waits for the process.
@@ -61,11 +62,11 @@ pub fn run_sync(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<S
     match rx.recv_timeout(timeout) {
         // ── Process finished within timeout ──────────────────────────────
         Ok(Ok(output)) => Ok(ShellResult {
-            command:     command.to_string(),
-            stdout:      String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr:      String::from_utf8_lossy(&output.stderr).into_owned(),
-            exit_code:   output.status.code(),
-            timed_out:   false,
+            command: command.to_string(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            exit_code: output.status.code(),
+            timed_out: false,
             duration_ms: start.elapsed().as_millis() as u64,
         }),
 
@@ -75,20 +76,21 @@ pub fn run_sync(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<S
         // ── Timeout — kill the process ────────────────────────────────────
         Err(_recv_timeout) => {
             // Best-effort SIGKILL. Works on macOS / Linux.
-            let _ = Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .output();
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
 
             // Drain the thread so we don't leak it (it will finish quickly
             // after the process is killed).
             let _ = rx.recv_timeout(Duration::from_secs(2));
 
             Ok(ShellResult {
-                command:     command.to_string(),
-                stdout:      String::new(),
-                stderr:      format!("Timed out after {}s. Process PID {} killed.", timeout_secs, pid),
-                exit_code:   None,
-                timed_out:   true,
+                command: command.to_string(),
+                stdout: String::new(),
+                stderr: format!(
+                    "Timed out after {}s. Process PID {} killed.",
+                    timeout_secs, pid
+                ),
+                exit_code: None,
+                timed_out: true,
                 duration_ms: start.elapsed().as_millis() as u64,
             })
         }

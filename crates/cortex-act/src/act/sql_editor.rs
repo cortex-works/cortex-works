@@ -1,8 +1,8 @@
-use std::path::Path;
 use anyhow::{Context, Result};
+use sqlparser::ast::Statement;
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
-use sqlparser::ast::Statement;
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct SqlEdit {
@@ -11,22 +11,20 @@ pub struct SqlEdit {
     pub code: String,
 }
 
-pub fn apply_sql_surgery(
-    file_path: &Path,
-    edits: Vec<SqlEdit>,
-) -> Result<String> {
+pub fn apply_sql_surgery(file_path: &Path, edits: Vec<SqlEdit>) -> Result<String> {
     let source_bytes = std::fs::read(file_path).context("Failed to read original source")?;
     let current_source = String::from_utf8_lossy(&source_bytes).into_owned();
 
     let dialect = GenericDialect {};
-    let ast = Parser::parse_sql(&dialect, &current_source)
-        .context("Failed to parse SQL file")?;
+    let ast = Parser::parse_sql(&dialect, &current_source).context("Failed to parse SQL file")?;
 
     let mut operations = Vec::new();
 
     for edit in edits {
         let parts: Vec<&str> = edit.target.splitn(2, ':').collect();
-        if parts.len() < 2 { anyhow::bail!("Invalid SQL target. Use e.g. 'create_table:users'"); }
+        if parts.len() < 2 {
+            anyhow::bail!("Invalid SQL target. Use e.g. 'create_table:users'");
+        }
         let t_type = parts[0];
         let t_name = parts[1];
 
@@ -64,7 +62,11 @@ pub fn apply_sql_surgery(
     for (start, end, edit) in operations {
         let prefix = &final_source[..start];
         let suffix = &final_source[end..];
-        let replacement = if edit.action == "delete" { "" } else { &edit.code };
+        let replacement = if edit.action == "delete" {
+            ""
+        } else {
+            &edit.code
+        };
         final_source = format!("{}{}{}", prefix, replacement, suffix);
     }
 
@@ -77,10 +79,11 @@ fn find_statement_range(source: &str, stmt: &Statement) -> Option<(usize, usize)
     // NEVER matches verbatim source text.  Instead we extract the logical name from
     // the AST and scan the original bytes with a case-insensitive pattern.
     let (kw, name) = match stmt {
-        Statement::CreateTable { name, .. } =>
-            ("CREATE TABLE", name.to_string()),
-        Statement::CreateIndex { name, .. } =>
-            ("CREATE INDEX", name.as_ref().map(|n| n.to_string()).unwrap_or_default()),
+        Statement::CreateTable { name, .. } => ("CREATE TABLE", name.to_string()),
+        Statement::CreateIndex { name, .. } => (
+            "CREATE INDEX",
+            name.as_ref().map(|n| n.to_string()).unwrap_or_default(),
+        ),
         _ => {
             // Generic fall-back: try the normalised string (better than nothing)
             let s = stmt.to_string();
@@ -95,10 +98,13 @@ fn find_statement_range(source: &str, stmt: &Statement) -> Option<(usize, usize)
     // We look for the keyword start, then verify the name appears nearby before
     // the next `;` or statement boundary.
     let src_upper = source.to_uppercase();
-    let kw_upper  = kw.to_uppercase();
-    let name_upper = name.to_uppercase()
+    let kw_upper = kw.to_uppercase();
+    let name_upper = name
+        .to_uppercase()
         // sqlparser may quote the name — strip quotes for matching
-        .trim_matches('"').trim_matches('`').to_string();
+        .trim_matches('"')
+        .trim_matches('`')
+        .to_string();
 
     let mut search_from = 0;
     while let Some(kw_pos) = src_upper[search_from..].find(&kw_upper) {
@@ -128,16 +134,25 @@ fn find_sql_statement_end(source: &str, from: usize) -> usize {
     while i < bytes.len() {
         let ch = bytes[i];
         match (in_str, ch) {
-            (Some(delim), c) if c == delim => { in_str = None; }
-            (Some(_), _)                   => {}
-            (None, b'\'' ) | (None, b'"')  => { in_str = Some(ch); }
-            (None, b'(')                   => { depth += 1; }
-            (None, b')')                   => { depth -= 1; }
-            (None, b';') if depth == 0     => { return i + 1; }
+            (Some(delim), c) if c == delim => {
+                in_str = None;
+            }
+            (Some(_), _) => {}
+            (None, b'\'') | (None, b'"') => {
+                in_str = Some(ch);
+            }
+            (None, b'(') => {
+                depth += 1;
+            }
+            (None, b')') => {
+                depth -= 1;
+            }
+            (None, b';') if depth == 0 => {
+                return i + 1;
+            }
             _ => {}
         }
         i += 1;
     }
     source.len()
 }
-

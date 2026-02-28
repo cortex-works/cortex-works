@@ -85,7 +85,10 @@ impl CortexastConfig {
         match serde_json::from_str::<Self>(&content) {
             Ok(cfg) => cfg,
             Err(e) => {
-                eprintln!("[cortex_sync] WARN: could not parse {}: {e}", path.display());
+                eprintln!(
+                    "[cortex_sync] WARN: could not parse {}: {e}",
+                    path.display()
+                );
                 Self::default()
             }
         }
@@ -100,7 +103,7 @@ impl CortexastConfig {
 pub fn cortexast_dir() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-    .join(".cortexast")
+        .join(".cortexast")
 }
 
 /// `~/.cortexast/cluster/` — where synced team rule payloads live.
@@ -123,38 +126,58 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg = CortexastConfig::load(tmp.path());
         println!("[config_defaults] {cfg:?}");
-        assert!(cfg.rules_engine.enable_sync, "enable_sync must default to true");
+        assert!(
+            cfg.rules_engine.enable_sync,
+            "enable_sync must default to true"
+        );
         assert!(cfg.rules_engine.team_cluster_id.is_none());
     }
 
     #[test]
     fn config_parses_full_block() {
         let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join(".cortexast.json"), r#"{
+        std::fs::write(
+            tmp.path().join(".cortexast.json"),
+            r#"{
             "rules_engine": {
                 "enable_sync": true,
                 "team_cluster_id": "team_alpha"
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let cfg = CortexastConfig::load(tmp.path());
         println!("[config_full] {cfg:?}");
         assert!(cfg.rules_engine.enable_sync);
-        assert_eq!(cfg.rules_engine.team_cluster_id.as_deref(), Some("team_alpha"));
+        assert_eq!(
+            cfg.rules_engine.team_cluster_id.as_deref(),
+            Some("team_alpha")
+        );
     }
 
     #[test]
     fn config_enable_sync_false() {
         let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join(".cortexast.json"), r#"{
+        std::fs::write(
+            tmp.path().join(".cortexast.json"),
+            r#"{
             "rules_engine": {
                 "enable_sync": false,
                 "team_cluster_id": "blocked_team"
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let cfg = CortexastConfig::load(tmp.path());
         println!("[config_disable_sync] {cfg:?}");
-        assert!(!cfg.rules_engine.enable_sync, "enable_sync must parse as false");
-        assert_eq!(cfg.rules_engine.team_cluster_id.as_deref(), Some("blocked_team"));
+        assert!(
+            !cfg.rules_engine.enable_sync,
+            "enable_sync must parse as false"
+        );
+        assert_eq!(
+            cfg.rules_engine.team_cluster_id.as_deref(),
+            Some("blocked_team")
+        );
     }
 
     #[test]

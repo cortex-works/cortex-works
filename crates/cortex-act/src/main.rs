@@ -258,6 +258,17 @@ impl McpServer {
                             },
                             "required": ["operations"]
                         }
+                    },
+                    // ── MCP Worker Hot Reload ───────────────────────────────
+                    {
+                        "name": "cortex_mcp_hot_reload",
+                        "description": "Request a supervised hot-reload of the active cortex-mcp worker process. Sends a success response, waits briefly for stdout flush, then exits worker with code 42 for supervisor restart.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "reason": { "type": "string", "description": "Optional reason string for stderr logging." }
+                            }
+                        }
                     }
                 ]
             }

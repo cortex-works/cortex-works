@@ -42,26 +42,37 @@ pub fn generate_standalone(super_global: &str, ide_specific: &str, codebase_tech
 /// Auto-detects if CortexAST is installed in the IDE's MCP configuration.
 pub fn is_cortexast_installed(ide: &str) -> bool {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    
+
     let paths = match ide.to_lowercase().as_str() {
-        "antigravity" | "gemini" => vec![
-            format!("{}/.gemini/antigravity/mcp_config.json", home),
-        ],
+        "antigravity" | "gemini" => vec![format!("{}/.gemini/antigravity/mcp_config.json", home)],
         "windsurf" => vec![
             format!("{}/.codeium/windsurf/mcp.json", home),
             format!("{}/.codeium/windsurf/mcp_config.json", home),
         ],
         "cursor" => vec![
-            format!("{}/Library/Application Support/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/settings/cline_mcp_settings.json", home),
-            format!("{}/Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", home),
+            format!(
+                "{}/Library/Application Support/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/settings/cline_mcp_settings.json",
+                home
+            ),
+            format!(
+                "{}/Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
+                home
+            ),
         ],
         "vscodecopilot" | "vscode" => vec![
-            format!("{}/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/cline_mcp_settings.json", home),
-            format!("{}/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", home),
+            format!(
+                "{}/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/cline_mcp_settings.json",
+                home
+            ),
+            format!(
+                "{}/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
+                home
+            ),
         ],
-        "claudecode" => vec![
-            format!("{}/Library/Application Support/Claude/claude_desktop_config.json", home),
-        ],
+        "claudecode" => vec![format!(
+            "{}/Library/Application Support/Claude/claude_desktop_config.json",
+            home
+        )],
         _ => vec![],
     };
 
@@ -72,7 +83,7 @@ pub fn is_cortexast_installed(ide: &str) -> bool {
             }
         }
     }
-    
+
     false
 }
 
@@ -88,14 +99,14 @@ pub fn write_rules_file(project_path: &Path, ide: &str, content: &str) -> Result
         "windsurf" => ".windsurfrules",
         _ => ".cortexrules", // generic fallback
     };
-    
+
     let out_path = project_path.join(file_name);
-    
+
     // Ensure parent dir exists (for e.g. .github/copilot-instructions.md)
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    
+
     fs::write(&out_path, content)?;
     Ok(())
 }

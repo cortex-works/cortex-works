@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -371,7 +371,11 @@ pub fn delete_checkpoints(
         }
         return Ok(format!(
             "No checkpoints matched the provided filters ({}).\nTip: run list_checkpoints to see what exists.",
-            if filters.is_empty() { "no filters".to_string() } else { filters.join(", ") }
+            if filters.is_empty() {
+                "no filters".to_string()
+            } else {
+                filters.join(", ")
+            }
         ));
     }
 
@@ -384,9 +388,7 @@ pub fn delete_checkpoints(
     } else {
         format!("namespace '{}' ({})", ns, location)
     };
-    let mut out = format!(
-        "Deleted {deleted}/{matched} checkpoint(s) from {source_label}."
-    );
+    let mut out = format!("Deleted {deleted}/{matched} checkpoint(s) from {source_label}.");
     if !errors.is_empty() {
         out.push_str("\n\nSome deletes failed:\n");
         out.push_str(&errors.join("\n"));
@@ -492,7 +494,9 @@ fn find_one<'a>(
         )),
         1 => Ok(matches[0]),
         _ => {
-            let mut msg = format!("Multiple checkpoints match symbol `{symbol}` at tag `{tag}`. Please disambiguate with `path`.\nMatches:\n");
+            let mut msg = format!(
+                "Multiple checkpoints match symbol `{symbol}` at tag `{tag}`. Please disambiguate with `path`.\nMatches:\n"
+            );
             for m in matches.iter().take(10) {
                 msg.push_str(&format!("- {}\n", m.path));
             }

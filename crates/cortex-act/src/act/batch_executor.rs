@@ -26,7 +26,7 @@ use serde_json::Value;
 #[derive(Debug, Deserialize)]
 pub struct BatchOp {
     /// The tool to invoke (e.g. `"cortex_act_edit_ast"`).
-    pub tool_name:  String,
+    pub tool_name: String,
     /// Arguments forwarded verbatim to the tool.
     pub parameters: Value,
 }
@@ -35,22 +35,22 @@ pub struct BatchOp {
 #[derive(Debug, Serialize)]
 pub struct OpResult {
     /// Zero-based position in the input array.
-    pub index:     usize,
+    pub index: usize,
     /// Tool that was invoked.
     pub tool_name: String,
     /// Whether the operation succeeded.
-    pub success:   bool,
+    pub success: bool,
     /// Tool output (success text) or error message.
-    pub output:    String,
+    pub output: String,
 }
 
 /// Summary returned to the MCP caller.
 #[derive(Debug, Serialize)]
 pub struct BatchSummary {
-    pub total:    usize,
-    pub passed:   usize,
-    pub failed:   usize,
-    pub results:  Vec<OpResult>,
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub results: Vec<OpResult>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -68,21 +68,31 @@ pub fn execute_batch(operations: Vec<BatchOp>) -> BatchSummary {
             results.push(OpResult {
                 index,
                 tool_name: op.tool_name,
-                success:   false,
-                output:    "Nested cortex_act_batch_execute is not allowed".to_string(),
+                success: false,
+                output: "Nested cortex_act_batch_execute is not allowed".to_string(),
             });
             continue;
         }
 
         let outcome = crate::act::dispatch::execute_single(&op.tool_name, &op.parameters);
         let success = outcome.is_ok();
-        let output  = outcome.unwrap_or_else(|e| e);
+        let output = outcome.unwrap_or_else(|e| e);
 
-        results.push(OpResult { index, tool_name: op.tool_name, success, output });
+        results.push(OpResult {
+            index,
+            tool_name: op.tool_name,
+            success,
+            output,
+        });
     }
 
     let passed = results.iter().filter(|r| r.success).count();
     let failed = total - passed;
 
-    BatchSummary { total, passed, failed, results }
+    BatchSummary {
+        total,
+        passed,
+        failed,
+        results,
+    }
 }

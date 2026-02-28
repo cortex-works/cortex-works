@@ -5,6 +5,18 @@ A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** c
 
 ---
 
+## Features
+
+- Single 54 MB ARM64 binary exposing 26 MCP tools over STDIO
+- AST-level code intelligence (map, slice, symbol analysis, blast-radius)
+- Surgical editing by symbol name — immune to line-number drift
+- Cross-project Mesh routing for multi-repo agent workflows
+- Shared SQLite/DuckDB pool with automatic schema migrations
+- Global agentic memory daemon with semantic + keyword hybrid search
+- **Hybrid Auto-Discovery & Persistent SQLite Project Map**
+
+---
+
 ## Architecture
 
 ```
@@ -43,6 +55,12 @@ A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** c
 ---
 
 ## Quick Start
+
+QA Auto-Insert Test Passed.
+
+
+QA Auto-Insert Test Passed.
+
 
 ### 1. Build
 

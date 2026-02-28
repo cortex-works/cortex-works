@@ -13,7 +13,7 @@
 //! }
 //! ```
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::process::Command;
 use std::time::Duration;
 
@@ -35,7 +35,9 @@ pub fn run(args: &Value) -> Result<String, String> {
 
     // Validate the directory exists before spawning.
     if !std::path::Path::new(target).is_dir() {
-        return Err(format!("target_project does not exist or is not a directory: {target}"));
+        return Err(format!(
+            "target_project does not exist or is not a directory: {target}"
+        ));
     }
 
     let output = spawn_with_timeout(command, target, Duration::from_secs(timeout_secs))

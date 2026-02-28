@@ -62,11 +62,9 @@ pub fn open_wal_readonly(path: &Path) -> Result<Connection> {
 /// Read a single key from the `ItemTable` in a `state.vscdb` file.
 /// Returns `None` if the key does not exist or the table is missing.
 pub fn read_item_table_key(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT value FROM ItemTable WHERE key = ?1",
-        [key],
-        |r| r.get::<_, String>(0),
-    )
+    conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
     .ok()
 }
 
@@ -117,10 +115,7 @@ pub fn list_workspace_dirs(base_dir: &Path) -> Vec<(std::path::PathBuf, String)>
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&contents) {
                 if let Some(folder) = val.get("folder").and_then(|v| v.as_str()) {
                     // Strip file:// prefix
-                    let path = folder
-                        .strip_prefix("file://")
-                        .unwrap_or(folder)
-                        .to_string();
+                    let path = folder.strip_prefix("file://").unwrap_or(folder).to_string();
                     result.push((entry.path(), path));
                 }
             }
@@ -132,8 +127,7 @@ pub fn list_workspace_dirs(base_dir: &Path) -> Vec<(std::path::PathBuf, String)>
 /// Return the path to Cursor's globalStorage state.vscdb on macOS.
 pub fn cursor_global_storage_db() -> Option<std::path::PathBuf> {
     let home = dirs::home_dir()?;
-    let path = home
-        .join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
+    let path = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
     if path.exists() { Some(path) } else { None }
 }
 

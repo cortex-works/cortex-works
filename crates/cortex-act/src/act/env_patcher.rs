@@ -38,7 +38,7 @@ pub fn patch_env(file: &str, action: &str, key: &str, value: Option<&str>) -> Re
 
     let result = lines.join("\n") + "\n";
     std::fs::write(file, &result).context("Writing .env file")?;
-    
+
     Ok(format!("✅ Patched .env '{}' for key '{}'", file, key))
 }
 

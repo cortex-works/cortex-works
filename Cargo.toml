@@ -17,6 +17,8 @@ members = [
     "crates/cortex-mcp",          # 🚀 Gateway — unified single-binary MCP server
     # Tauri shell embedded inside cortex-sync (desktop daemon wrapper)
     "crates/cortex-sync/src-tauri",
+    # Cortex-Studio desktop dashboard (Tauri v2 + React)
+    "apps/cortex-studio/src-tauri",
 ]
 
 # ── Shared package metadata ─────────────────────────────────────────────────
@@ -85,6 +87,11 @@ duckdb      = { version = "1.4.4", features = ["bundled"] }
 rusqlite    = { version = "0.32",  features = ["bundled"] }
 sqlparser   = "0.44.0"
 
+# LanceDB — unified vector + metadata store
+lancedb     = { version = "0.22", default-features = false }
+arrow-schema = "56"
+arrow-array  = "56"
+
 # Embeddings (static model, no ONNX runtime)
 model2vec-rs = "0.1.4"
 
@@ -131,9 +138,18 @@ cortex-sync = { path = "crates/cortex-sync", package = "cortex_sync"  }
 cortex-mesh = { path = "crates/cortex-mesh" }
 cortex-db   = { path = "crates/cortex-db" }
 
-# ── Unified release profile ─────────────────────────────────────────────────
-[profile.release]
-lto           = "thin"
-codegen-units = 1
-strip         = true
+# ── Profile optimizations (workspace-wide) ──────────────────────────────────
+[profile.dev]
+opt-level     = 0
+debug         = true
+codegen-units = 256
+
+[profile.dev.package."*"]
 opt-level     = 3
+
+[profile.release]
+opt-level     = 3
+lto           = "thin"
+codegen-units = 16
+debug         = false
+strip         = "debuginfo"

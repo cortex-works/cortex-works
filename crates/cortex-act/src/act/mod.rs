@@ -4,6 +4,7 @@ pub mod data_editor;
 pub mod dispatch;
 pub mod editor;
 pub mod env_patcher;
+pub mod hot_reload;
 pub mod job_manager;
 pub mod learn_rule;
 pub mod markup_editor;

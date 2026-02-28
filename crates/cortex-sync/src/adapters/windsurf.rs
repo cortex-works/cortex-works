@@ -80,8 +80,8 @@ struct SessionState {
 /// for ≥10 s (AI finished streaming).
 #[derive(Clone)]
 struct PendingEvent {
-    hash:       String,
-    event:      AdapterEvent,
+    hash: String,
+    event: AdapterEvent,
     first_seen: Instant,
 }
 
@@ -127,7 +127,7 @@ fn save_state(states: &HashMap<String, SessionState>) {
 /// false hash changes.
 #[inline]
 fn compute_hash(intent: &str, decision: &str) -> String {
-    let clean_intent   = intent.trim();
+    let clean_intent = intent.trim();
     let clean_decision = decision.trim();
     let mut buf = String::with_capacity(clean_intent.len() + 1 + clean_decision.len());
     buf.push_str(clean_intent);
@@ -179,7 +179,11 @@ pub fn read_workspace_project_path(storage_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(storage_dir.join("meta.json")).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
     let name = v.get("name").and_then(Value::as_str)?.trim();
-    if name.is_empty() { None } else { Some(name.to_string()) }
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
 }
 
 fn try_workspace_json_ws(storage_dir: &Path) -> Option<String> {
@@ -209,7 +213,9 @@ fn try_workspace_json_ws(storage_dir: &Path) -> Option<String> {
         out
     };
     let path = decoded.trim_start_matches("file://").to_string();
-    if path.is_empty() { return None; }
+    if path.is_empty() {
+        return None;
+    }
 
     // Follow workspaceStorage self-references (same pattern as vscode_copilot).
     if path.contains("workspaceStorage") {
@@ -219,7 +225,9 @@ fn try_workspace_json_ws(storage_dir: &Path) -> Option<String> {
                 if let Ok(mv) = serde_json::from_str::<Value>(&mj) {
                     if let Some(n) = mv.get("name").and_then(Value::as_str) {
                         let n = n.trim();
-                        if !n.is_empty() { return Some(n.to_string()); }
+                        if !n.is_empty() {
+                            return Some(n.to_string());
+                        }
                     }
                 }
             }
@@ -253,11 +261,7 @@ pub fn list_chat_sessions(storage_dir: &Path) -> Vec<PathBuf> {
 /// response parts (concatenated as decision) from a `requests` array.
 /// Turns are joined with `"\n\n"` to preserve per-turn boundaries.
 /// Updates the output vars in-place, appending to any existing content.
-fn extract_from_requests(
-    requests: &[Value],
-    intent: &mut String,
-    decision: &mut String,
-) {
+fn extract_from_requests(requests: &[Value], intent: &mut String, decision: &mut String) {
     for req in requests {
         // Every user message contributes to the intent transcript.
         if let Some(text) = req
@@ -305,26 +309,28 @@ fn extract_from_requests(
 /// to re-read the entire file.  On the very first read (`last_offset == 0`) the
 /// mutable refs start as empty strings and are populated from scratch.
 fn apply_delta_lines<R: std::io::BufRead>(
-    reader:     R,
+    reader: R,
     session_id: &mut String,
-    intent:     &mut String,
-    decision:   &mut String,
+    intent: &mut String,
+    decision: &mut String,
 ) {
     // Carry-forward values so incremental patches update rather than reset.
-    let mut custom_title   = intent.clone();
+    let mut custom_title = intent.clone();
     let mut last_assistant = decision.clone();
     let mut first_user_msg = String::new();
-    let mut any_content    = false;
+    let mut any_content = false;
 
     for line in reader.lines() {
         let line = match line {
-            Ok(l)  => l,
+            Ok(l) => l,
             Err(_) => break, // I/O error on a seek boundary — stop safely
         };
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
 
         let obj: Value = match serde_json::from_str(&line) {
-            Ok(v)  => v,
+            Ok(v) => v,
             Err(_) => continue, // partial write or corrupt line — skip
         };
         any_content = true;
@@ -337,10 +343,14 @@ fn apply_delta_lines<R: std::io::BufRead>(
                     _ => continue,
                 };
                 if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
-                    if !sid.is_empty() { *session_id = sid.to_string(); }
+                    if !sid.is_empty() {
+                        *session_id = sid.to_string();
+                    }
                 }
                 if let Some(t) = v.get("customTitle").and_then(Value::as_str) {
-                    if !t.is_empty() { custom_title = t.to_string(); }
+                    if !t.is_empty() {
+                        custom_title = t.to_string();
+                    }
                 }
                 if let Some(reqs) = v.get("requests").and_then(Value::as_array) {
                     extract_from_requests(reqs, &mut first_user_msg, &mut last_assistant);
@@ -351,12 +361,13 @@ fn apply_delta_lines<R: std::io::BufRead>(
                 let k = obj.get("k").and_then(Value::as_array);
                 let v = obj.get("v");
                 if let (Some(k), Some(v)) = (k, v) {
-                    let path_keys: Vec<&str> =
-                        k.iter().filter_map(Value::as_str).collect();
+                    let path_keys: Vec<&str> = k.iter().filter_map(Value::as_str).collect();
                     match path_keys.as_slice() {
                         ["customTitle"] => {
                             if let Some(t) = v.as_str() {
-                                if !t.is_empty() { custom_title = t.to_string(); }
+                                if !t.is_empty() {
+                                    custom_title = t.to_string();
+                                }
                             }
                         }
                         ["sessionId"] => {
@@ -373,8 +384,7 @@ fn apply_delta_lines<R: std::io::BufRead>(
                 let k = obj.get("k").and_then(Value::as_array);
                 let v = obj.get("v").and_then(Value::as_array);
                 if let (Some(k), Some(v)) = (k, v) {
-                    let path_keys: Vec<&str> =
-                        k.iter().filter_map(Value::as_str).collect();
+                    let path_keys: Vec<&str> = k.iter().filter_map(Value::as_str).collect();
                     if matches!(path_keys.as_slice(), ["requests"] | ["requests", ..]) {
                         extract_from_requests(v, &mut first_user_msg, &mut last_assistant);
                     }
@@ -399,7 +409,7 @@ fn apply_delta_lines<R: std::io::BufRead>(
         return; // session has lines but nothing useful yet
     };
 
-    *intent   = final_intent;
+    *intent = final_intent;
     *decision = last_assistant;
 }
 
@@ -410,17 +420,17 @@ fn apply_delta_lines<R: std::io::BufRead>(
 /// any I/O failure the *original* `from_offset` is returned unchanged so the
 /// next tick retries from the same position.
 fn read_new_lines(
-    path:          &Path,
-    from_offset:   u64,
+    path: &Path,
+    from_offset: u64,
     new_file_size: u64,
-    session_id:    &mut String,
-    intent:        &mut String,
-    decision:      &mut String,
+    session_id: &mut String,
+    intent: &mut String,
+    decision: &mut String,
 ) -> u64 {
     use std::io::{BufReader, Seek, SeekFrom};
 
     let mut file = match std::fs::File::open(path) {
-        Ok(f)  => f,
+        Ok(f) => f,
         Err(_) => return from_offset,
     };
     if from_offset > 0 {
@@ -459,9 +469,14 @@ pub fn parse_chat_session(path: &Path) -> Option<(String, String, String)> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let mut intent   = String::new();
+    let mut intent = String::new();
     let mut decision = String::new();
-    apply_delta_lines(BufReader::new(file), &mut session_id, &mut intent, &mut decision);
+    apply_delta_lines(
+        BufReader::new(file),
+        &mut session_id,
+        &mut intent,
+        &mut decision,
+    );
     if intent.is_empty() && decision.is_empty() {
         return None;
     }
@@ -486,8 +501,8 @@ pub fn parse_chat_session(path: &Path) -> Option<(String, String, String)> {
 ///   `recv_timeout` fires.  This iterates only the small in-memory
 ///   `session_states` map, never touching the filesystem.
 pub struct WindsurfWatcher {
-    storage_root:   PathBuf,
-    tx:             mpsc::Sender<AdapterEvent>,
+    storage_root: PathBuf,
+    tx: mpsc::Sender<AdapterEvent>,
     /// Per-session state.  Only populated on first write-event for each file.
     /// `committed_hash` and `last_offset` survive restarts via the state file.
     session_states: HashMap<String, SessionState>,
@@ -495,7 +510,7 @@ pub struct WindsurfWatcher {
 
 impl WindsurfWatcher {
     pub fn new(tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
-        let storage_root   = default_storage_root()?;
+        let storage_root = default_storage_root()?;
         let session_states = load_state();
         eprintln!(
             "[windsurf] Watching {} — event-driven (no polling). \
@@ -503,7 +518,11 @@ impl WindsurfWatcher {
             storage_root.display(),
             session_states.len()
         );
-        Ok(Self { storage_root, tx, session_states })
+        Ok(Self {
+            storage_root,
+            tx,
+            session_states,
+        })
     }
 
     /// Run the watcher synchronously.  Call from `tokio::task::spawn_blocking`.
@@ -511,15 +530,20 @@ impl WindsurfWatcher {
         let (notify_tx, notify_rx) = std::sync::mpsc::channel();
         let mut watcher = match RecommendedWatcher::new(
             notify_tx,
-            notify::Config::default()
-                .with_poll_interval(std::time::Duration::from_secs(2)),
+            notify::Config::default().with_poll_interval(std::time::Duration::from_secs(2)),
         ) {
-            Ok(w)  => w,
-            Err(e) => { eprintln!("[windsurf] ERROR: cannot create watcher: {e}"); return; }
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("[windsurf] ERROR: cannot create watcher: {e}");
+                return;
+            }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
-            eprintln!("[windsurf] WARN: cannot watch {}: {e}", self.storage_root.display());
+            eprintln!(
+                "[windsurf] WARN: cannot watch {}: {e}",
+                self.storage_root.display()
+            );
             // Fall through — caller already logged the error; daemon continues for other adapters.
             return;
         }
@@ -536,18 +560,16 @@ impl WindsurfWatcher {
             // Block for up to 1 second. The 1-second cadence drives the
             // debounce timeout check without any separate timer task.
             match notify_rx.recv_timeout(std::time::Duration::from_secs(1)) {
-                Ok(Ok(event)) => {
-                    match event.kind {
-                        EventKind::Modify(_) | EventKind::Create(_) => {
-                            for path in event.paths {
-                                if self.is_windsurf_jsonl(&path) {
-                                    self.handle_file_event(&path);
-                                }
+                Ok(Ok(event)) => match event.kind {
+                    EventKind::Modify(_) | EventKind::Create(_) => {
+                        for path in event.paths {
+                            if self.is_windsurf_jsonl(&path) {
+                                self.handle_file_event(&path);
                             }
                         }
-                        _ => {}
                     }
-                }
+                    _ => {}
+                },
                 Ok(Err(e)) => eprintln!("[windsurf] WARN: notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} // normal
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -579,7 +601,7 @@ impl WindsurfWatcher {
     /// 2. Updates the accumulated `current_intent` / `current_decision`.
     /// 3. Computes a hash fingerprint and sets/resets the pending debounce entry.
     fn handle_file_event(&mut self, jsonl_path: &Path) {
-        let key      = jsonl_path.to_string_lossy().into_owned();
+        let key = jsonl_path.to_string_lossy().into_owned();
         let filename = jsonl_path
             .file_name()
             .unwrap_or_default()
@@ -590,27 +612,40 @@ impl WindsurfWatcher {
             Ok(m) => m.len(),
             Err(_) => return,
         };
-        if file_size == 0 { return; }
+        if file_size == 0 {
+            return;
+        }
 
         // Clone out the fields we need to pass to read_new_lines.
         let (from_offset, mut rn_sid, mut rn_intent, mut rn_dec) = {
             let s = self.session_states.entry(key.clone()).or_default();
-            (s.last_offset, s.session_id.clone(), s.current_intent.clone(), s.current_decision.clone())
+            (
+                s.last_offset,
+                s.session_id.clone(),
+                s.current_intent.clone(),
+                s.current_decision.clone(),
+            )
         };
 
         // O(delta) incremental read — only new bytes are processed.
         let new_offset = read_new_lines(
-            jsonl_path, from_offset, file_size,
-            &mut rn_sid, &mut rn_intent, &mut rn_dec,
+            jsonl_path,
+            from_offset,
+            file_size,
+            &mut rn_sid,
+            &mut rn_intent,
+            &mut rn_dec,
         );
 
         // Write results back into state.
         {
             let s = self.session_states.get_mut(&key).unwrap();
-            s.last_size    = file_size;
-            s.last_offset  = new_offset;
-            if !rn_sid.is_empty() { s.session_id = rn_sid.clone(); }
-            s.current_intent   = rn_intent.clone();
+            s.last_size = file_size;
+            s.last_offset = new_offset;
+            if !rn_sid.is_empty() {
+                s.session_id = rn_sid.clone();
+            }
+            s.current_intent = rn_intent.clone();
             s.current_decision = rn_dec.clone();
         }
 
@@ -621,7 +656,11 @@ impl WindsurfWatcher {
         let current_hash = compute_hash(&rn_intent, &rn_dec);
 
         // Already emitted this exact content — suppress.
-        if self.session_states.get(&key).map_or(false, |s| s.committed_hash == current_hash) {
+        if self
+            .session_states
+            .get(&key)
+            .map_or(false, |s| s.committed_hash == current_hash)
+        {
             self.session_states.get_mut(&key).unwrap().pending = None;
             return;
         }
@@ -629,15 +668,19 @@ impl WindsurfWatcher {
         // Resolve project_path from workspace.json two levels up the path.
         // Path layout: <storageRoot>/<hash>/chatSessions/<uuid>.jsonl
         let project_path = jsonl_path
-            .parent()                     // chatSessions/
-            .and_then(|p| p.parent())     // <hash>/
+            .parent() // chatSessions/
+            .and_then(|p| p.parent()) // <hash>/
             .and_then(|ws| read_workspace_project_path(ws))
             // Fallback: the storage dir basename is an opaque MD5 hash.
             // Show "Unknown Project" rather than leaking the ugly hash string.
             .unwrap_or_else(|| "Unknown Project".to_string());
 
         let session_id = if rn_sid.is_empty() {
-            jsonl_path.file_stem().and_then(|n| n.to_str()).unwrap_or("").to_string()
+            jsonl_path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string()
         } else {
             rn_sid
         };
@@ -652,18 +695,15 @@ impl WindsurfWatcher {
             // New or changed hash — reset the silence countdown.
             _ => {
                 state.pending = Some(PendingEvent {
-                    hash:  current_hash,
+                    hash: current_hash,
                     event: AdapterEvent {
-                        source:        SourceIde::Windsurf,
+                        source: SourceIde::Windsurf,
                         session_id,
                         project_path,
-                        intent:        rn_intent,
-                        decision:      rn_dec,
+                        intent: rn_intent,
+                        decision: rn_dec,
                         files_touched: vec![],
-                        tags: vec![
-                            "windsurf".to_string(),
-                            "auto_captured".to_string(),
-                        ],
+                        tags: vec!["windsurf".to_string(), "auto_captured".to_string()],
                     },
                     first_seen: Instant::now(),
                 });
@@ -685,7 +725,9 @@ impl WindsurfWatcher {
             }
         }
 
-        if to_emit.is_empty() { return; }
+        if to_emit.is_empty() {
+            return;
+        }
 
         for (key, event, hash) in to_emit {
             let fname = PathBuf::from(&key);
@@ -697,7 +739,7 @@ impl WindsurfWatcher {
             }
             if let Some(s) = self.session_states.get_mut(&key) {
                 s.committed_hash = hash;
-                s.pending        = None;
+                s.pending = None;
             }
         }
         save_state(&self.session_states);
