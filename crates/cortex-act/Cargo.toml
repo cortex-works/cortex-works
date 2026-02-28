@@ -45,8 +45,13 @@ tree-sitter-xml.workspace   = true
 serde_json_path.workspace   = true
 
 # Data layer
-duckdb.workspace    = true
 sqlparser.workspace = true
+duckdb.workspace     = true   # required by data_query.rs (cortex_act_duckdb_query tool)
+
+# Memory retriever + One-Shot RAG
+cortex-db  = { path = "../cortex-db" }
+cortexast  = { path = "../cortex-ast" }
+ignore.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
