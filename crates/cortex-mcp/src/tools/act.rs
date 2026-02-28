@@ -280,6 +280,19 @@ pub fn tools() -> Vec<Value> {
                 "required": ["regex_pattern"]
             }
         }),
+        // ── Self-Evolution: Learn Rule ─────────────────────────────────────
+        json!({
+            "name": "cortex_learn_rule",
+            "description": "Persist a newly discovered constraint or best-practice rule into the agent_rules LanceDB table. Rules are injected at every session start via cortex://rules/active, making them permanent without manual file edits. Use this when you discover a project-specific pattern, forbidden approach, or hard architectural constraint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "Category for the rule (e.g. 'refactor', 'database', 'architecture', 'testing'). Used to group rules in the active list." },
+                    "rule":  { "type": "string", "description": "The constraint or best-practice text to memorise (e.g. 'Never create a new function without running cortex_semantic_code_search first')." }
+                },
+                "required": ["scope", "rule"]
+            }
+        }),
     ]
 }
 

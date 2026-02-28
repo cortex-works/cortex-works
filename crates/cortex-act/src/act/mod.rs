@@ -8,6 +8,7 @@ pub mod docs_patcher;
 pub mod editor;
 pub mod env_patcher;
 pub mod job_manager;
+pub mod learn_rule;
 pub mod markup_editor;
 pub mod memory_retriever;
 pub mod search_exact;
