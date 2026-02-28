@@ -212,7 +212,25 @@ async fn upsert_code_nodes_async(db: &LanceDb, nodes: &[CodeNode]) -> Result<()>
     let mut merge = table.merge_insert(&["id"]);
     merge.when_matched_update_all(None);
     merge.when_not_matched_insert_all();
-    merge.execute(Box::new(reader)).await?;
+    if let Err(err) = merge.execute(Box::new(reader)).await {
+        let msg = err.to_string();
+        let lower = msg.to_lowercase();
+        let is_schema_mismatch = lower.contains("append with different schema")
+            || (lower.contains("schema") && lower.contains("mismatch"))
+            || (lower.contains("different schema") && lower.contains("append"));
+
+        if is_schema_mismatch {
+            eprintln!(
+                "[cortex-db][CRITICAL] code_nodes schema mismatch detected during upsert. \
+This usually means stale local Lance files from an older schema. \
+Please stop sync processes and delete the local `.lance` directory, then restart indexing. \
+Batch was skipped to avoid infinite retry loops. Error: {msg}"
+            );
+            return Ok(());
+        }
+
+        return Err(err.into());
+    }
 
     Ok(())
 }

@@ -21,7 +21,7 @@
 //! * every [`IndexerHandle`] sender is dropped.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, timeout};
@@ -180,6 +180,7 @@ fn scan_project(db: &LanceDb, project_path: &str) {
     let walker = ignore::WalkBuilder::new(project_path)
         .standard_filters(true) // honour .gitignore + skip .git/
         .hidden(true)            // skip dot-prefixed files/dirs
+        .filter_entry(|dent| !is_hard_excluded_path(dent.path()))
         .build();
 
     for entry_result in walker {
@@ -191,6 +192,9 @@ fn scan_project(db: &LanceDb, project_path: &str) {
             }
         };
         let path = entry.path();
+        if is_hard_excluded_path(path) {
+            continue;
+        }
         if path.is_file() && is_indexable_extension(path) {
             process_file(db, project_path, &path.to_string_lossy());
         }
@@ -318,6 +322,28 @@ fn rel_path(project_path: &str, file_path: &str) -> String {
         .strip_prefix(project_path)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| file_path.to_string())
+}
+
+fn is_hard_excluded_path(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    if normalized.starts_with("/usr/local/") || normalized.contains("/usr/local/") {
+        return true;
+    }
+
+    for comp in path.components() {
+        let Component::Normal(seg) = comp else {
+            continue;
+        };
+        let seg = seg.to_string_lossy().to_lowercase();
+        if matches!(
+            seg.as_str(),
+            "orbstack" | "docker" | "node_modules" | ".venv" | "venv" | "__pycache__" | ".git"
+        ) {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// Return `true` for extensions cortex-ast's tree-sitter drivers handle.
