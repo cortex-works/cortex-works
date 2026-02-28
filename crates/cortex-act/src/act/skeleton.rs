@@ -25,7 +25,7 @@ use anyhow::Result;
 use ignore::WalkBuilder;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const MAX_FILES_DEFAULT: usize = 200;
 const MAX_FILES_CAP: usize = 500;
