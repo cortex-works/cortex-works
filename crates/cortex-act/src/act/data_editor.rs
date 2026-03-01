@@ -30,41 +30,146 @@ pub fn apply_data_edits(file_path: &Path, edits: Vec<DataEdit>) -> Result<String
         _ => anyhow::bail!("Unsupported file type for data graph editor: {}", ext),
     };
 
-    let mut operations = Vec::new();
-
+    // Apply each edit sequentially (re-parses tree after each change).
+    // This is O(n * parse_cost) but safe for any combination of normal edits
+    // and upserts whose insertions would invalidate pre-computed byte offsets.
     for edit in edits {
-        // We pass &lang to avoid move
-        let (start, end) = find_node_range(&current_source, &lang, ext, &edit.target)?;
-        operations.push((start, end, edit));
-    }
-
-    // Sort descending (Bottom-Up) to preserve byte offsets
-    operations.sort_by(|a, b| b.0.cmp(&a.0));
-
-    // Apply edits in-memory
-    for (start, end, edit) in operations {
-        let prefix = &current_source[..start];
-        let suffix = &current_source[end..];
-        let replacement = match edit.action.as_str() {
-            "delete" => "".to_string(),
-            "replace" | "set" => {
-                let raw = edit.value.clone().unwrap_or_default();
-                // For JSON files, ensure the replacement is a valid JSON token.
-                // A bare string like `Hacked by Cortex` would produce invalid JSON;
-                // coerce_json_value wraps it in quotes and escapes inner quotes/backslashes.
-                if ext == "json" {
-                    coerce_json_value(&raw)
-                } else {
-                    raw
-                }
-            }
-            _ => anyhow::bail!("Unknown action: {}", edit.action),
-        };
-        current_source = format!("{}{}{}", prefix, replacement, suffix);
+        current_source = apply_single_edit(&current_source, &lang, ext, &edit)?;
     }
 
     std::fs::write(file_path, &current_source).context("Failed to write to file")?;
     Ok(current_source)
+}
+
+/// Apply one `DataEdit` to `source` and return the updated string.
+///
+/// For `set` actions, if the exact target path is not found the function
+/// automatically tries a **graceful upsert**: it navigates to the *parent*
+/// object and inserts the missing key-value pair there — no manual
+/// `replace`-on-parent workaround required.
+fn apply_single_edit(
+    source: &str,
+    lang: &Language,
+    ext: &str,
+    edit: &DataEdit,
+) -> Result<String> {
+    match find_node_range(source, lang, ext, &edit.target) {
+        Ok((start, end)) => {
+            let prefix = &source[..start];
+            let suffix = &source[end..];
+            let replacement = match edit.action.as_str() {
+                "delete" => String::new(),
+                "replace" | "set" => {
+                    let raw = edit.value.clone().unwrap_or_default();
+                    if ext == "json" {
+                        coerce_json_value(&raw)
+                    } else {
+                        raw
+                    }
+                }
+                _ => anyhow::bail!("Unknown action: {}", edit.action),
+            };
+            Ok(format!("{}{}{}", prefix, replacement, suffix))
+        }
+        Err(find_err) if edit.action == "set" => {
+            // Graceful upsert: target leaf did not exist, try to insert it
+            // into the parent object rather than returning an error.
+            upsert_into_parent(source, lang, ext, &edit.target, edit.value.as_deref())
+                .with_context(|| {
+                    format!(
+                        "Path '{}' not found and upsert fallback also failed. \
+                         Original find error: {}",
+                        edit.target, find_err
+                    )
+                })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Insert a new key-value pair into the JSON parent object when the target
+/// leaf does not yet exist (upsert / auto-create semantics).
+///
+/// Example: target `$.scripts.test` with value `"jest"` inserts
+/// `"test": "jest"` into the `scripts` object even if the key is absent.
+///
+/// Limitations:
+/// - JSON only. For YAML / TOML use `action="replace"` on the parent path.
+/// - The parent path must resolve to a JSON object (`{...}`).
+fn upsert_into_parent(
+    source: &str,
+    lang: &Language,
+    ext: &str,
+    target: &str,
+    value: Option<&str>,
+) -> Result<String> {
+    if ext != "json" {
+        anyhow::bail!(
+            "Upsert (auto-insert missing key) is supported for JSON only. \
+             For YAML/TOML use action=\"replace\" on the parent object path."
+        );
+    }
+
+    let segments = parse_path(target);
+    if segments.len() < 2 {
+        anyhow::bail!(
+            "Cannot upsert at '{}': path needs at least two segments \
+             (e.g., $.parent.new_key)",
+            target
+        );
+    }
+
+    let new_key = segments.last().unwrap().clone();
+    let parent_path = format!("$.{}", segments[..segments.len() - 1].join("."));
+
+    let (parent_start, parent_end) =
+        find_node_range(source, lang, ext, &parent_path).with_context(|| {
+            format!(
+                "Parent path '{}' not found; cannot upsert key '{}'",
+                parent_path, new_key
+            )
+        })?;
+
+    let parent_src = &source[parent_start..parent_end];
+
+    // Verify the parent is a JSON object
+    let open_pos = parent_src.find('{').ok_or_else(|| {
+        anyhow::anyhow!(
+            "Parent at '{}' is not a JSON object (no '{{' found). \
+             Use action=\"replace\" to overwrite the entire parent value.",
+            parent_path
+        )
+    })?;
+    let close_pos = parent_src.rfind('}').ok_or_else(|| {
+        anyhow::anyhow!(
+            "Malformed JSON: no closing '}}' in parent object at '{}'",
+            parent_path
+        )
+    })?;
+
+    let new_value = coerce_json_value(value.unwrap_or("null"));
+
+    // Determine entry indentation from the line containing the closing brace
+    let before_close = &parent_src[..close_pos];
+    let entry_indent = if let Some(nl_pos) = before_close.rfind('\n') {
+        let brace_line = &before_close[nl_pos + 1..];
+        let brace_spaces = brace_line.len() - brace_line.trim_start().len();
+        " ".repeat(brace_spaces + 2)
+    } else {
+        "  ".to_string() // single-line object fallback
+    };
+
+    // Comma separator: required when the object already has entries
+    let inner = parent_src[open_pos + 1..close_pos].trim();
+    let separator = if inner.is_empty() { "" } else { "," };
+
+    let new_pair = format!(
+        "{}\n{}\"{}\":{}",
+        separator, entry_indent, new_key, new_value
+    );
+
+    let abs_close = parent_start + close_pos;
+    Ok(format!("{}{}{}", &source[..abs_close], new_pair, &source[abs_close..]))
 }
 
 
@@ -348,6 +453,59 @@ mod tests {
     #[test]
     fn json_array_passes_through() {
         assert_eq!(coerce_json_value("[1, 2, 3]"), "[1, 2, 3]");
+    }
+
+    // ── upsert integration tests ──────────────────────────────────────────────
+
+    fn write_temp_json(content: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "cortex_dg_test_{}.json",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn upsert_adds_key_to_existing_object() {
+        let path = write_temp_json(
+            "{\n  \"scripts\": {\n    \"start\": \"node index.js\"\n  }\n}",
+        );
+        let edits = vec![super::DataEdit {
+            target: "$.scripts.test".to_string(),
+            action: "set".to_string(),
+            value: Some("jest".to_string()),
+        }];
+        let result = super::apply_data_edits(&path, edits).unwrap();
+        assert!(
+            result.contains("\"test\":\"jest\""),
+            "should contain new key: {}",
+            result
+        );
+        assert!(
+            result.contains("\"start\": \"node index.js\""),
+            "existing key must remain: {}",
+            result
+        );
+    }
+
+    #[test]
+    fn upsert_adds_key_to_empty_object() {
+        let path = write_temp_json(r#"{"scripts":{}}"#);
+        let edits = vec![super::DataEdit {
+            target: "$.scripts.test".to_string(),
+            action: "set".to_string(),
+            value: Some("jest".to_string()),
+        }];
+        let result = super::apply_data_edits(&path, edits).unwrap();
+        assert!(
+            result.contains("\"test\":\"jest\""),
+            "should insert into empty object: {}",
+            result
+        );
     }
 }
 
