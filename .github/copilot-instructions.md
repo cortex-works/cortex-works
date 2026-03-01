@@ -128,6 +128,25 @@ Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cort
 - **After solving a non-trivial problem:** Call `cortex_save_checkpoint` with a descriptive `concept_key`.
 - Checkpoints live in the isolated `agent_checkpoints` LanceDB table — ANN search only hits this table, never `code_nodes`, `memory_entries`, or `agent_rules`.
 
+---
+
+## 🛡️ DATA LEAN RULE
+
+Whenever your Rust backend fetches or queries data (LanceDB, JSON, APIs), it **MUST** strip internal metadata before returning the payload to the LLM.
+
+**Banned fields** (never pass to the LLM context window):
+- Raw vector arrays (`vector: [0.123, -0.456, ...]`) — massive, zero semantic value to an LLM
+- Internal UUIDs / row IDs
+- Raw JSON blobs (`data` field) — expand only the specific sub-fields needed
+- Source-IDE labels, session IDs, and other pipeline-internal tracking fields
+
+**Allowed fields** per tool:
+- `cortex_search_checkpoint` → `concept_key`, `core_logic`, `tags`
+- `cortex_memory_retriever` → `intent`, `decision`, `tags`, `files_touched`
+- `cortex_semantic_code_search` → `name`, `kind`, `file`, `signature`, `docs`, `similarity`
+
+**Implementation pattern:** Add a local `Lean*` projection struct in the tool's `.rs` file, map DB results into it, and `serde_json::to_string_pretty` the lean vec. Never re-export raw DB row structs to callers.
+
 ---## 🔁 DRY & Refactor Protocol
 
 **BEFORE writing any new function, struct, or complex logic:** You MUST run `cortex_semantic_code_search` with your intended logic as the query. Check the `similarity` score.

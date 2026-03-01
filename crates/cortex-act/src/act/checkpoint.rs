@@ -69,8 +69,20 @@ pub fn run_save(args: &Value) -> Result<String> {
 // cortex_search_checkpoint
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// AI-lean projection — strips `id`, `ts`, and any vector metadata.
+#[derive(serde::Serialize)]
+struct LeanCheckpoint<'a> {
+    concept_key: &'a str,
+    core_logic:  &'a str,
+    tags:        &'a [String],
+}
+
 /// Search the `agent_checkpoints` table — vector ANN when the embedding
 /// model is available, keyword LIKE fallback otherwise.
+///
+/// Returns a lean JSON array containing ONLY `concept_key`, `core_logic`,
+/// and `tags` — internal UUIDs, timestamps, and vector floats are stripped
+/// before the payload reaches the LLM.
 pub fn run_search(args: &Value) -> Result<String> {
     let query = args
         .get("query")
@@ -97,5 +109,15 @@ pub fn run_search(args: &Value) -> Result<String> {
         return Ok(format!("No checkpoints found matching `{query}`."));
     }
 
-    serde_json::to_string_pretty(&results).map_err(|e| anyhow::anyhow!(e))
+    // Project to lean shape — no UUIDs, no timestamps, no vector floats.
+    let lean: Vec<LeanCheckpoint<'_>> = results
+        .iter()
+        .map(|r| LeanCheckpoint {
+            concept_key: &r.concept_key,
+            core_logic:  &r.core_logic,
+            tags:        &r.tags,
+        })
+        .collect();
+
+    serde_json::to_string_pretty(&lean).map_err(|e| anyhow::anyhow!(e))
 }

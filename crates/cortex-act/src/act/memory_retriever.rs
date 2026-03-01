@@ -8,12 +8,30 @@
 //! If the embedding model is unavailable (e.g. no internet on first run),
 //! the retriever transparently falls back to keyword LIKE search so the tool
 //! is never completely broken.
+//!
+//! ## Output projection
+//! Raw DB rows contain UUIDs, session IDs, source IDE tags, and full JSON blobs.
+//! This module projects them down to **AI-lean** shape before returning to the
+//! LLM: `intent`, `decision`, `tags`, `files_touched` only.
 
 use cortex_db::{
     LanceDb,
     memory_store::{self, SearchParams},
 };
 use serde_json::Value;
+
+// ── AI-lean projection type ────────────────────────────────────────────────
+
+/// Lean response row — only the high-signal fields the LLM cares about.
+/// Internal UUIDs, session IDs, source IDE labels, raw JSON blobs, and
+/// timestamps are dropped before the payload reaches the context window.
+#[derive(serde::Serialize)]
+struct LeanMemory {
+    intent:        String,
+    decision:      String,
+    tags:          Vec<String>,
+    files_touched: Vec<String>,
+}
 
 /// Entry-point called by `crate::act::dispatch`.
 pub fn run(args: &Value) -> Result<String, String> {
@@ -76,6 +94,25 @@ pub fn run(args: &Value) -> Result<String, String> {
         memory_store::search_history(&db, &query, params)
             .map_err(|e| format!("Search failed: {e}"))?;
 
-    serde_json::to_string_pretty(&results)
+    // Project to lean shape: strip UUIDs, session IDs, timestamps, vector floats.
+    // `files_touched` is stored in the `data` JSON blob — extract it if present.
+    let lean: Vec<LeanMemory> = results
+        .into_iter()
+        .map(|entry| {
+            let files_touched: Vec<String> = serde_json::from_str::<Value>(&entry.data)
+                .ok()
+                .and_then(|v| v.get("files_touched").cloned())
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            LeanMemory {
+                intent:   entry.intent,
+                decision: entry.decision,
+                tags:     entry.tags,
+                files_touched,
+            }
+        })
+        .collect();
+
+    serde_json::to_string_pretty(&lean)
         .map_err(|e| format!("JSON serialization error: {e}"))
 }
