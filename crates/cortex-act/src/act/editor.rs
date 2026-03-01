@@ -151,8 +151,13 @@ fn extract_via_regex(source: &str) -> Vec<Symbol> {
             }
             seen.insert(name.clone());
 
-            // `decl_start` = beginning of the whole declaration line
-            let decl_start = full_match.start();
+            // `decl_start` = beginning of the whole declaration, including any
+            // immediately-preceding decorator lines (e.g. Python `@app.get("/")`).
+            // backtrack_decorators() walks backward through `@`-prefixed lines so
+            // that we replace the full decorated symbol, not just the `def` part.
+            // Without this, a replacement that includes its own decorator would
+            // leave the old decorator in place producing a duplicate.
+            let decl_start = backtrack_decorators(source, full_match.start());
 
             // Find the real end of the block:
             // · Brace-delimited langs: count { } until depth returns to 0
@@ -170,6 +175,44 @@ fn extract_via_regex(source: &str) -> Vec<Symbol> {
         }
     }
     symbols
+}
+
+/// Walk backward from `def_start` in `source` to include any immediately
+/// preceding decorator lines (lines whose trimmed form starts with `@`,
+/// as in Python `@app.get("/")` or TypeScript `@Injectable()`).
+///
+/// Returns the adjusted start byte; equals `def_start` for symbols that have
+/// no preceding decorators.  This prevents the classic duplicate-decorator bug
+/// where a regex match starts at `def` but the existing `@line` is above it:
+/// replacing `def_start..end` leaves the old decorator behind and the new code
+/// prepends another one on top of it.
+fn backtrack_decorators(source: &str, def_start: usize) -> usize {
+    let prefix = &source[..def_start];
+    if prefix.is_empty() {
+        return def_start;
+    }
+    // Pattern anchors are `^def`, `^class`, etc. so `def_start` is always at
+    // column 0 — meaning `prefix` ends with '\n' (or is empty above).
+    // After split('\n'), the last element is the empty column-0 prefix of the
+    // declaration line itself.  We walk from the second-to-last element upward.
+    let lines: Vec<&str> = prefix.split('\n').collect();
+    let n = lines.len();
+    let mut extra_bytes: usize = 0;
+    // `i` starts at the line immediately above the declaration
+    let mut i = n.saturating_sub(2);
+    loop {
+        let line = lines[i];
+        if line.trim_start().starts_with('@') {
+            extra_bytes += line.len() + 1; // +1 accounts for the '\n' that follows
+        } else {
+            break;
+        }
+        if i == 0 {
+            break;
+        }
+        i -= 1;
+    }
+    def_start.saturating_sub(extra_bytes)
 }
 
 /// Locate the end of the first top-level block starting at `src`.
@@ -413,6 +456,39 @@ mod tests {
         assert!(tree.root_node().has_error());
         let errors = collect_ts_errors(tree.root_node(), broken);
         assert!(!errors.is_empty());
+    }
+
+    #[test]
+    fn backtrack_decorators_single() {
+        let source = "@app.get(\"/\")\ndef foo():\n    pass\n";
+        let def_start = source.find("def foo").unwrap();
+        let adjusted = backtrack_decorators(source, def_start);
+        assert_eq!(&source[adjusted..def_start + 3], "@app.get(\"/\")\ndef");
+    }
+
+    #[test]
+    fn backtrack_decorators_multiple() {
+        let source = "@decorator1\n@decorator2\ndef bar():\n    pass\n";
+        let def_start = source.find("def bar").unwrap();
+        let adjusted = backtrack_decorators(source, def_start);
+        assert_eq!(&source[adjusted..def_start + 3], "@decorator1\n@decorator2\ndef");
+    }
+
+    #[test]
+    fn backtrack_decorators_none() {
+        let source = "def plain():\n    pass\n";
+        let def_start = source.find("def plain").unwrap();
+        let adjusted = backtrack_decorators(source, def_start);
+        assert_eq!(adjusted, def_start);
+    }
+
+    #[test]
+    fn backtrack_decorators_stops_at_blank_line() {
+        let source = "@other_func_decorator\ndef other():\n    pass\n\n@app.get(\"/\")\ndef foo():\n    pass\n";
+        let def_start = source.find("def foo").unwrap();
+        let adjusted = backtrack_decorators(source, def_start);
+        // Should include @app.get("/") but NOT @other_func_decorator
+        assert_eq!(&source[adjusted..def_start + 3], "@app.get(\"/\")\ndef");
     }
 
     #[test]
