@@ -249,7 +249,9 @@ fn scout_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
+            // ── Step 3: cap to 2 workers so scout's RT doesn't compete
+            // aggressively with the cortex-sync daemon's own runtime. ──────
+            .worker_threads(2)
             .thread_name("cortex-scout-worker")
             .enable_all()
             .build()
@@ -260,7 +262,7 @@ fn scout_runtime() -> &'static tokio::runtime::Runtime {
 async fn dispatch_async(tool_name: &str, args: &Value) -> Result<String> {
     let state = shared_state().await;
 
-    match tool_name {
+    let result = match tool_name {
         "cortex_scout_fetch"         => run_fetch(&state, args).await,
         "cortex_scout_web_search"    => run_web_search(&state, args).await,
         "cortex_scout_visual"        => run_visual(args).await,
@@ -269,7 +271,66 @@ async fn dispatch_async(tool_name: &str, args: &Value) -> Result<String> {
         "cortex_scout_crawl"         => run_crawl(&state, args).await,
         "cortex_scout_deep_research" => run_deep_research(&state, args).await,
         other => anyhow::bail!("Unknown scout tool: '{}'", other),
+    };
+
+    // ── Step 1: Memory bridge — log research results to cortex_lance ─────────
+    // Fire-and-forget: we spawn a task so the log write never blocks the caller.
+    // Only the three "data-generating" tools produce research worth memorising.
+    if let Ok(ref text) = result {
+        let intent = match tool_name {
+            "cortex_scout_fetch" => {
+                let url_hint = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        args.get("urls")
+                            .and_then(|v| v.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|v| v.as_str())
+                    })
+                    .unwrap_or("(batch)");
+                format!("Web fetch: {}", &url_hint[..url_hint.len().min(120)])
+            }
+            "cortex_scout_web_search" => {
+                let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                format!("Web search: {}", &q[..q.len().min(120)])
+            }
+            "cortex_scout_deep_research" => {
+                let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                format!("Deep research: {}", &q[..q.len().min(120)])
+            }
+            _ => String::new(), // proxy/visual/crawl/human_auth — not research intent
+        };
+        if !intent.is_empty() {
+            let snippet: String = text.chars().take(300).collect();
+            let tool_tag = tool_name.to_string();
+            tokio::task::spawn(async move {
+                match cortex_db::LanceDb::open_default().await {
+                    Ok(db) => {
+                        let id  = uuid::Uuid::new_v4().to_string();
+                        let ts  = chrono::Utc::now().to_rfc3339();
+                        let payload = serde_json::json!({
+                            "intent":     intent,
+                            "decision":   snippet,
+                            "source_ide": "cortex-scout",
+                            "tags":       ["scout", tool_tag],
+                        })
+                        .to_string();
+                        if let Err(e) = cortex_db::memory_store::insert_raw(
+                            &db, &id, "scout", "global", &ts, &payload,
+                        ) {
+                            tracing::warn!("[scout] memory log failed (non-fatal): {e}");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("[scout] could not open cortex_lance for memory log: {e}");
+                    }
+                }
+            });
+        }
     }
+
+    result
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -444,36 +505,91 @@ async fn run_web_search(state: &Arc<AppState>, args: &Value) -> Result<String> {
 
 // ── cortex_scout_visual ───────────────────────────────────────────────────────
 
-async fn run_visual(_args: &Value) -> Result<String> {
-    let url = _args.get("url").and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("'url' required"))?;
-    let proxy_url = _args.get("proxy_url").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let width  = _args.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
-    let height = _args.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
+async fn run_visual(args: &Value) -> Result<String> {
+    // ── Step 2: Browser panic isolation ──────────────────────────────────────
+    // chromiumoxide can panic on unexpected CDP protocol errors. We wrap the
+    // entire browser session in a `spawn` task.  If the task panics, tokio
+    // returns JoinError::is_panic() == true and we convert it into a clean
+    // JSON error so the MCP server never crashes.
+    let url    = args.get("url").and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("'url' required"))?
+        .to_string();
+    let proxy  = args.get("proxy_url").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let width  = args.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let height = args.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let fmt    = args.get("output_format").and_then(|v| v.as_str())
+        .unwrap_or("json").to_string();
 
-    let result = crate::features::visual_scout::take_screenshot(
-        url, proxy_url.as_deref(), width, height,
-    ).await?;
+    let task = tokio::task::spawn(async move {
+        crate::features::visual_scout::take_screenshot(
+            &url, proxy.as_deref(), width, height,
+        ).await
+    });
 
-    let fmt = _args.get("output_format").and_then(|v| v.as_str()).unwrap_or("json");
+    // Decode the JoinHandle result: outer Err = panic, inner Err = anyhow error.
+    let screenshot = match task.await {
+        Err(join_err) => {
+            let reason = if join_err.is_panic() {
+                "Chromium CDP handler panicked (likely a headless rendering crash)"
+            } else {
+                "Browser task was cancelled unexpectedly"
+            };
+            return Ok(serde_json::to_string_pretty(&json!({
+                "error":  reason,
+                "code":   "BROWSER_UNAVAILABLE",
+                "hint":   "Browser runtime missing or crashed on host. Do not retry visual tools."
+            }))?)
+        }
+        Ok(Err(e)) => {
+            // Normal failure: no browser found, launch failed, etc.
+            return Ok(serde_json::to_string_pretty(&json!({
+                "error":  e.to_string(),
+                "code":   "BROWSER_UNAVAILABLE",
+                "hint":   "Browser runtime missing on host. Do not retry visual tools."
+            }))?)
+        }
+        Ok(Ok(r)) => r,
+    };
+
     if fmt == "text" {
         Ok(format!(
             "📸 Visual Scout — {}\n\nTitle: {}\nFinal URL: {}\n{}\n\nScreenshot: {} bytes\nPath: {}",
-            url, result.page_title, result.url, result.hint,
-            result.screenshot_bytes, result.screenshot_path,
+            screenshot.url, screenshot.page_title, screenshot.url,
+            screenshot.hint, screenshot.screenshot_bytes, screenshot.screenshot_path,
         ))
     } else {
-        Ok(serde_json::to_string_pretty(&result)?)
+        Ok(serde_json::to_string_pretty(&screenshot)?)
     }
 }
 
 // ── cortex_scout_human_auth ───────────────────────────────────────────────────
 
 async fn run_human_auth(state: &Arc<AppState>, args: &Value) -> Result<String> {
-    // Delegate to the existing handler with a synthesised arguments Value.
-    let handler_result = crate::mcp::handlers::human_auth_session::handle(
-        state.clone(), args,
-    ).await;
+    // ── Step 2: Browser panic isolation for HITL sessions ────────────────────
+    // non_robot_search (which powers HITL auth) launches a real Chrome window.
+    // Wrap in spawn so any panic in the browser driver doesn't propagate.
+    let state_clone  = state.clone();
+    let args_clone   = args.clone();
+
+    let task = tokio::task::spawn(async move {
+        crate::mcp::handlers::human_auth_session::handle(state_clone, &args_clone).await
+    });
+
+    let handler_result = match task.await {
+        Err(join_err) => {
+            let reason = if join_err.is_panic() {
+                "HITL browser handler panicked (likely a Chromium crash)".to_string()
+            } else {
+                format!("HITL browser task cancelled: {join_err}")
+            };
+            return Ok(serde_json::to_string_pretty(&json!({
+                "error":    reason,
+                "code":     "BROWSER_UNAVAILABLE",
+                "hint":     "Browser runtime missing or crashed. Do not retry visual tools."
+            }))?);
+        }
+        Ok(r) => r,
+    };
 
     match handler_result {
         Ok(json_resp) => {
