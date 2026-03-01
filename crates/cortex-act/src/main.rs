@@ -114,40 +114,20 @@ impl McpServer {
                             "required": ["file", "type", "action", "target"]
                         }
                     },
-                    // ── Async Job Runner ─────────────────────────────────────
+                    // ── Job Manager (unified: start / poll / kill) ────────────
                     {
-                        "name": "cortex_act_run_async",
-                        "description": "Run a shell command as a background job. Returns immediately with job_id. Poll with cortex_check_job. Use for long-running builds, scripts, or any command that may exceed MCP timeout.",
+                        "name": "cortex_job_manager",
+                        "description": "Manage long-running background jobs. action=start: run a shell command asynchronously and return job_id immediately. action=poll: check status/output of a running job (returns status, exit_code, log_tail). action=kill: send SIGTERM to terminate a job.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "command":      { "type": "string",  "description": "Shell command to execute." },
-                                "cwd":          { "type": "string",  "description": "Working directory. Default: cwd." },
-                                "timeout_secs": { "type": "integer", "description": "Hard timeout seconds. Default 300.", "default": 300 }
+                                "action":       { "type": "string",  "enum": ["start", "poll", "kill"], "description": "start: launch command. poll: check status. kill: terminate." },
+                                "command":      { "type": "string",  "description": "Shell command to execute (required for start)." },
+                                "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill)." },
+                                "cwd":          { "type": "string",  "description": "Working directory (start only). Default: cwd." },
+                                "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 }
                             },
-                            "required": ["command"]
-                        }
-                    },
-                    {
-                        "name": "cortex_check_job",
-                        "description": "Poll a background job (from cortex_act_run_async). Returns status (running/done/failed), exit code, duration_secs, and last 20 lines of output (log_tail).",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "job_id": { "type": "string", "description": "Job ID from cortex_act_run_async." }
-                            },
-                            "required": ["job_id"]
-                        }
-                    },
-                    {
-                        "name": "cortex_kill_job",
-                        "description": "Terminate a background job (SIGTERM). No-op if job already finished.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "job_id": { "type": "string", "description": "Job ID to terminate." }
-                            },
-                            "required": ["job_id"]
+                            "required": ["action"]
                         }
                     },
                     // ── Data Graph Editor (JSON/YAML/TOML) ───────────────────
@@ -222,18 +202,18 @@ impl McpServer {
                             "required": ["file", "edits"]
                         }
                     },
-                    // ── Synchronous Shell Exec ────────────────────────────────
+                    // ── Synchronous Shell Exec + optional Diagnostics ─────────
                     {
                         "name": "cortex_act_shell_exec",
-                        "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout (default 10 s). For long-running builds use cortex_act_run_async instead.",
+                        "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout default 10 s. Set run_diagnostics=true to ignore command and auto-run the correct compiler check (cargo check / tsc / go build etc.) based on the workspace manifest. For long-running builds use cortex_job_manager instead.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "command":      { "type": "string",  "description": "Shell command to run." },
-                                "cwd":          { "type": "string",  "description": "Working directory (optional)." },
-                                "timeout_secs": { "type": "integer", "description": "Hard timeout in seconds. Default 10.", "default": 10 }
-                            },
-                            "required": ["command"]
+                                "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
+                                "cwd":             { "type": "string",  "description": "Working directory (optional)." },
+                                "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 10 (60 when run_diagnostics=true).", "default": 10 },
+                                "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false }
+                            }
                         }
                     },
                     // ── Batch Execute (Meta-Tool) ─────────────────────────────

@@ -382,19 +382,9 @@ impl ServerState {
                             "required": ["action"]
                         }
                     },
-                    {
-                        "name": "cortex_run_diagnostics",
-                        "description": "Run project diagnostics based on detected manifests: cargo check (Rust), tsc (TypeScript), go build ./... (Go), mvn/./mvnw compile -q (Maven), gradle/./gradlew assemble -q (Gradle). Call after edits to catch compile errors.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "repoPath": { "type": "string" },
-                                "target_project": { "type": "string", "description": "OMNI-AST: Optional ID or absolute path of another codebase in the network map. Overrides repoPath for cross-project exploration." },
-                                "max_chars": { "type": "integer", "description": "Optional: Limit output length. Default 8000 (safe for VS Code Copilot inline)." }
-                            },
-                            "required": ["repoPath"]
-                        }
-                    },
+                    // cortex_run_diagnostics removed from public tool list
+                    // (merged into cortex_act_shell_exec run_diagnostics=true)
+                    // Kept as unlisted compat shim in tool_call dispatch below.
 
                     {
                         "name": "cortex_remember",
@@ -1225,7 +1215,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 }
             }
 
-            // Standalone tool
+            // Compat shim — removed from tools/list; kept functional for old clients
             "cortex_run_diagnostics" => {
                 let repo_root = match self.repo_root_from_params(&args) {
                     Ok(r) => r,

@@ -261,16 +261,50 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .map_err(|e| format!("cortex_act_sql_surgery failed: {}", e))
         }
 
-        // ── Synchronous Shell Exec ────────────────────────────────────────
+        // ── Synchronous Shell Exec (+ optional manifest-aware diagnostics) ───
         "cortex_act_shell_exec" => {
-            let command = req_str!("command");
-            let cwd = args.get("cwd").and_then(|v| v.as_str());
-            let timeout_secs = args
-                .get("timeout_secs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(10);
+            let run_diag = args.get("run_diagnostics").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cwd_opt  = args.get("cwd").and_then(|v| v.as_str());
 
-            crate::act::shell_exec::run_sync(command, cwd, timeout_secs)
+            let (command, effective_cwd, timeout_secs): (String, Option<&str>, u64) = if run_diag {
+                let root = cwd_opt.unwrap_or(".");
+                let base = std::path::Path::new(root);
+                let cmd = if base.join("Cargo.toml").exists() {
+                    "cargo check 2>&1".to_string()
+                } else if base.join("package.json").exists() {
+                    "npx tsc --noEmit 2>&1".to_string()
+                } else if base.join("go.mod").exists() {
+                    "go build ./... 2>&1".to_string()
+                } else if base.join("pom.xml").exists() {
+                    if base.join("mvnw").exists() {
+                        "./mvnw compile -q 2>&1".to_string()
+                    } else {
+                        "mvn compile -q 2>&1".to_string()
+                    }
+                } else if base.join("build.gradle").exists() || base.join("build.gradle.kts").exists() {
+                    if base.join("gradlew").exists() {
+                        "./gradlew assemble -q 2>&1".to_string()
+                    } else {
+                        "gradle assemble -q 2>&1".to_string()
+                    }
+                } else {
+                    return Err(format!(
+                        "No supported manifest found in '{}'. \
+                         run_diagnostics supports: Cargo.toml, package.json, go.mod, pom.xml, build.gradle.",
+                        root
+                    ));
+                };
+                let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(60);
+                (cmd, Some(root), timeout)
+            } else {
+                let cmd = args.get("command").and_then(|v| v.as_str())
+                    .ok_or_else(|| "'command' required (or set run_diagnostics: true)".to_string())?
+                    .to_string();
+                let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(10);
+                (cmd, cwd_opt, timeout)
+            };
+
+            crate::act::shell_exec::run_sync(&command, effective_cwd, timeout_secs)
                 .map(|r| serde_json::to_string(&r).unwrap_or_default())
                 .map_err(|e| format!("cortex_act_shell_exec failed: {}", e))
         }
@@ -307,7 +341,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
 
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
-             cortex_act_run_async, cortex_check_job, cortex_kill_job, \
+             cortex_job_manager, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \

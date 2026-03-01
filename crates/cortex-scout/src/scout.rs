@@ -127,7 +127,7 @@ pub fn tools() -> Vec<Value> {
         // ── 3. cortex_scout_visual ───────────────────────────────────────────
         json!({
             "name": "cortex_scout_visual",
-            "description": "LAST RESORT for heavy anti-bot (Cloudflare/LinkedIn/CAPTCHA/login). Opens a real browser on the host. Use web_fetch first; use this only when automation is blocked and a human can solve the challenge.",
+            "description": "Take a headless screenshot of a URL and return a visual analysis. Use to confirm login forms/CAPTCHAs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -144,7 +144,7 @@ pub fn tools() -> Vec<Value> {
         // ── 4. cortex_scout_human_auth ───────────────────────────────────────
         json!({
             "name": "cortex_scout_human_auth",
-            "description": "LAST RESORT for heavy anti-bot (Cloudflare/LinkedIn/CAPTCHA/login). Opens a real browser on the host. Use web_fetch first; use this only when automation is blocked and a human can solve the challenge.",
+            "description": "Opens a real browser for the human user to manually solve CAPTCHAs or log in. Use ONLY after visual_scout confirms an auth wall.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
