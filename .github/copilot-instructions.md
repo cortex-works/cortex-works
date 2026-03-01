@@ -97,6 +97,8 @@ Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cort
 | Task Category | Tool to Use | Notes |
 | :--- | :--- | :--- |
 | **Check History** | `cortex_memory_retriever` | Step 1 for ANY research (from cortex-act). |
+| **Save Checkpoint** | `cortex_save_checkpoint` | Upsert a named logic blueprint (`concept_key`, `core_logic`, `tags`). Overwrites stale blueprints. |
+| **Search Checkpoint** | `cortex_search_checkpoint` | ANN-search the blueprint library. Params: `query`, `limit` (default 3). |
 | **Deep Research** | `cortex_scout_deep_research` | Multi-hop, synthesizes LLM report. |
 | **Search (Content)** | `cortex_scout_web_search` | Default starting point. |
 | **Fetch Docs** | `cortex_scout_fetch` | Use `clean_json` + `strict_relevance: true` + `query`. |
@@ -116,6 +118,16 @@ Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cort
 | **LSP Hover** | `cortex_lsp_hover` | Queries the live Language Server for type info / doc-comment at `(file, line, character)` (0-based). Bridges tree-sitter structure with real type inference. Requires: `rust-analyzer` / `pyright-langserver` / `typescript-language-server` / `gopls` in `$PATH`. ⚠️ **LSP Missing Fallback:** If hover fails because the language server is missing from the host environment, DO NOT attempt to globally install it. Immediately fall back to `cortex_symbol_analyzer` (`read_source` or `find_usages`) via AST. |
 | **LSP Go-To-Def** | `cortex_lsp_goto_def` | Asks the Language Server where a symbol is defined. Returns `file:line:col` (1-based). Use to trace call chains across crate boundaries without guessing. Same `$PATH` requirements as `cortex_lsp_hover`. ⚠️ **LSP Missing Fallback:** If goto_def fails because the language server is missing, DO NOT install it globally. Fall back to `cortex_symbol_analyzer` (`find_usages` or `blast_radius`) via AST instead. |
 | **Learn Rule** | `cortex_learn_rule` | Persist a new constraint into `agent_rules`. Use Agentic shorthand. `scope=global` or `scope=<project_path>`. Mandatory after solving complex bugs or establishing new patterns. |
+---
+
+## 🧠 THE SECOND BRAIN (CHECKPOINTS)
+
+**Rule:** When you figure out a complex logic flow, architecture, or configuration, **DO NOT let it fade into history.** Use `cortex_save_checkpoint` with a clear `concept_key` to save the blueprint. Before starting complex tasks, use `cortex_search_checkpoint` to see if a blueprint already exists.
+
+- **Before any complex implementation:** Call `cortex_search_checkpoint` — a blueprint may already exist.
+- **After solving a non-trivial problem:** Call `cortex_save_checkpoint` with a descriptive `concept_key`.
+- Checkpoints live in the isolated `agent_checkpoints` LanceDB table — ANN search only hits this table, never `code_nodes`, `memory_entries`, or `agent_rules`.
+
 ---## 🔁 DRY & Refactor Protocol
 
 **BEFORE writing any new function, struct, or complex logic:** You MUST run `cortex_semantic_code_search` with your intended logic as the query. Check the `similarity` score.

@@ -357,6 +357,13 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_review_diff" => crate::act::review_diff::run(args)
             .map_err(|e| format!("cortex_review_diff failed: {e}")),
 
+        // ── Second Brain — vector checkpoint system ───────────────────────
+        "cortex_save_checkpoint" => crate::act::checkpoint::run_save(args)
+            .map_err(|e| format!("cortex_save_checkpoint failed: {e}")),
+
+        "cortex_search_checkpoint" => crate::act::checkpoint::run_search(args)
+            .map_err(|e| format!("cortex_search_checkpoint failed: {e}")),
+
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
              cortex_job_manager, \
@@ -364,7 +371,8 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
              cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
              cortex_learn_rule, cortex_write_file, cortex_mcp_hot_reload, \
-             cortex_fs_manage, cortex_lsp_hover, cortex_lsp_goto_def",
+             cortex_fs_manage, cortex_lsp_hover, cortex_lsp_goto_def, \
+             cortex_save_checkpoint, cortex_search_checkpoint",
             other
         )),
     }

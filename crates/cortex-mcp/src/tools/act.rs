@@ -28,6 +28,9 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_test_runner",
     // Self-review mechanism
     "cortex_review_diff",
+    // Second Brain — upsert-capable vector checkpoint system
+    "cortex_save_checkpoint",
+    "cortex_search_checkpoint",
     // Unlisted compat shims (still dispatched but not advertised):
     // cortex_write_file, cortex_patch_file,
     // cortex_act_run_async, cortex_check_job, cortex_kill_job
@@ -335,6 +338,32 @@ pub fn tools() -> Vec<Value> {
                     "staged_only": { "type": "boolean", "description": "When true, runs `git diff --staged` (index vs HEAD). Default false (working tree vs HEAD).", "default": false },
                     "cwd":         { "type": "string",  "description": "Git repository root or sub-directory (optional)." }
                 }
+            }
+        }),
+        // ── Second Brain — Vector Checkpoint System ───────────────
+        json!({
+            "name": "cortex_save_checkpoint",
+            "description": "Upsert a named logic blueprint into the isolated `agent_checkpoints` vector table. If a checkpoint with the same `concept_key` exists it is deleted before insertion (no stale blueprints). Use to crystallise complex logic flows, configs, or architecture so they can be recalled instantly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "concept_key": { "type": "string",  "description": "Unique identifier for this blueprint (e.g. 'auth_flow_v2', 'pdf_parser_logic')." },
+                    "core_logic":  { "type": "string",  "description": "Dense, compressed representation of the logic, config, or blueprint to store." },
+                    "tags":        { "type": "array",   "items": { "type": "string" }, "description": "Semantic labels for filtering (e.g. ['auth', 'jwt'])." }
+                },
+                "required": ["concept_key", "core_logic"]
+            }
+        }),
+        json!({
+            "name": "cortex_search_checkpoint",
+            "description": "Vector ANN search over the isolated `agent_checkpoints` table. Returns matching blueprints with `concept_key`, `core_logic`, and `tags`. Falls back to keyword LIKE search when the embedding model is unavailable.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string",  "description": "Natural-language description of the blueprint you are looking for." },
+                    "limit": { "type": "integer", "description": "Max results to return. Default 3.", "default": 3 }
+                },
+                "required": ["query"]
             }
         }),
     ]

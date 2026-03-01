@@ -6,6 +6,7 @@
 //! Apache Arrow–backed LanceDB store supporting structured metadata
 //! queries and GB-scale vector search.
 
+pub mod checkpoint_store;
 pub mod code_store;
 pub mod embed;
 pub mod memory_store;
