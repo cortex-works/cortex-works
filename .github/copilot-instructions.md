@@ -86,7 +86,10 @@ Never get stuck. Escalate autonomously:
 - **403/429/IP-Block:** Call `cortex_scout_proxy(action: "grab")` → Retry with `use_proxy: true`.
 - **Low Confidence / Extraction < 0.4:** Retry with `quality_mode: "aggressive"` (CDP rendering).
 - **Still Failing / Auth Wall:** Escalate → `cortex_scout_visual` → `cortex_scout_human_auth`.
-## ⚡ TOOL QUICK REFERENCE
+- **`{"code": "BROWSER_UNAVAILABLE"}`:** If `cortex_scout_visual` or `cortex_scout_human_auth` returns this code, do NOT retry — the host has no browser runtime. Fall back to `cortex_scout_fetch` with `quality_mode: "aggressive"` instead.
+
+### 5. Automatic Memory Logging
+Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cortex_scout_deep_research` are **automatically fire-and-forget logged** to `cortex_lance` on success (intent + 300-char snippet). No explicit `cortex_remember` call is needed after scout research tools — the bridge is built into `dispatch_async`.## ⚡ TOOL QUICK REFERENCE
 
 | Task Category | Tool to Use | Notes |
 | :--- | :--- | :--- |
