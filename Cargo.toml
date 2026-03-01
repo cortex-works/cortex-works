@@ -15,6 +15,8 @@ members = [
     "crates/cortex-mesh",         # 🗺  Router — IPC/WebSocket hub, replaces cortex-relay
     "crates/cortex-db",           # 🗄  Store  — shared SQLite / Vector connection pool
     "crates/cortex-mcp",          # 🚀 Gateway — unified single-binary MCP server
+    # ── Web Research & Scraping ────────────────────────────────────────────
+    "crates/cortex-scout",         # 🌐 Scout  — web fetch / search / deep-research
     # Tauri shell embedded inside cortex-sync (desktop daemon wrapper)
     "crates/cortex-sync/src-tauri",
     # Cortex-Studio desktop dashboard (Tauri v2 + React)

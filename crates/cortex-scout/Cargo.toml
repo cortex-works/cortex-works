@@ -1,0 +1,95 @@
+[package]
+name        = "cortex-scout"
+description = "God-Tier stealth intelligence engine for AI agents — parallel meta-search, anti-bot bypass, native CDP, semantic research, and HITL nuclear option. Dual-purpose: embedded in cortex-mcp or standalone binary."
+keywords    = ["scraping", "search", "mcp", "ai", "agent"]
+categories  = ["web-programming", "command-line-utilities"]
+# Only build our own bin/scout.rs — suppress all ShadowCrawl legacy binaries (main.rs, mcp-stdio.rs, etc.)
+autobins = false
+
+version.workspace    = true
+edition.workspace    = true
+authors.workspace    = true
+license.workspace    = true
+repository.workspace = true
+
+[lib]
+name = "cortex_scout"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scout"
+path = "src/bin/scout.rs"
+
+[dependencies]
+# ── Async runtime ──────────────────────────────────────────────────────────────
+tokio        = { version = "1.49", features = ["full"] }
+futures      = "0.3"
+async-trait  = "0.1"
+
+# ── HTTP framework (required by handler modules: axum::Json, StatusCode) ──────
+axum         = { version = "0.8", features = ["json", "macros"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ── HTTP client (Scout needs socks/brotli features not in workspace ureq) ─────
+reqwest = { version = "0.12", features = ["json", "gzip", "brotli", "deflate", "socks"] }
+
+# ── Serialisation ──────────────────────────────────────────────────────────────
+serde.workspace     = true
+serde_json.workspace = true
+anyhow.workspace    = true
+uuid.workspace      = true
+chrono.workspace    = true
+regex.workspace     = true
+url             = "2.5"
+percent-encoding = "2.3"
+base64          = "0.22"
+schemars        = "1.2"
+
+# ── Caching (in-process) ───────────────────────────────────────────────────────
+moka = { version = "0.12", features = ["future"] }
+
+# ── HTML processing ────────────────────────────────────────────────────────────
+scraper      = "0.25"
+readability  = "0.3"
+html2md      = "0.2"
+select       = "0.6"
+whatlang     = "0.18"
+
+# ── NLP / Reranking (semantic shave uses same model as cortex-sync) ────────────
+model2vec-rs.workspace = true
+
+# ── Browser / CDP ─────────────────────────────────────────────────────────────
+chromiumoxide = "0.8"
+
+# ── Misc ───────────────────────────────────────────────────────────────────────
+backoff       = { version = "0.4", features = ["tokio"] }
+rand          = "0.9"
+aho-corasick  = "1.1"
+thiserror     = "2.0"
+tracing.workspace   = true
+dirs.workspace      = true
+which         = "8.0"
+
+# ── Workspace memory / DB (replaces ShadowCrawl's own lancedb memory) ─────────
+cortex-db = { path = "../cortex-db" }
+
+# ── Non-robot search (optional heavy deps) ────────────────────────────────────
+rodio             = { version = "0.21",  optional = true }
+notify-rust       = { version = "4.11",  optional = true }
+crossterm         = { version = "0.29",  optional = true }
+atty              = { version = "0.2",   optional = true }
+rdev              = { version = "0.5.3", optional = true }
+sysinfo           = { version = "0.35",  optional = true, default-features = false, features = ["system"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accessibility-sys    = "0.2"
+core-foundation-sys  = "0.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl-sys = { version = "0.9", features = ["vendored"] }
+
+[features]
+default              = ["deep-research"]
+deep-research        = []
+non_robot_search     = ["dep:rodio", "dep:notify-rust", "dep:crossterm", "dep:atty", "dep:rdev", "dep:sysinfo"]
+dev-tools            = []

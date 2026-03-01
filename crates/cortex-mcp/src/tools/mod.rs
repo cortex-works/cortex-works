@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 // ─── Combined tools/list ──────────────────────────────────────────────────────
 
-/// Return the merged tool schema array for all 27 tools.
-/// Order: cortex-ast (9) · cortex-act (15) · cortex-mesh (3)
+/// Return the merged tool schema array for all 34 tools.
+/// Order: cortex-ast (9) · cortex-act (15) · cortex-mesh (3) · cortex-scout (7)
 pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
     let ast_resp = ast_state.tool_list(Value::Null);
     let mut all = ast_resp["result"]["tools"]
@@ -23,6 +23,7 @@ pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
         .unwrap_or_default();
     all.extend(act::tools());
     all.extend(mesh::tools());
+    all.extend(cortex_scout::scout::tools());
     all
 }
 
@@ -52,6 +53,11 @@ pub fn execute_tool(
     // ── cortex-mesh tools ─────────────────────────────────────────────────
     if mesh::TOOL_NAMES.contains(&name) {
         return cortex_mesh::dispatch(name, args);
+    }
+
+    // ── cortex-scout tools ───────────────────────────────────────────────
+    if cortex_scout::scout::TOOL_NAMES.contains(&name) {
+        return cortex_scout::scout::dispatch(name, args).map_err(|e| e.to_string());
     }
 
     // ── cortex-ast tools (default) ────────────────────────────────────────
@@ -166,6 +172,17 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
         return match cortex_mesh::dispatch(name, &args) {
             Ok(t) => ok(t),
             Err(e) => err(e),
+        };
+    }
+
+    // ── cortex-scout tools ──────────────────────────────────────────────
+    if cortex_scout::scout::TOOL_NAMES.contains(&name) {
+        let id2 = id.clone();
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2,"result":{"content":[{"type":"text","text":e}],"isError":true} });
+        return match cortex_scout::scout::dispatch(name, &args) {
+            Ok(t) => ok(t),
+            Err(e) => err(format!("[scout] {e}")),
         };
     }
 

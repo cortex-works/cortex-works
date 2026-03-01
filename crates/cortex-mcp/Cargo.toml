@@ -51,3 +51,6 @@ cortex-mesh = { path = "../cortex-mesh" }
 
 # Package = "cortex-db"   →  project_store + memory_store used directly in main.rs
 cortex-db   = { path = "../cortex-db" }
+
+# Package = "cortex-scout"  →  web fetch, search, deep-research (7 tools)
+cortex-scout = { path = "../cortex-scout" }
