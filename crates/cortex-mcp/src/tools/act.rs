@@ -159,7 +159,7 @@ pub fn tools() -> Vec<Value> {
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout default 10 s. Set run_diagnostics=true to ignore command and auto-run the correct compiler check (cargo check / tsc / go build etc.) based on the workspace manifest. For long-running builds use cortex_job_manager instead.",
+            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout default 10 s. Set run_diagnostics=true to auto-run compiler checks (cargo/tsc/go/mvn) based on manifest. For long-running builds use cortex_job_manager instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -268,7 +268,7 @@ pub fn tools() -> Vec<Value> {
         // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Safe Rust-native file-system operations that automatically fire a Vector DB tombstone/re-index event to cortex-sync. Use this INSTEAD of shell `rm` / `mv` / `touch` / `mkdir` so the code-node index stays in sync.\n\nActions:\n- `write`  — create/overwrite file; auto-creates parent dirs.\n- `patch`  — surgically update a key in .env / .ini / kv file.\n- `mkdir`  — create directory tree (mkdir -p).\n- `delete` — remove file or directory; purges all code_nodes rows.\n- `rename` — rename a file in-place; tombstones old path, indexes new path.\n- `move`   — alias for rename (can cross directories).\n- `copy`   — duplicate a file; queues index of the destination.",
+            "description": "Safe FS operations (write, patch, mkdir, delete, rename, move, copy). Auto-fires Vector DB tombstones. ALWAYS use this instead of shell commands to keep code_nodes index in sync.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -314,7 +314,7 @@ pub fn tools() -> Vec<Value> {
         // ── TDD Test Runner ────────────────────────────────────
         json!({
             "name": "cortex_test_runner",
-            "description": "Execute a test command, strip ANSI noise, and return a clean JSON result. On failure, extracts only the assertion mismatches and stack traces — preventing test noise from overflowing the LLM context window. Ideal for autonomous TDD: run a focused test, read failures, fix, repeat.",
+            "description": "Run a test command (e.g. 'cargo test', 'jest'). Strips ANSI noise and returns clean JSON with ONLY the assertion failures. Ideal for TDD.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

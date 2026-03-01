@@ -331,14 +331,14 @@ impl ServerState {
                     },
                     {
                         "name": "cortex_symbol_analyzer",
-                        "description": "AST symbol analysis. Use INSTEAD of grep/rg. Actions: read_source (extract exact source of a symbol from a file — do this before editing), find_usages (all call/type/field sites), find_implementations (structs implementing a trait), blast_radius (callers + callees — run before rename/delete), propagation_checklist (exhaustive update checklist for shared types).",
+                        "description": "AST symbol analysis. Use INSTEAD of grep/rg. Actions: read_source, find_usages, find_implementations, blast_radius, propagation_checklist.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "action": {
                                     "type": "string",
                                     "enum": ["read_source", "find_usages", "find_implementations", "blast_radius", "propagation_checklist"],
-                                    "description": "read_source: exact symbol body (needs path+symbol_name; use symbol_names[] for batch). find_usages: all call/type/field sites (needs symbol_name+target_dir). find_implementations: structs that impl a trait. blast_radius: full caller+callee hierarchy (run before rename/delete). propagation_checklist: Markdown checklist of all update sites for a shared type."
+                                    "description": "read_source (needs path+symbol_name). find_usages (needs symbol_name+target_dir). find_implementations. blast_radius (run before rename/delete). propagation_checklist (shared type update checklist)."
                                 },
                                 "repoPath": { "type": "string", "description": "Abs path to repo root." },
                                 "target_project": { "type": "string", "description": "Cross-project: ID or abs path. Overrides repoPath." },
