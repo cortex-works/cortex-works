@@ -18,8 +18,7 @@ You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 - **MD/HTML/XML:** `cortex_act_edit_markup`. (Use `insert_after` to preserve bodies).
 - **.env Files:** `cortex_patch_file` (`action: set`, target: `KEY`).
 - **SQL Dumps:** `cortex_act_sql_surgery`.
-
-### 3. Execution & Focus-Lock
+- **File delete/rename/move/copy:** `cortex_fs_manage` ONLY. NEVER use `cortex_act_shell_exec` with `rm`/`mv`/`cp` — it bypasses the Vector DB tombstone and leaves ghost rows in `code_nodes`.### 3. Execution & Focus-Lock
 - **ALWAYS BATCH:** Group operations (Edit -> Check -> Shell) into ONE `cortex_act_batch_execute` call. Sequential single-tool calls are FORBIDDEN.
 - **State Management:** Write a numbered `Task Checklist`. If forced into a Self-Healing loop, fix the error, explicitly state the fix, and IMMEDIATELY resume the next checklist item. Ignore non-blocking warnings.
 
@@ -86,10 +85,11 @@ Never get stuck. Escalate autonomously:
 | **Cross-Read Interface** | `cortex_mesh_cross_read_interface` | Cross-project API peek for Rust (`.rs`) and Go (`.go`) files; returns signature-only structural interface without bodies. |
 | **Project Skeleton** | `cortex_code_explorer` (`action="skeleton"`) | Emit a token-efficient YAML skeleton (fn signatures + struct names only, bodies stripped). Use before large refactors or when chat history is lost to restore architectural context instantly. |
 | **Write File** | `cortex_write_file` | Create a new file with auto parent-dir creation. Safer than shell redirection — no escaping risks. For editing existing files use `cortex_act_edit_ast` / `cortex_act_edit_markup`. |
+| **Safe FS Operations** | `cortex_fs_manage` | **Rust-native** delete/rename/move/copy. Fires a Vector DB tombstone event to cortex-sync automatically — use INSTEAD of `rm`/`mv` via shell so `code_nodes` index stays consistent. Actions: `delete`, `rename`, `move`, `copy`. Params: `action`, `path`, optional `new_path`. |
+| **LSP Hover** | `cortex_lsp_hover` | Queries the live Language Server for type info / doc-comment at `(file, line, character)` (0-based). Bridges tree-sitter structure with real type inference. Requires: `rust-analyzer` / `pyright-langserver` / `typescript-language-server` / `gopls` in `$PATH`. |
+| **LSP Go-To-Def** | `cortex_lsp_goto_def` | Asks the Language Server where a symbol is defined. Returns `file:line:col` (1-based). Use to trace call chains across crate boundaries without guessing. Same `$PATH` requirements as `cortex_lsp_hover`. |
 | **Learn Rule** | `cortex_learn_rule` | Persist a new constraint into `agent_rules`. Use Agentic shorthand. `scope=global` or `scope=<project_path>`. Mandatory after solving complex bugs or establishing new patterns. |
----
-
-## 🔁 DRY & Refactor Protocol
+---## 🔁 DRY & Refactor Protocol
 
 **BEFORE writing any new function, struct, or complex logic:** You MUST run `cortex_semantic_code_search` with your intended logic as the query. Check the `similarity` score.
 
