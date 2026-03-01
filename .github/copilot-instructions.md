@@ -16,13 +16,7 @@ You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 - **Rust/Go/Python/C++:** `cortex_act_edit_ast` (Target strictly by `kind:name` e.g., `struct:Config`).
 - **JSON/YAML/TOML:** `cortex_act_edit_data_graph`. (NEVER use `patch_file`).
 - **MD/HTML/XML:** `cortex_act_edit_markup`. (Use `insert_after` to preserve bodies).
-- **.env Files:** `cortex_patch_file` (`action: set`, target: `KEY`).
-- **SQL Dumps:** `cortex_act_sql_surgery`.
-- **File delete/rename/move/copy:** `cortex_fs_manage` ONLY. NEVER use `cortex_act_shell_exec` with `rm`/`mv`/`cp` — it bypasses the Vector DB tombstone and leaves ghost rows in `code_nodes`.### 3. Execution & Focus-Lock
-- **ALWAYS BATCH:** Group operations (Edit -> Check -> Shell) into ONE `cortex_act_batch_execute` call. Sequential single-tool calls are FORBIDDEN.
-- **State Management:** Write a numbered `Task Checklist`. If forced into a Self-Healing loop, fix the error, explicitly state the fix, and IMMEDIATELY resume the next checklist item. Ignore non-blocking warnings.
-
-### 3a. Self-Healing Protocol (CRITICAL)
+- **ALL physical file ops (write/patch/mkdir/delete/rename/move/copy):** `cortex_fs_manage` ONLY. NEVER use raw shell commands — they bypass the Vector DB tombstone and leave ghost rows in `code_nodes`.### 3a. Self-Healing Protocol (CRITICAL)
 - **Stale Runtime Warning:** If you patch Cortex-Works Rust code, compiling it is **NOT** enough. The IDE may keep the MCP server process in memory.
 - After rebuilding, you MUST instruct the user: **"Please Reload the IDE Window"** before testing new behavior.
 - After successfully compiling a fix to Cortex-Works, you MUST call `cortex_mcp_hot_reload` to swap to the new worker binary before testing.
@@ -114,8 +108,8 @@ Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cort
 | **Background Jobs** | `cortex_job_manager` | action=`start` (async command → job_id), `poll` (check status/log), `kill` (SIGTERM). Replaces `cortex_act_run_async` / `cortex_check_job` / `cortex_kill_job` (compat shims still work). |
 | **Cross-Read Interface** | `cortex_mesh_cross_read_interface` | Cross-project API peek for Rust (`.rs`) and Go (`.go`) files; returns signature-only structural interface without bodies. |
 | **Project Skeleton** | `cortex_code_explorer` (`action="skeleton"`) | Emit a token-efficient YAML skeleton (fn signatures + struct names only, bodies stripped). Use before large refactors or when chat history is lost to restore architectural context instantly. |
-| **Write File** | `cortex_write_file` | Create a new file with auto parent-dir creation. Safer than shell redirection — no escaping risks. For editing existing files use `cortex_act_edit_ast` / `cortex_act_edit_markup`. |
-| **Safe FS Operations** | `cortex_fs_manage` | **Rust-native** delete/rename/move/copy. Fires a Vector DB tombstone event to cortex-sync automatically — use INSTEAD of `rm`/`mv` via shell so `code_nodes` index stays consistent. Actions: `delete`, `rename`, `move`, `copy`. Params: `action`, `path`, optional `new_path`. |
+| **All FS Mutations** | `cortex_fs_manage` | **God-tool for ALL physical file ops.** Fires Vector DB tombstone/re-index automatically — use INSTEAD of shell `rm`/`mv`/`touch`/`mkdir`. Actions: `write` (create/overwrite + parent dirs), `patch` (key in .env/.ini/.kv), `mkdir` (mkdir -p), `delete`, `rename`, `move`, `copy`. Params: `action`, `path`; optional `new_path`, `content`, `type`, `target`, `value`. Compat shims: `cortex_write_file`, `cortex_patch_file` still work but are unlisted. |
+| **TDD Test Runner** | `cortex_test_runner` | Run `test_command`, strip ANSI noise, extract failure summaries. Returns `{"passed": bool, "exit_code": int, "summary"/"failures": "..."}`. Ideal for autonomous TDD loops. Params: `test_command`, optional `cwd`, `timeout_secs` (default 120). |
 | **LSP Hover** | `cortex_lsp_hover` | Queries the live Language Server for type info / doc-comment at `(file, line, character)` (0-based). Bridges tree-sitter structure with real type inference. Requires: `rust-analyzer` / `pyright-langserver` / `typescript-language-server` / `gopls` in `$PATH`. |
 | **LSP Go-To-Def** | `cortex_lsp_goto_def` | Asks the Language Server where a symbol is defined. Returns `file:line:col` (1-based). Use to trace call chains across crate boundaries without guessing. Same `$PATH` requirements as `cortex_lsp_hover`. |
 | **Learn Rule** | `cortex_learn_rule` | Persist a new constraint into `agent_rules`. Use Agentic shorthand. `scope=global` or `scope=<project_path>`. Mandatory after solving complex bugs or establishing new patterns. |

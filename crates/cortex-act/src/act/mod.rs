@@ -15,4 +15,5 @@ pub mod search_exact;
 pub mod semantic_search;
 pub mod shell_exec;
 pub mod sql_editor;
+pub mod test_runner;
 pub mod write_file;

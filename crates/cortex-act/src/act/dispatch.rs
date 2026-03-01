@@ -322,15 +322,29 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_learn_rule" => crate::act::learn_rule::run(args)
             .map_err(|e| format!("cortex_learn_rule failed: {e}")),
 
-        "cortex_write_file" => crate::act::write_file::run(args)
-            .map_err(|e| format!("cortex_write_file failed: {e}")),
-
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
             .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
 
-        // ── Safe FS operations ───────────────────────────────────────────
+        // ── TDD Test Runner ───────────────────────────────────────
+        "cortex_test_runner" => crate::act::test_runner::run(args)
+            .map_err(|e| format!("cortex_test_runner failed: {e}")),
+
+        // ── Safe FS operations ─────────────────────────────────
         "cortex_fs_manage" => crate::act::fs_manage::run(args)
             .map_err(|e| format!("cortex_fs_manage failed: {e}")),
+
+        // Compat shims — old standalone tools; now handled by cortex_fs_manage
+        // cortex_patch_file shim lives higher up in the match (line 87) — unchanged.
+        "cortex_write_file" => {
+            // Compat shim: remap file_path → path, inject action=write
+            let mut remapped = args.clone();
+            if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
+                remapped["path"] = serde_json::Value::String(fp.to_string());
+            }
+            remapped["action"] = serde_json::Value::String("write".to_string());
+            crate::act::fs_manage::run(&remapped)
+                .map_err(|e| format!("cortex_write_file (shim) failed: {e}"))
+        },
 
         // ── LSP type-inference bridge ─────────────────────────────────────
         "cortex_lsp_hover" => crate::act::lsp_client::run_hover(args)

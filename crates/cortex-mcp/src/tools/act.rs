@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 /// Every cortex-act tool name, used to route incoming `tools/call` requests.
 pub const TOOL_NAMES: &[&str] = &[
     "cortex_act_edit_ast",
-    "cortex_patch_file",
-    "cortex_act_run_async",
-    "cortex_check_job",
-    "cortex_kill_job",
+    // FS god — replaces cortex_write_file + cortex_patch_file (compat shims kept in dispatch)
+    "cortex_fs_manage",
+    // Job manager — replaces cortex_act_run_async / cortex_check_job / cortex_kill_job
+    "cortex_job_manager",
     "cortex_act_edit_data_graph",
     "cortex_act_edit_markup",
     "cortex_act_sql_surgery",
@@ -22,12 +22,13 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_semantic_code_search",
     "cortex_search_exact",
     "cortex_learn_rule",
-    "cortex_write_file",
     "cortex_mcp_hot_reload",
-    // New in this release
-    "cortex_fs_manage",
     "cortex_lsp_hover",
     "cortex_lsp_goto_def",
+    "cortex_test_runner",
+    // Unlisted compat shims (still dispatched but not advertised):
+    // cortex_write_file, cortex_patch_file,
+    // cortex_act_run_async, cortex_check_job, cortex_kill_job
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -59,56 +60,21 @@ pub fn tools() -> Vec<Value> {
                 "required": ["file", "edits"]
             }
         }),
-        // ── Env / INI / KV Patcher ────────────────────────────────────────
+        // (cortex_patch_file removed — use cortex_fs_manage action=patch)
+        // ── Async Job Manager ─────────────────────────────────────────────
         json!({
-            "name": "cortex_patch_file",
-            "description": "Surgically patch key-value text files (`.env`, `.ini`, and plain `key=value` files) by key name. Avoids full-file rewrites. Do NOT use for Markdown/HTML/XML (use cortex_act_edit_markup) or JSON/YAML/TOML (use cortex_act_edit_data_graph).",
+            "name": "cortex_job_manager",
+            "description": "Manage long-running background jobs. action=start: run a shell command asynchronously and return job_id immediately. action=poll: check status/output of a running job (returns status, exit_code, log_tail). action=kill: send SIGTERM to terminate a job.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file":          { "type": "string", "description": "Abs path to target file." },
-                    "type":          { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format: env (.env), ini (.ini), or generic key=value text (kv)." },
-                    "action":        { "type": "string", "enum": ["set", "delete"], "description": "set: upsert key/value. delete: remove key." },
-                    "target":        { "type": "string", "description": "Key name to modify (e.g. API_KEY)." },
-                    "value":         { "description": "New value (required for set)." }
+                    "action":       { "type": "string",  "enum": ["start", "poll", "kill"], "description": "start: launch command. poll: check status. kill: terminate." },
+                    "command":      { "type": "string",  "description": "Shell command to execute (required for start)." },
+                    "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill)." },
+                    "cwd":          { "type": "string",  "description": "Working directory (start only). Default: cwd." },
+                    "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 }
                 },
-                "required": ["file", "type", "action", "target"]
-            }
-        }),
-        // ── Async Job Runner ──────────────────────────────────────────────
-        json!({
-            "name": "cortex_act_run_async",
-            "description": "Run a shell command as a background job. Returns immediately with job_id. Poll with cortex_check_job. Use for long-running builds, scripts, or any command that may exceed MCP timeout.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "command":      { "type": "string",  "description": "Shell command to execute." },
-                    "cwd":          { "type": "string",  "description": "Working directory. Default: cwd." },
-                    "timeout_secs": { "type": "integer", "description": "Hard timeout seconds. Default 300.", "default": 300 }
-                },
-                "required": ["command"]
-            }
-        }),
-        json!({
-            "name": "cortex_check_job",
-            "description": "Poll a background job (from cortex_act_run_async). Returns status (running/done/failed), exit code, duration_secs, and last 20 lines of output (log_tail).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "job_id": { "type": "string", "description": "Job ID from cortex_act_run_async." }
-                },
-                "required": ["job_id"]
-            }
-        }),
-        json!({
-            "name": "cortex_kill_job",
-            "description": "Terminate a background job (SIGTERM). No-op if job already finished.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "job_id": { "type": "string", "description": "Job ID to terminate." }
-                },
-                "required": ["job_id"]
+                "required": ["action"]
             }
         }),
         // ── Data Graph Editor ─────────────────────────────────────────────
@@ -188,18 +154,18 @@ pub fn tools() -> Vec<Value> {
             }
         }),
 
-        // ── Synchronous Shell Exec ────────────────────────────────────────
+        // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout (default 10 s). Use `cwd` to target any directory including sibling projects — this replaces the need for cortex_mesh_remote_shell. For long-running builds use cortex_act_run_async instead.",
+            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout default 10 s. Set run_diagnostics=true to ignore command and auto-run the correct compiler check (cargo check / tsc / go build etc.) based on the workspace manifest. For long-running builds use cortex_job_manager instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "command":      { "type": "string",  "description": "Shell command to run." },
-                    "cwd":          { "type": "string",  "description": "Working directory (optional)." },
-                    "timeout_secs": { "type": "integer", "description": "Hard timeout in seconds. Default 10.", "default": 10 }
-                },
-                "required": ["command"]
+                    "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
+                    "cwd":             { "type": "string",  "description": "Working directory (optional)." },
+                    "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 10 (60 when run_diagnostics=true).", "default": 10 },
+                    "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false }
+                }
             }
         }),
         // ── Batch Execute (Meta-Tool) ─────────────────────────────────────
@@ -285,19 +251,7 @@ pub fn tools() -> Vec<Value> {
                 "required": ["scope", "rule"]
             }
         }),
-        // ── Write File ────────────────────────────────────────────────────────
-        json!({
-            "name": "cortex_write_file",
-            "description": "Write content to a file, creating parent directories automatically. Use for creating new files from scratch without shell-escaping risks. For editing existing files use cortex_act_edit_ast or cortex_act_edit_markup instead.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file_path": { "type": "string", "description": "Absolute or cwd-relative path to the file to write." },
-                    "content":   { "type": "string", "description": "Full content to write. Overwrites existing file." }
-                },
-                "required": ["file_path", "content"]
-            }
-        }),
+        // ── Write File (removed — using cortex_fs_manage action=write) ───
         // ── MCP Worker Hot Reload ─────────────────────────────────────────
         json!({
             "name": "cortex_mcp_hot_reload",
@@ -309,16 +263,20 @@ pub fn tools() -> Vec<Value> {
                 }
             }
         }),
-        // ── Safe FS Operations ────────────────────────────────────────────
+        // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Safe Rust-native file-system operations (delete, rename, move, copy) that automatically fire a Vector DB tombstone/re-index event to cortex-sync. Use this INSTEAD of shell `rm` / `mv` so the code-node index stays in sync without manual intervention.\n\nActions:\n- `delete` — remove file or directory; purges all code_nodes rows.\n- `rename` — rename a file in-place; tombstones old path, indexes new path.\n- `move`   — alias for rename (can cross directories).\n- `copy`   — duplicate a file; queues index of the destination.",
+            "description": "Safe Rust-native file-system operations that automatically fire a Vector DB tombstone/re-index event to cortex-sync. Use this INSTEAD of shell `rm` / `mv` / `touch` / `mkdir` so the code-node index stays in sync.\n\nActions:\n- `write`  — create/overwrite file; auto-creates parent dirs.\n- `patch`  — surgically update a key in .env / .ini / kv file.\n- `mkdir`  — create directory tree (mkdir -p).\n- `delete` — remove file or directory; purges all code_nodes rows.\n- `rename` — rename a file in-place; tombstones old path, indexes new path.\n- `move`   — alias for rename (can cross directories).\n- `copy`   — duplicate a file; queues index of the destination.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action":   { "type": "string", "enum": ["delete", "rename", "move", "copy"], "description": "Operation to perform." },
-                    "path":     { "type": "string", "description": "Absolute path of the source file or directory." },
-                    "new_path": { "type": "string", "description": "Absolute destination path (required for rename / move / copy)." }
+                    "action":   { "type": "string", "enum": ["write", "patch", "mkdir", "delete", "rename", "move", "copy"], "description": "Operation to perform." },
+                    "path":     { "type": "string", "description": "Absolute path of the source file or directory (or destination for write/mkdir)." },
+                    "new_path": { "type": "string", "description": "Absolute destination path (required for rename / move / copy)." },
+                    "content":  { "type": "string", "description": "File content to write (required for write)." },
+                    "type":     { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format (required for patch)." },
+                    "target":   { "type": "string", "description": "Key name to modify (required for patch)." },
+                    "value":    { "description": "New value (required for patch action=set)." }
                 },
                 "required": ["action", "path"]
             }
@@ -349,6 +307,20 @@ pub fn tools() -> Vec<Value> {
                     "character": { "type": "integer", "description": "0-based column / character offset." }
                 },
                 "required": ["file", "line", "character"]
+            }
+        }),
+        // ── TDD Test Runner ────────────────────────────────────
+        json!({
+            "name": "cortex_test_runner",
+            "description": "Execute a test command, strip ANSI noise, and return a clean JSON result. On failure, extracts only the assertion mismatches and stack traces — preventing test noise from overflowing the LLM context window. Ideal for autonomous TDD: run a focused test, read failures, fix, repeat.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "test_command":  { "type": "string",  "description": "Test command to run, e.g. 'cargo test test_name', 'npm run test', 'pytest tests/test_foo.py'." },
+                    "cwd":           { "type": "string",  "description": "Working directory (optional)." },
+                    "timeout_secs": { "type": "integer", "description": "Hard timeout. Default 120 s.", "default": 120 }
+                },
+                "required": ["test_command"]
             }
         }),
     ]

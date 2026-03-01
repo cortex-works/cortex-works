@@ -1,16 +1,18 @@
-//! cortex_fs_manage — safe Rust-native file-system operations.
+//! cortex_fs_manage — unified physical file-system tool.
 //!
-//! Every operation is implemented with `std::fs` (no shell subprocess) and
-//! automatically fires a tombstone event to cortex-sync so the Vector DB
-//! stays consistent without manual intervention.
+//! Single entry-point for ALL file-system mutations. Fires Vector DB
+//! tombstone/re-index events so cortex-sync stays consistent.
 //!
 //! ## Supported actions
-//! | action   | required params         | effect                                   |
-//! |----------|-------------------------|------------------------------------------|
-//! | `delete` | `path`                  | Remove file or directory; tombstone DB.  |
-//! | `rename` | `path`, `new_path`      | Rename in-place; tombstone old, index new. |
-//! | `move`   | `path`, `new_path`      | Same as rename (alias).                  |
-//! | `copy`   | `path`, `new_path`      | Duplicate; queue index of destination.   |
+//! | action   | required params              | effect                                    |
+//! |----------|------------------------------|-------------------------------------------|
+//! | `write`  | `path`, `content`            | Create/overwrite file; auto-creates dirs. |
+//! | `patch`  | `path`, `type`, `target`, `action` | Key-value patch (.env / .ini / kv). |
+//! | `mkdir`  | `path`                       | Create directory tree (like mkdir -p).    |
+//! | `delete` | `path`                       | Remove file or directory; tombstone DB.   |
+//! | `rename` | `path`, `new_path`           | Rename in-place; tombstone old, index new.|
+//! | `move`   | `path`, `new_path`           | Same as rename (can cross directories).   |
+//! | `copy`   | `path`, `new_path`           | Duplicate; queue index of destination.    |
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -20,17 +22,115 @@ pub fn run(args: &Value) -> Result<String> {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("'action' required (delete | rename | move | copy)"))?;
+        .ok_or_else(|| anyhow::anyhow!("'action' required (write | patch | mkdir | delete | rename | move | copy)"))?;
 
     match action {
-        "delete" => handle_delete(args),
+        "write"          => handle_write(args),
+        "patch"          => handle_patch(args),
+        "mkdir"          => handle_mkdir(args),
+        "delete"         => handle_delete(args),
         "rename" | "move" => handle_rename(args),
-        "copy" => handle_copy(args),
+        "copy"           => handle_copy(args),
         other => Err(anyhow::anyhow!(
-            "Unknown action '{}'. Supported: delete, rename, move, copy",
+            "Unknown action '{}'. Supported: write, patch, mkdir, delete, rename, move, copy",
             other
         )),
     }
+}
+
+// ── write ─────────────────────────────────────────────────────────────────────
+
+fn handle_write(args: &Value) -> Result<String> {
+    let path_str = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("'path' required for write"))?;
+
+    let content = args
+        .get("content")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("'content' required for write"))?;
+
+    let path = std::path::Path::new(path_str);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Cannot create parent dir '{}'", parent.display()))?;
+        }
+    }
+    std::fs::write(path, content)
+        .with_context(|| format!("Failed to write '{}'", path_str))?;
+
+    tracing::info!("[fs_manage] Wrote {} bytes to: {}", content.len(), path_str);
+
+    // Queue index of the new/updated file.
+    let project = find_project_root(path);
+    crate::fire_index_modified(project, path_str.to_string());
+
+    Ok(format!("Written {} bytes to `{}`", content.len(), path_str))
+}
+
+// ── patch (.env / .ini / kv) ─────────────────────────────────────────────────
+
+fn handle_patch(args: &Value) -> Result<String> {
+    let file = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("'path' required for patch"))?;
+
+    let patch_type = args
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("env");
+
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("set");
+
+    let target = args
+        .get("target")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("'target' (key name) required for patch"))?;
+
+    let value_as_string: Option<String> = args.get("value").map(|v| {
+        if let Some(s) = v.as_str() {
+            s.to_string()
+        } else if let Some(n) = v.as_i64() {
+            n.to_string()
+        } else if let Some(n) = v.as_f64() {
+            n.to_string()
+        } else if let Some(b) = v.as_bool() {
+            b.to_string()
+        } else {
+            v.to_string()
+        }
+    });
+
+    match patch_type {
+        "env" | "ini" | "kv" => {
+            crate::act::env_patcher::patch_env(file, action, target, value_as_string.as_deref())
+                .map_err(|e| anyhow::anyhow!("patch({patch_type}) failed: {}", e))
+        }
+        other => Err(anyhow::anyhow!(
+            "Unknown patch type: '{}'. Use: env | ini | kv",
+            other
+        )),
+    }
+}
+
+// ── mkdir ─────────────────────────────────────────────────────────────────────
+
+fn handle_mkdir(args: &Value) -> Result<String> {
+    let path_str = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("'path' required for mkdir"))?;
+
+    std::fs::create_dir_all(path_str)
+        .with_context(|| format!("Failed to create directory '{}'", path_str))?;
+    tracing::info!("[fs_manage] Created directory: {}", path_str);
+    Ok(format!("Directory created: `{}`", path_str))
 }
 
 // ── delete ────────────────────────────────────────────────────────────────────
