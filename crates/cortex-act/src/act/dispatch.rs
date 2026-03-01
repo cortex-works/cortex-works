@@ -353,6 +353,10 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_lsp_goto_def" => crate::act::lsp_client::run_goto_def(args)
             .map_err(|e| format!("cortex_lsp_goto_def failed: {e}")),
 
+        // ── Self-review diff (structured, token-efficient) ────────────────
+        "cortex_review_diff" => crate::act::review_diff::run(args)
+            .map_err(|e| format!("cortex_review_diff failed: {e}")),
+
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
              cortex_job_manager, \

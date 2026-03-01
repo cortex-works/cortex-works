@@ -26,6 +26,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_lsp_hover",
     "cortex_lsp_goto_def",
     "cortex_test_runner",
+    // Self-review mechanism
+    "cortex_review_diff",
     // Unlisted compat shims (still dispatched but not advertised):
     // cortex_write_file, cortex_patch_file,
     // cortex_act_run_async, cortex_check_job, cortex_kill_job
@@ -321,6 +323,18 @@ pub fn tools() -> Vec<Value> {
                     "timeout_secs": { "type": "integer", "description": "Hard timeout. Default 120 s.", "default": 120 }
                 },
                 "required": ["test_command"]
+            }
+        }),
+        // ── Self-Review Diff ──────────────────────────────────────
+        json!({
+            "name": "cortex_review_diff",
+            "description": "Run `git diff` and parse the output into a compact, AI-readable JSON structure. Context lines are stripped — only added (+), removed (-), and hunk (@@ ) lines are kept. This saves ~70% of tokens vs raw diff. Use BEFORE every `git commit` to catch unintended changes, debug logs, or formatting noise.\n\nReturns: { truncated, total_diff_lines, files: [{ file, changes: [{ type, line, content }] }] }",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "staged_only": { "type": "boolean", "description": "When true, runs `git diff --staged` (index vs HEAD). Default false (working tree vs HEAD).", "default": false },
+                    "cwd":         { "type": "string",  "description": "Git repository root or sub-directory (optional)." }
+                }
             }
         }),
     ]
