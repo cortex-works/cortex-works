@@ -305,6 +305,9 @@ pub struct CrawlResponse {
     pub results: Vec<CrawlPageResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sitemap: Option<Vec<String>>,
+    /// Set when the crawl was truncated by a hard safety limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 // Structured extraction types

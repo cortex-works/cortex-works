@@ -10,6 +10,12 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 use url::Url;
 
+// ── Hard safety limits — never exceed these regardless of caller input ────────
+/// Maximum URLs that may be collected in a single crawl run.
+pub const MAX_PAGES_HARD_LIMIT: usize = 50;
+/// Maximum BFS depth a crawl may recurse into.
+pub const MAX_DEPTH_HARD_LIMIT: usize = 2;
+
 /// Configuration for website crawling
 #[derive(Clone)]
 pub struct CrawlConfig {
@@ -70,10 +76,21 @@ impl Default for CrawlConfig {
 pub async fn crawl_website(
     state: &Arc<AppState>,
     start_url: &str,
-    config: CrawlConfig,
+    mut config: CrawlConfig,
     use_proxy: bool,
 ) -> Result<CrawlResponse> {
     let start_time = Instant::now();
+
+    // ── Hard-limit enforcement (cannot be overridden by caller) ─────────────
+    let hard_limit_hit = config.max_pages > MAX_PAGES_HARD_LIMIT || config.max_depth > MAX_DEPTH_HARD_LIMIT;
+    if hard_limit_hit {
+        warn!(
+            "[crawl] caller requested max_pages={} max_depth={}, clamped to hard limits ({}/{})",
+            config.max_pages, config.max_depth, MAX_PAGES_HARD_LIMIT, MAX_DEPTH_HARD_LIMIT
+        );
+    }
+    config.max_pages = config.max_pages.min(MAX_PAGES_HARD_LIMIT);
+    config.max_depth = config.max_depth.min(MAX_DEPTH_HARD_LIMIT);
 
     // Parse and validate start URL
     let base_url = Url::parse(start_url)?;
@@ -317,6 +334,13 @@ pub async fn crawl_website(
         start_time.elapsed().as_millis()
     );
 
+    // Emit warning when the result set was capped by the hard limit.
+    let warning = if final_results.len() >= MAX_PAGES_HARD_LIMIT {
+        Some("[WARNING: Crawl truncated at hard limit of 50 pages to prevent memory exhaustion]".to_string())
+    } else {
+        None
+    };
+
     Ok(CrawlResponse {
         start_url: start_url.to_string(),
         pages_crawled,
@@ -326,6 +350,7 @@ pub async fn crawl_website(
         unique_domains: domains,
         results: final_results,
         sitemap: Some(sitemap),
+        warning,
     })
 }
 

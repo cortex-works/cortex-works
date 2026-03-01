@@ -248,14 +248,40 @@ pub fn dispatch(tool_name: &str, args: &Value) -> Result<String> {
 fn scout_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            // ── Step 3: cap to 2 workers so scout's RT doesn't compete
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            // ── Cap to 2 workers so scout's RT doesn't compete
             // aggressively with the cortex-sync daemon's own runtime. ──────
             .worker_threads(2)
             .thread_name("cortex-scout-worker")
             .enable_all()
             .build()
-            .expect("failed to create cortex-scout tokio runtime")
+            .expect("failed to create cortex-scout tokio runtime");
+
+        // ── Zombie browser cleanup on graceful shutdown ───────────────────
+        // Spawn a background task that listens for SIGTERM / Ctrl-C and
+        // kills any lingering headless Chromium processes before exiting.
+        rt.spawn(async {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                match signal(SignalKind::terminate()) {
+                    Ok(mut sigterm) => tokio::select! {
+                        _ = sigterm.recv() => {}
+                        _ = tokio::signal::ctrl_c() => {}
+                    },
+                    Err(_) => { let _ = tokio::signal::ctrl_c().await; }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+            tracing::info!("[scout] shutdown signal — killing zombie browser processes");
+            let _ = std::process::Command::new("pkill").args(["-f", "chromium"]).status();
+            let _ = std::process::Command::new("pkill").args(["-f", "chrome"]).status();
+        });
+
+        rt
     })
 }
 
@@ -637,8 +663,12 @@ async fn run_crawl(state: &Arc<AppState>, args: &Value) -> Result<String> {
     };
 
     let config = CrawlConfig {
-        max_depth:         args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(3) as usize,
-        max_pages:         args.get("max_pages").and_then(|v| v.as_u64()).unwrap_or(50) as usize,
+        // Clamp at the API layer too (defence-in-depth; crawl.rs enforces the
+        // same limits independently in case CrawlConfig is constructed elsewhere).
+        max_depth:      (args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize)
+                            .min(crate::tools::crawl::MAX_DEPTH_HARD_LIMIT),
+        max_pages:      (args.get("max_pages").and_then(|v| v.as_u64()).unwrap_or(50) as usize)
+                            .min(crate::tools::crawl::MAX_PAGES_HARD_LIMIT),
         max_concurrent:    args.get("max_concurrent").and_then(|v| v.as_u64()).unwrap_or(5) as usize,
         same_domain_only:  args.get("same_domain_only").and_then(|v| v.as_bool()).unwrap_or(true),
         include_patterns:  args.get("include_patterns").and_then(|v| v.as_array())

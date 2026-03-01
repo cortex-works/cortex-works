@@ -87,9 +87,16 @@ Never get stuck. Escalate autonomously:
 - **Low Confidence / Extraction < 0.4:** Retry with `quality_mode: "aggressive"` (CDP rendering).
 - **Still Failing / Auth Wall:** Escalate → `cortex_scout_visual` → `cortex_scout_human_auth`.
 - **`{"code": "BROWSER_UNAVAILABLE"}`:** If `cortex_scout_visual` or `cortex_scout_human_auth` returns this code, do NOT retry — the host has no browser runtime. Fall back to `cortex_scout_fetch` with `quality_mode: "aggressive"` instead.
+- **Zombie Browser Processes:** If visual/auth tools begin to hang or timeout consistently, autonomously run `cortex_act_shell_exec` with command `pkill -f chromium || pkill -f chrome` to clear orphaned headless browser processes. The scout runtime also auto-runs this on SIGTERM/Ctrl-C.
 
 ### 5. Automatic Memory Logging
-Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cortex_scout_deep_research` are **automatically fire-and-forget logged** to `cortex_lance` on success (intent + 300-char snippet). No explicit `cortex_remember` call is needed after scout research tools — the bridge is built into `dispatch_async`.## ⚡ TOOL QUICK REFERENCE
+Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cortex_scout_deep_research` are **automatically fire-and-forget logged** to `cortex_lance` on success (intent + 300-char snippet). No explicit `cortex_remember` call is needed after scout research tools — the bridge is built into `dispatch_async`.
+
+### 6. Crawl Hard Limits (non-negotiable)
+`cortex_scout_crawl` enforces Rust-level hard limits regardless of agent input:
+- **Max pages:** 50 URLs (clamped in both `run_crawl` and `crawl_website`).
+- **Max depth:** 2 BFS levels.
+- If the crawl was truncated, the response JSON includes `"warning": "[WARNING: Crawl truncated at hard limit of 50 pages to prevent memory exhaustion]"`. Agents must surface this to the user.## ⚡ TOOL QUICK REFERENCE
 
 | Task Category | Tool to Use | Notes |
 | :--- | :--- | :--- |
