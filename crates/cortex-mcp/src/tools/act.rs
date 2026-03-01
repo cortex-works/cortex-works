@@ -24,6 +24,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_learn_rule",
     "cortex_write_file",
     "cortex_mcp_hot_reload",
+    // New in this release
+    "cortex_fs_manage",
+    "cortex_lsp_hover",
+    "cortex_lsp_goto_def",
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -303,6 +307,48 @@ pub fn tools() -> Vec<Value> {
                 "properties": {
                     "reason": { "type": "string", "description": "Optional reason string for stderr logging." }
                 }
+            }
+        }),
+        // ── Safe FS Operations ────────────────────────────────────────────
+        json!({
+            "name": "cortex_fs_manage",
+            "description": "Safe Rust-native file-system operations (delete, rename, move, copy) that automatically fire a Vector DB tombstone/re-index event to cortex-sync. Use this INSTEAD of shell `rm` / `mv` so the code-node index stays in sync without manual intervention.\n\nActions:\n- `delete` — remove file or directory; purges all code_nodes rows.\n- `rename` — rename a file in-place; tombstones old path, indexes new path.\n- `move`   — alias for rename (can cross directories).\n- `copy`   — duplicate a file; queues index of the destination.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action":   { "type": "string", "enum": ["delete", "rename", "move", "copy"], "description": "Operation to perform." },
+                    "path":     { "type": "string", "description": "Absolute path of the source file or directory." },
+                    "new_path": { "type": "string", "description": "Absolute destination path (required for rename / move / copy)." }
+                },
+                "required": ["action", "path"]
+            }
+        }),
+        // ── LSP Hover ─────────────────────────────────────────────────────
+        json!({
+            "name": "cortex_lsp_hover",
+            "description": "Query the Language Server for hover information (inferred type, doc-comment, signature) at a specific source position. Bridges the AST structural view with live LSP type inference — use this when you need to know what type a variable is, or what methods are available on it.\n\nRequires the appropriate LSP server to be installed and in $PATH:\n- Rust → `rust-analyzer`\n- Python → `pyright-langserver`\n- TypeScript/JavaScript → `typescript-language-server`\n- Go → `gopls`\n\nTIP: Use `cortex_symbol_analyzer action=read_source` first to find the exact line/character of the symbol you want to inspect.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file":      { "type": "string", "description": "Absolute path to the source file." },
+                    "line":      { "type": "integer", "description": "0-based line number (LSP convention)." },
+                    "character": { "type": "integer", "description": "0-based column / character offset (LSP convention)." }
+                },
+                "required": ["file", "line", "character"]
+            }
+        }),
+        // ── LSP Go-To-Definition ──────────────────────────────────────────
+        json!({
+            "name": "cortex_lsp_goto_def",
+            "description": "Ask the Language Server where a symbol at a given position is defined. Returns `file:line:col` (1-based display). Useful for tracing call chains across crate boundaries without guessing import paths.\n\nSame LSP server requirements as `cortex_lsp_hover`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file":      { "type": "string", "description": "Absolute path to the source file." },
+                    "line":      { "type": "integer", "description": "0-based line number." },
+                    "character": { "type": "integer", "description": "0-based column / character offset." }
+                },
+                "required": ["file", "line", "character"]
             }
         }),
     ]

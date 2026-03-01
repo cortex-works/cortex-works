@@ -67,11 +67,23 @@ pub struct IndexerHandle {
     pub tx: mpsc::Sender<IndexEvent>,
 }
 
+/// Process-global clone of the indexer's sender channel.
+///
+/// Set once by [`spawn_indexer`] and readable from any thread (including the
+/// synchronous MCP main thread) without entering an async context.
+/// `cortex-mcp` uses this to wire `cortex_fs_manage` tombstone events directly
+/// into the indexer without going through the HTTP dashboard API.
+pub static GLOBAL_INDEXER_TX: std::sync::OnceLock<mpsc::Sender<IndexEvent>> =
+    std::sync::OnceLock::new();
+
 // ─── Spawn ────────────────────────────────────────────────────────────────────
 
 /// Spawn the background indexer and return its handle.
 pub fn spawn_indexer(db: LanceDb, shutdown_rx: watch::Receiver<bool>) -> IndexerHandle {
     let (tx, rx) = mpsc::channel::<IndexEvent>(512);
+    // Publish the sender globally so cortex-act (fs_manage) can fire
+    // tombstone / re-index events from the synchronous MCP main thread.
+    let _ = GLOBAL_INDEXER_TX.set(tx.clone());
     tokio::spawn(async move {
         indexer_loop(db, rx, shutdown_rx).await;
     });

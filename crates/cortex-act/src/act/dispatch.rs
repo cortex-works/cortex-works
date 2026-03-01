@@ -294,13 +294,25 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
             .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
 
+        // ── Safe FS operations ───────────────────────────────────────────
+        "cortex_fs_manage" => crate::act::fs_manage::run(args)
+            .map_err(|e| format!("cortex_fs_manage failed: {e}")),
+
+        // ── LSP type-inference bridge ─────────────────────────────────────
+        "cortex_lsp_hover" => crate::act::lsp_client::run_hover(args)
+            .map_err(|e| format!("cortex_lsp_hover failed: {e}")),
+
+        "cortex_lsp_goto_def" => crate::act::lsp_client::run_goto_def(args)
+            .map_err(|e| format!("cortex_lsp_goto_def failed: {e}")),
+
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
              cortex_act_run_async, cortex_check_job, cortex_kill_job, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
-             cortex_learn_rule, cortex_write_file, cortex_mcp_hot_reload",
+             cortex_learn_rule, cortex_write_file, cortex_mcp_hot_reload, \
+             cortex_fs_manage, cortex_lsp_hover, cortex_lsp_goto_def",
             other
         )),
     }

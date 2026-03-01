@@ -136,6 +136,35 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
         )
     };
 
+    // ── 2b. Wire cortex_fs_manage → cortex-sync tombstone/re-index bridge ──────
+    // The callbacks are registered here (once) and invoked from the synchronous
+    // MCP main thread later.  They call `blocking_send` on the global indexer
+    // TX that cortex-sync sets inside `spawn_indexer` — safe from non-async
+    // context.  If the daemon is a thin client (not the Leader) the TX will
+    // simply be None and the callbacks are silent no-ops.
+    cortex_act::set_tombstone_callback(std::sync::Arc::new(|project_path, file_path| {
+        if let Some(tx) = cortex_sync::indexer::GLOBAL_INDEXER_TX.get() {
+            let event = cortex_sync::indexer::IndexEvent::FileDeleted {
+                project_path,
+                file_path,
+            };
+            if let Err(e) = tx.blocking_send(event) {
+                tracing::warn!(target: "cortex_fs_manage", "tombstone send failed: {e}");
+            }
+        }
+    }));
+    cortex_act::set_index_modified_callback(std::sync::Arc::new(|project_path, file_path| {
+        if let Some(tx) = cortex_sync::indexer::GLOBAL_INDEXER_TX.get() {
+            let event = cortex_sync::indexer::IndexEvent::FileModified {
+                project_path,
+                file_path,
+            };
+            if let Err(e) = tx.blocking_send(event) {
+                tracing::warn!(target: "cortex_fs_manage", "index-modified send failed: {e}");
+            }
+        }
+    }));
+
     // ── 3. Background auto-indexing: scan sibling repos and persist to DB ─
     // Pure synchronous I/O — runs in a plain OS thread, never blocks the MCP loop.
     // Results land in `known_projects` (SQLite) so they survive across sessions
