@@ -40,6 +40,29 @@ You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 
 ## PART 2: CORTEX-SCOUT (RESEARCH & FETCH)
 
+`crates/cortex-scout` is now a **workspace member** — assimilated from ShadowCrawl v3.1.1 into the monorepo.
+
+### Architecture
+- **lib:** `cortex_scout` crate in `crates/cortex-scout/` — 74 source files providing web scraping, search, browser CDP, NLP, and proxy management.
+- **Standalone bin:** `target/release/scout` — minimal stdio MCP server via `src/bin/scout.rs`.
+- **Embedded:** 7 tools exposed through `cortex-mcp` via `cortex_scout::scout::{TOOL_NAMES, tools(), dispatch()}`.
+- **No lancedb:** History/memory uses a stub `src/history.rs` — actual vector memory lives in `cortex-db` / `cortex_memory_retriever`.
+- **autobins = false:** Only `scout` bin is compiled; legacy ShadowCrawl binaries are suppressed.
+
+### Tool Consolidation (13 → 7)
+
+| Unified Tool | Replaces |
+|---|---|
+| `cortex_scout_fetch` | scrape_url · scrape_batch · extract_structured · fetch_then_extract |
+| `cortex_scout_web_search` | search_web · search_structured · non_robot_search |
+| `cortex_scout_visual` | visual_scout |
+| `cortex_scout_human_auth` | human_auth_session |
+| `cortex_scout_proxy` | proxy_manager |
+| `cortex_scout_crawl` | crawl_website |
+| `cortex_scout_deep_research` | deep_research |
+
+*Discarded:* `research_history` / `memory_search` → use `cortex_memory_retriever` from `cortex-act`.
+
 ### 1. Memory-First Cache Guard (MANDATORY)
 ALWAYS call `research_history` BEFORE any search/fetch. Skip live fetch ONLY IF ALL conditions are met:
 1. `skip_live_fetch == true`
@@ -49,36 +72,32 @@ ALWAYS call `research_history` BEFORE any search/fetch. Skip live fetch ONLY IF 
 5. No placeholder/blocked warnings.
 
 ### 2. Search & Fetch Hierarchy
-- **Single-hop Search:** `search_structured` (Default. Combines search + summary).
-- **Multi-source Synthesis:** `deep_research` (For comparative/open-ended questions requiring ≥ 3 sources).
-- **Known URLs (Docs/Articles):** `scrape_url` with `output_format: "clean_json"`, `strict_relevance: true`, and explicit `query`.
-- **Schema Extraction:** `fetch_then_extract` (one-shot) or `extract_structured`.
+- **Single-hop Search:** `cortex_scout_web_search` (Default. Combines search + summary).
+- **Multi-source Synthesis:** `cortex_scout_deep_research` (For comparative/open-ended questions requiring ≥ 3 sources).
+- **Known URLs (Docs/Articles):** `cortex_scout_fetch` with `output_format: "clean_json"`, `strict_relevance: true`, and explicit `query`.
+- **Schema Extraction:** `cortex_scout_fetch` with `extraction_schema` (one-shot).
 
 ### 3. Dynamic Tuning & Detection
 - **Token Control:** Tune `max_chars` (default 10k, up to 50k for deep content, lower for summaries).
-- **Raw File Bypass:** URLs ending in `.md`, `.json`, `.csv`, etc., auto-skip the HTML pipeline (`raw_markdown_url` warning). For these, use `output_format: "clean_json"` or `"text"`.
+- **Raw File Bypass:** URLs ending in `.md`, `.json`, `.csv`, etc., auto-skip the HTML pipeline. For these, use `output_format: "clean_json"` or `"text"`.
 
 ### 4. Escalation & Anti-Bot Protocols
 Never get stuck. Escalate autonomously:
-- **403/429/IP-Block:** Call `proxy_manager(action: "grab")` ➔ Retry with `use_proxy: true`.
-- **Low Confidence (< 0.3) / Extraction < 0.4:** Retry with `quality_mode: "aggressive"` (CDP rendering).
-- **Still Failing / Auth Wall:** Escalate ➔ `visual_scout` ➔ `human_auth_session` ➔ `non_robot_search`.
-- **JS-Wall (Extract):** If `confidence == 0.0` + `placeholder_page` warning ➔ Escalate to CDP/HITL.
-
----
-
+- **403/429/IP-Block:** Call `cortex_scout_proxy(action: "grab")` → Retry with `use_proxy: true`.
+- **Low Confidence / Extraction < 0.4:** Retry with `quality_mode: "aggressive"` (CDP rendering).
+- **Still Failing / Auth Wall:** Escalate → `cortex_scout_visual` → `cortex_scout_human_auth`.
 ## ⚡ TOOL QUICK REFERENCE
 
 | Task Category | Tool to Use | Notes |
 | :--- | :--- | :--- |
-| **Check History** | `research_history` | Step 1 for ANY research. |
-| **Deep Research** | `deep_research` | Multi-hop, synthesizes LLM report. |
-| **Search (Content)** | `search_structured` | Default starting point. |
-| **Fetch Docs** | `scrape_url` | Use `clean_json` format. |
-| **Structured Data** | `fetch_then_extract` | Strict JSON schema extraction. |
-| **Site Discovery** | `crawl_website` | Find sub-pages on doc sites. |
-| **Bypass Blocks** | `proxy_manager` | Use on 403/429 before giving up. |
-| **Auth/CAPTCHA** | `non_robot_search` | LAST resort (Human in the loop). |
+| **Check History** | `cortex_memory_retriever` | Step 1 for ANY research (from cortex-act). |
+| **Deep Research** | `cortex_scout_deep_research` | Multi-hop, synthesizes LLM report. |
+| **Search (Content)** | `cortex_scout_web_search` | Default starting point. |
+| **Fetch Docs** | `cortex_scout_fetch` | Use `clean_json` + `strict_relevance: true` + `query`. |
+| **Structured Data** | `cortex_scout_fetch` | Pass `extraction_schema` for one-shot JSON extraction. |
+| **Site Discovery** | `cortex_scout_crawl` | Find sub-pages on doc sites. |
+| **Bypass Blocks** | `cortex_scout_proxy` | Use on 403/429 before giving up. |
+| **Auth/CAPTCHA** | `cortex_scout_visual` → `cortex_scout_human_auth` | Last resort (Human in the loop). |
 | **Semantic Code Search** | `cortex_semantic_code_search` | ANN search over indexed symbols in `code_nodes`. Requires cortex-sync running. Use instead of grep for concept-based discovery. Add `extract_code: true` for one-shot RAG (injects exact code body, eliminates follow-up read). |
 | **Exact / Regex Search** | `cortex_search_exact` | Deterministic ripgrep-style regex search. Use for exact variable names, imports, error codes — anything vector search misses. Params: `regex_pattern`, `project_path`, optional `file_extension`. |
 | **Diagnostics (Polyglot)** | `cortex_run_diagnostics` | Runs manifest-aware diagnostics: Rust (`cargo check`), TypeScript (`tsc`), Go (`go build ./...`), Maven (`mvn/./mvnw compile -q`), Gradle (`gradle/./gradlew assemble -q`). |
