@@ -698,6 +698,7 @@ pub struct VSCodeCopilotWatcher {
     /// Per-session state.  Only populated on first write-event for each file.
     /// `committed_hash` and `last_offset` survive restarts via the state file.
     session_states: HashMap<String, SessionState>,
+    last_bootstrap_by_project: HashMap<String, Instant>,
 }
 
 impl VSCodeCopilotWatcher {
@@ -714,6 +715,7 @@ impl VSCodeCopilotWatcher {
             storage_root,
             tx,
             session_states,
+            last_bootstrap_by_project: HashMap::new(),
         })
     }
 
@@ -757,16 +759,7 @@ impl VSCodeCopilotWatcher {
                 Ok(Ok(event)) => match event.kind {
                     EventKind::Modify(_) | EventKind::Create(_) => {
                         for path in event.paths {
-                            if self.is_workspace_metadata(&path) {
-                                if let Some(storage_dir) = path.parent() {
-                                    if let Some(project_path) = read_workspace_project_path(storage_dir) {
-                                        crate::bootstrapper::run_for_project_with_ide(
-                                            std::path::Path::new(&project_path),
-                                            Some("vscode"),
-                                        );
-                                    }
-                                }
-                            }
+                            self.maybe_bootstrap_from_path(&path);
                             if self.is_copilot_jsonl(&path) {
                                 self.handle_file_event(&path);
                             }
@@ -799,12 +792,33 @@ impl VSCodeCopilotWatcher {
             && path.components().any(|c| c.as_os_str() == "chatSessions")
     }
 
-    #[inline]
-    fn is_workspace_metadata(&self, path: &Path) -> bool {
-        matches!(
-            path.file_name().and_then(|n| n.to_str()),
-            Some("workspace.json") | Some("meta.json")
-        )
+    fn maybe_bootstrap_from_path(&mut self, path: &Path) {
+        let storage_dir = if self.is_copilot_jsonl(path) {
+            path.parent().and_then(|p| p.parent())
+        } else {
+            path.parent()
+        };
+
+        let Some(storage_dir) = storage_dir else {
+            return;
+        };
+        let Some(project_path) = read_workspace_project_path(storage_dir) else {
+            return;
+        };
+
+        let now = Instant::now();
+        if let Some(last) = self.last_bootstrap_by_project.get(&project_path) {
+            if now.duration_since(*last) < std::time::Duration::from_secs(5) {
+                return;
+            }
+        }
+        self.last_bootstrap_by_project
+            .insert(project_path.clone(), now);
+
+        crate::bootstrapper::run_for_project_with_ide(
+            std::path::Path::new(&project_path),
+            Some("vscode"),
+        );
     }
 
     /// Handle a single FS write/create event for a `.jsonl` session file.

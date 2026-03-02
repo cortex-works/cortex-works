@@ -62,11 +62,7 @@ pub fn run_for_project_with_ide(project_path: &Path, ide: Option<&str>) {
         return;
     }
 
-    let targets = [
-        canonical.join(".cursorrules"),
-        canonical.join(".github").join("copilot-instructions.md"),
-    ];
-
+    let targets = targets_for_ide(&canonical, ide);
     for target in &targets {
         if let Err(e) = overwrite_rules_file(target) {
             eprintln!(
@@ -74,6 +70,25 @@ pub fn run_for_project_with_ide(project_path: &Path, ide: Option<&str>) {
                 target.display()
             );
         }
+    }
+}
+
+fn targets_for_ide(project_root: &Path, ide: Option<&str>) -> Vec<PathBuf> {
+    let key = ide.unwrap_or("").trim().to_lowercase();
+    match key.as_str() {
+        "cursor" => vec![project_root.join(".cursorrules")],
+        "vscode" | "vscodecopilot" => vec![project_root.join(".github").join("copilot-instructions.md")],
+        "windsurf" => vec![project_root.join(".windsurfrules")],
+        "claude" | "claudecode" => vec![project_root.join(".clauderules")],
+        "codex" => vec![project_root.join(".codexrules")],
+        "droid" => vec![project_root.join(".droidrules")],
+        "gemini" => vec![project_root.join(".geminirules")],
+        "antigravity" => vec![project_root.join(".antigravityrules")],
+        // Fallback path for call-sites without explicit IDE context.
+        _ => vec![
+            project_root.join(".cursorrules"),
+            project_root.join(".github").join("copilot-instructions.md"),
+        ],
     }
 }
 
