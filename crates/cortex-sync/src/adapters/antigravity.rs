@@ -561,6 +561,15 @@ impl AntigravityWatcher {
             return;
         };
 
+        // Bootstrap .antigravityrules for this project whenever we first see
+        // it.  The OnceLock HashSet makes subsequent calls zero-cost.
+        if session.project_path != "Unknown Project" {
+            crate::bootstrapper::run_for_project_with_ide(
+                std::path::Path::new(&session.project_path),
+                Some("antigravity"),
+            );
+        }
+
         let hash = compute_hash(&session.intent, &session.decision);
 
         if states

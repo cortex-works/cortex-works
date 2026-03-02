@@ -274,6 +274,10 @@ impl ClaudeWatcher {
             self.project_dir.display()
         );
 
+        // Bootstrap CLAUDE.md for this project on every (re-)open.
+        // The in-memory HashSet guard makes this zero-cost if already done.
+        crate::bootstrapper::run_for_project_with_ide(&self.project_path, Some("claude"));
+
         loop {
             // Check shutdown flag between events (non-blocking).
             if *shutdown_rx.borrow() {

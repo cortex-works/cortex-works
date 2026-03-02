@@ -159,7 +159,7 @@ impl DroidWatcher {
             return;
         }
 
-        // Read the first line to get the project path
+        // Read the first line to get the project path (Droid stores it as WorkspaceRoot).
         let project_path = if let Ok(content) = fs::read_to_string(jsonl_path) {
             if let Some(first_line) = content.lines().next() {
                 if let Ok(meta) = serde_json::from_str::<serde_json::Value>(first_line) {
@@ -176,6 +176,14 @@ impl DroidWatcher {
         } else {
             "Unknown Project".to_string()
         };
+
+        // Bootstrap .droidrules as soon as we know the project path.
+        if project_path != "Unknown Project" {
+            crate::bootstrapper::run_for_project_with_ide(
+                std::path::Path::new(&project_path),
+                Some("droid"),
+            );
+        }
 
         let session_id = jsonl_path
             .file_stem()

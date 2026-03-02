@@ -133,19 +133,33 @@ fn targets_for_ide(project_root: &Path, ide: Option<&str>) -> Vec<PathBuf> {
     let key = ide.unwrap_or("").trim().to_lowercase();
     match key.as_str() {
         "cursor" => vec![project_root.join(".cursorrules")],
-        "vscode" | "vscodecopilot" => vec![project_root.join(".github").join("copilot-instructions.md")],
+        "vscode" | "vscodecopilot" => vec![
+            project_root.join(".github").join("copilot-instructions.md"),
+        ],
         "windsurf" => vec![project_root.join(".windsurfrules")],
-        "claude" | "claudecode" => vec![project_root.join(".clauderules")],
-        "codex" => vec![project_root.join(".codexrules")],
+        // Claude Code reads CLAUDE.md at the project root (official name).
+        "claude" | "claudecode" => vec![project_root.join("CLAUDE.md")],
+        // OpenAI Codex CLI reads AGENTS.md at the project root.
+        "codex" => vec![project_root.join("AGENTS.md")],
+        // Droid (Factory) — custom dotfile.
         "droid" => vec![project_root.join(".droidrules")],
-        "gemini" => vec![project_root.join(".geminirules")],
+        // Gemini CLI reads GEMINI.md at the project root.
+        "gemini" => vec![project_root.join("GEMINI.md")],
+        // Google Antigravity — custom dotfile.
         "antigravity" => vec![project_root.join(".antigravityrules")],
-        // Fallback path for call-sites without explicit IDE context.
+        // Trae IDE stores rules at .trae/rules/project_rules.md.
+        "trae" => vec![
+            project_root.join(".trae").join("rules").join("project_rules.md"),
+        ],
+        // Generic fallback: write all common standard files.
         _ => vec![
             project_root.join(".cursorrules"),
             project_root.join(".windsurfrules"),
             project_root.join(".clinerules"),
             project_root.join(".github").join("copilot-instructions.md"),
+            project_root.join("CLAUDE.md"),
+            project_root.join("AGENTS.md"),
+            project_root.join("GEMINI.md"),
         ],
     }
 }

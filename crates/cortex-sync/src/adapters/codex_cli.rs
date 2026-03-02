@@ -159,7 +159,8 @@ impl CodexWatcher {
             return;
         }
 
-        // Read the first line to get the project path
+        // For Codex CLI, project path comes from session JSON `cwd` field.
+        // (This is a JSONL file in ~/.codex/sessions — one per session.)
         let project_path = if let Ok(content) = fs::read_to_string(jsonl_path) {
             if let Some(first_line) = content.lines().next() {
                 if let Ok(meta) = serde_json::from_str::<serde_json::Value>(first_line) {
@@ -177,6 +178,15 @@ impl CodexWatcher {
         } else {
             "Unknown Project".to_string()
         };
+
+        // Bootstrap AGENTS.md as soon as we know which project this session
+        // belongs to.  OnceLock guard prevents redundant writes.
+        if project_path != "Unknown Project" {
+            crate::bootstrapper::run_for_project_with_ide(
+                std::path::Path::new(&project_path),
+                Some("codex"),
+            );
+        }
 
         let session_id = jsonl_path
             .file_stem()

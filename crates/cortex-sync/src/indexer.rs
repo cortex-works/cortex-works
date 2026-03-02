@@ -31,20 +31,46 @@ use cortex_db::embed::embed_code_node;
 use cortex_db::LanceDb;
 
 /// Rule-file names that trigger self-healing when deleted or modified.
-const RULE_FILES: &[&str] = &[
+/// Checked as **relative paths from the project root** to avoid false positives
+/// on files like `docs/CLAUDE.md` that are unrelated to IDE rules.
+const RULE_FILES_REL: &[&str] = &[
     ".cursorrules",
     ".windsurfrules",
     ".clinerules",
-    "copilot-instructions.md",
+    ".droidrules",
+    ".antigravityrules",
+    ".github/copilot-instructions.md",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "GEMINI.md",
+    ".trae/rules/project_rules.md",
 ];
 
+/// Return `true` iff `file_path` (absolute) is exactly one of the known IDE
+/// rule files relative to `project_path`.
 #[inline]
-fn is_rule_file(file_path: &str) -> bool {
-    let name = std::path::Path::new(file_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    RULE_FILES.contains(&name)
+fn is_rule_file(project_path: &str, file_path: &str) -> bool {
+    let rel = std::path::Path::new(file_path)
+        .strip_prefix(project_path)
+        .ok()
+        .map(|r| r.to_string_lossy().to_string());
+    match rel {
+        Some(r) => RULE_FILES_REL.contains(&r.as_str()),
+        // Fallback: filename-only check for paths that don’t share the prefix.
+        None => {
+            let name = std::path::Path::new(file_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            matches!(
+                name,
+                ".cursorrules"
+                    | ".windsurfrules"
+                    | ".clinerules"
+                    | "copilot-instructions.md"
+            )
+        }
+    }
 }
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -162,7 +188,7 @@ async fn indexer_loop(
                     IndexEvent::FileDeleted { project_path, file_path } => {
                         // VIP bypass: rule files skip ALL filters so dotfile
                         // exclusions cannot suppress self-healing events.
-                        if is_rule_file(&file_path) {
+                        if is_rule_file(&project_path, &file_path) {
                             tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
                             let p = std::path::Path::new(&project_path);
                             crate::bootstrapper::clear_cache(p);
@@ -186,7 +212,7 @@ async fn indexer_loop(
                     IndexEvent::FileModified { project_path, file_path } => {
                         // VIP bypass: rule files skip ALL filters so dotfile
                         // exclusions cannot suppress self-healing events.
-                        if is_rule_file(&file_path) {
+                        if is_rule_file(&project_path, &file_path) {
                             tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
                             let p = std::path::Path::new(&project_path);
                             crate::bootstrapper::clear_cache(p);

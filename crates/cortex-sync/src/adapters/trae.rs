@@ -178,6 +178,15 @@ impl TraeWatcher {
             };
 
         for (ws_dir, project_path) in workspaces {
+            // Bootstrap .trae/rules/project_rules.md for each discovered
+            // workspace.  OnceLock guard keeps this zero-cost after first run.
+            if !project_path.is_empty() && project_path != "Unknown Project" {
+                crate::bootstrapper::run_for_project_with_ide(
+                    std::path::Path::new(&project_path),
+                    Some("trae"),
+                );
+            }
+
             let db_path = ws_dir.join("state.vscdb");
             if !db_path.exists() {
                 continue;
