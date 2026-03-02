@@ -147,6 +147,46 @@ Whenever your Rust backend fetches or queries data (LanceDB, JSON, APIs), it **M
 
 **Implementation pattern:** Add a local `Lean*` projection struct in the tool's `.rs` file, map DB results into it, and `serde_json::to_string_pretty` the lean vec. Never re-export raw DB row structs to callers.
 
+---
+
+## 🤖 UNIFIED LLM CONFIGURATION
+
+All LLM credentials and model routing are managed through `~/.cortex/llm_config.json`.
+This replaces sole reliance on global env vars and enables multi-model orchestration.
+
+### File: `~/.cortex/llm_config.json`
+```json
+{
+  "active_profile": "primary",
+  "profiles": {
+    "primary": {
+      "base_url":    "https://api.openai.com/v1",
+      "model":       "gpt-4o-mini",
+      "api_key_env": "OPENAI_API_KEY"
+    },
+    "local": {
+      "base_url":    "http://localhost:11434/v1",
+      "model":       "llama3",
+      "api_key_env": ""
+    }
+  }
+}
+```
+
+- `api_key_env` is the **name** of an env var holding the key — never store raw secrets in JSON.
+- Empty `api_key_env` = key-less endpoint (Ollama / LM Studio).
+- If the file is absent, legacy env vars (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`) are used automatically.
+
+### Resolution priority per field
+1. Tool-specific override (e.g. `cortex-scout.json` `deep_research.llm_base_url`)
+2. **Unified `~/.cortex/llm_config.json` active profile** ← new
+3. Legacy env vars (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`)
+4. Hardcoded defaults (`https://api.openai.com/v1`, `gpt-4o-mini`)
+
+### Code access
+- Scout tools: `crate::core::llm_config::load_config()`
+- Act / MCP tools: `crate::config::llm_config::load_config()`
+
 ---## 🔁 DRY & Refactor Protocol
 
 **BEFORE writing any new function, struct, or complex logic:** You MUST run `cortex_semantic_code_search` with your intended logic as the query. Check the `similarity` score.

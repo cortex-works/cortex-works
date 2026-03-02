@@ -28,45 +28,50 @@ pub struct ShadowDeepResearchConfig {
 }
 
 impl ShadowDeepResearchConfig {
-    /// API key: JSON field → `OPENAI_API_KEY` env var → `None`.
+    /// API key: JSON field in this tool config → unified `~/.cortex/llm_config.json`
+    /// → `OPENAI_API_KEY` env var → `None`.
     ///
     /// When `llm_api_key` is explicitly set to `""` in the config file, returns `Some("")`.
     /// This signals "no key required" (Ollama / LM Studio) — synthesis proceeds without auth.
-    /// Returns `None` only when the field is absent from config AND `OPENAI_API_KEY` is unset.
+    /// Returns `None` only when no key is found anywhere in the chain.
     pub fn resolve_api_key(&self) -> Option<String> {
-        // If the field is present in JSON (even as empty string), use it as-is.
-        // An explicit empty string means "no key required" (local endpoint).
+        // 1. Highest priority: explicit override in cortex-scout.json tool block.
         if let Some(k) = &self.llm_api_key {
             return Some(k.trim().to_string());
         }
-        // Field absent from JSON — fall back to OPENAI_API_KEY env var.
+        // 2. Unified LLM config (~/.cortex/llm_config.json active profile).
+        let profile = crate::core::llm_config::load_config();
+        if let Some(k) = profile.api_key {
+            return Some(k);
+        }
+        // 3. Legacy env var fallback.
         std::env::var("OPENAI_API_KEY").ok().filter(|v| !v.trim().is_empty())
     }
 
-    /// LLM base URL: JSON field → `OPENAI_BASE_URL` env var → `https://api.openai.com/v1`.
+    /// LLM base URL: JSON field → unified `~/.cortex/llm_config.json` → `OPENAI_BASE_URL`
+    /// env var → `https://api.openai.com/v1`.
     pub fn resolve_base_url(&self) -> String {
+        // 1. Explicit override in cortex-scout.json tool block.
         if let Some(u) = &self.llm_base_url {
             if !u.trim().is_empty() {
                 return u.clone();
             }
         }
-        std::env::var("OPENAI_BASE_URL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+        // 2. Unified LLM config.
+        crate::core::llm_config::load_config().base_url
     }
 
-    /// Model name: JSON field → `DEEP_RESEARCH_LLM_MODEL` env var → `gpt-4o-mini`.
+    /// Model name: JSON field → unified `~/.cortex/llm_config.json` → `DEEP_RESEARCH_LLM_MODEL`
+    /// env var → `gpt-4o-mini`.
     pub fn resolve_model(&self) -> String {
+        // 1. Explicit override in cortex-scout.json tool block.
         if let Some(m) = &self.llm_model {
             if !m.trim().is_empty() {
                 return m.clone();
             }
         }
-        std::env::var("DEEP_RESEARCH_LLM_MODEL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "gpt-4o-mini".to_string())
+        // 2. Unified LLM config.
+        crate::core::llm_config::load_config().model
     }
 
     /// Max synthesis sources: JSON field → `DEEP_RESEARCH_SYNTHESIS_MAX_SOURCES` env → 8.

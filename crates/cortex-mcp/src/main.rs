@@ -33,6 +33,7 @@
 //! Control verbosity with `RUST_LOG=cortex_mcp=info,cortex_ast=warn` etc.
 //! Default level: `info`.
 
+mod config;
 mod tools;
 
 use std::process::{Command, Stdio};
