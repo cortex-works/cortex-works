@@ -210,8 +210,7 @@ fn try_workspace_json(storage_dir: &Path) -> Option<String> {
 
     // ── Case A: single-folder workspace ─────────────────────────────────────
     if let Some(folder) = v.get("folder").and_then(Value::as_str) {
-        let decoded = decode_uri_component(folder);
-        let path = decoded.trim_start_matches("file://").to_string();
+        let path = decode_file_uri_to_path(folder);
 
         if !path.is_empty() {
             // If the folder *itself* points into another workspaceStorage dir
@@ -234,12 +233,11 @@ fn try_workspace_json(storage_dir: &Path) -> Option<String> {
     // `.code-workspace` file as the effective project root, optionally reading
     // the workspace file itself to surface the first folder it lists.
     if let Some(ws_uri) = v.get("workspace").and_then(Value::as_str) {
-        let decoded = decode_uri_component(ws_uri);
-        let ws_path = decoded.trim_start_matches("file://");
+        let ws_path = decode_file_uri_to_path(ws_uri);
         if !ws_path.is_empty() {
             // Try to read the .code-workspace JSON and return the first "path"
             // from its "folders" array as the effective root.
-            if let Ok(ws_raw) = std::fs::read_to_string(ws_path) {
+            if let Ok(ws_raw) = std::fs::read_to_string(&ws_path) {
                 if let Ok(ws_val) = serde_json::from_str::<Value>(&ws_raw) {
                     if let Some(first_folder) = ws_val
                         .get("folders")
@@ -248,7 +246,7 @@ fn try_workspace_json(storage_dir: &Path) -> Option<String> {
                         .and_then(|f| f.get("path"))
                         .and_then(Value::as_str)
                     {
-                        let ws_dir = std::path::Path::new(ws_path)
+                        let ws_dir = std::path::Path::new(&ws_path)
                             .parent()
                             .unwrap_or(std::path::Path::new("/"));
                         // "path" entries in .code-workspace can be relative or absolute.
@@ -261,13 +259,17 @@ fn try_workspace_json(storage_dir: &Path) -> Option<String> {
                                 .to_string()
                         };
                         if !resolved.is_empty() {
+                            let resolved_path = PathBuf::from(&resolved);
+                            if let Ok(canonical) = resolved_path.canonicalize() {
+                                return Some(canonical.to_string_lossy().to_string());
+                            }
                             return Some(resolved);
                         }
                     }
                 }
             }
             // Fallback: use the directory of the .code-workspace file itself.
-            if let Some(parent) = std::path::Path::new(ws_path).parent() {
+            if let Some(parent) = std::path::Path::new(&ws_path).parent() {
                 let s = parent.to_string_lossy().to_string();
                 if !s.is_empty() {
                     return Some(s);
@@ -318,6 +320,85 @@ fn decode_uri_component(s: &str) -> String {
         i += 1;
     }
     out
+}
+
+fn decode_file_uri_to_path(uri: &str) -> String {
+    let decoded = decode_uri_component(uri);
+    let Some(rest) = decoded.strip_prefix("file://") else {
+        return decoded;
+    };
+
+    #[cfg(unix)]
+    {
+        // Normalize accidental file:////... into /... while preserving absolute paths.
+        let mut normalized = rest.to_string();
+        while normalized.starts_with("//") {
+            normalized.remove(0);
+        }
+        if normalized.starts_with('/') {
+            normalized
+        } else {
+            format!("/{normalized}")
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        rest.to_string()
+    }
+}
+
+/// Best-effort fallback when `workspace.json` / `meta.json` are missing.
+///
+/// Scans the chat session JSONL payload for the first `file://` URI and
+/// derives a stable local project root from it.
+fn infer_project_path_from_chat_session(jsonl_path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(jsonl_path).ok()?;
+    let uri = extract_first_file_uri(&raw)?;
+    let raw_path = decode_file_uri_to_path(&uri);
+    if raw_path.is_empty() {
+        return None;
+    }
+
+    let mut path = PathBuf::from(raw_path);
+    if path.extension().is_some_and(|e| e == "code-workspace") || path.is_file() {
+        path = path.parent()?.to_path_buf();
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+
+    Some(derive_project_root(path).to_string_lossy().to_string())
+}
+
+fn extract_first_file_uri(text: &str) -> Option<String> {
+    let marker = "file://";
+    let start = text.find(marker)?;
+    let tail = &text[start..];
+    let end = tail
+        .find(|c: char| matches!(c, '"' | '\'' | '\n' | '\r' | ' ' | ')' | ']' | '}' | ','))
+        .unwrap_or(tail.len());
+    Some(tail[..end].to_string())
+}
+
+fn derive_project_root(path: PathBuf) -> PathBuf {
+    let mut current = path.as_path();
+    loop {
+        if current.join(".git").exists()
+            || current.join("Cargo.toml").exists()
+            || current.join("package.json").exists()
+            || current.join("pyproject.toml").exists()
+            || current.join("go.mod").exists()
+        {
+            return current.to_path_buf();
+        }
+        if let Some(parent) = current.parent() {
+            current = parent;
+        } else {
+            break;
+        }
+    }
+    path
 }
 
 /// Return all `<storage_dir>/chatSessions/*.jsonl` file paths.
@@ -756,6 +837,7 @@ impl VSCodeCopilotWatcher {
             .parent() // chatSessions/
             .and_then(|p| p.parent()) // <hash>/
             .and_then(|ws| read_workspace_project_path(ws))
+            .or_else(|| infer_project_path_from_chat_session(jsonl_path))
             // Fallback: the storage dir basename is an opaque MD5 hash.
             // Show "Unknown Project" rather than leaking the ugly hash string.
             .unwrap_or_else(|| "Unknown Project".to_string());
@@ -955,5 +1037,52 @@ mod tests {
         std::fs::write(&wj, r#"{"folder":"file:///Users/hero/myproject"}"#).unwrap();
         let path = read_workspace_project_path(dir.path()).unwrap();
         assert_eq!(path, "/Users/hero/myproject");
+    }
+
+    #[test]
+    fn workspace_project_path_from_code_workspace_uri() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_file = ws_dir.path().join("demo.code-workspace");
+        std::fs::write(
+            &ws_file,
+            r#"{"folders":[{"path":"."}]}"#,
+        )
+        .unwrap();
+        let wj = dir.path().join("workspace.json");
+        std::fs::write(
+            &wj,
+            format!(
+                "{{\"workspace\":\"file://{}\"}}",
+                ws_file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let path = read_workspace_project_path(dir.path()).unwrap();
+        let got = std::path::PathBuf::from(path).canonicalize().unwrap();
+        let expected = ws_dir.path().canonicalize().unwrap();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn infer_project_path_from_chat_session_file_uri() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        let nested = repo.path().join("src").join("main.rs");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+
+        let mut f = NamedTempFile::new().unwrap();
+        writeln!(
+            f,
+            "{{\"kind\":2,\"k\":[\"requests\",1,\"response\"],\"v\":[{{\"value\":\"Read file:///{}\"}}]}}",
+            nested.to_string_lossy()
+        )
+        .unwrap();
+
+        let path = infer_project_path_from_chat_session(f.path()).unwrap();
+        let got = std::path::PathBuf::from(path).canonicalize().unwrap();
+        let expected = repo.path().canonicalize().unwrap();
+        assert_eq!(got, expected);
     }
 }

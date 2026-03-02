@@ -23,10 +23,14 @@ fn bootstrapped_set() -> &'static Mutex<HashSet<PathBuf>> {
 /// **Opt-out**: place a `.cortex_disable_rules` file in the project root to
 /// skip that project entirely.
 pub fn run_for_project(project_path: &Path) {
-    // Canonicalise so `/foo/bar/../baz` and `/foo/baz` collapse to the same key.
-    let canonical = match project_path.canonicalize() {
+    let Some(normalized) = normalize_project_path(project_path) else {
+        return;
+    };
+
+    // Canonicalise so equivalent paths collapse to one dedup key.
+    let canonical = match normalized.canonicalize() {
         Ok(p) => p,
-        Err(_) => project_path.to_path_buf(), // best-effort if path doesn't exist yet
+        Err(_) => normalized,
     };
 
     // Per-project dedup guard.
@@ -64,6 +68,56 @@ pub fn run_for_project(project_path: &Path) {
             );
         }
     }
+}
+
+fn normalize_project_path(project_path: &Path) -> Option<PathBuf> {
+    let raw = project_path.to_string_lossy().trim().to_string();
+    if raw.is_empty() || raw == "Unknown Project" {
+        return None;
+    }
+    if raw.len() == 32 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+
+    let decoded = decode_uri_component(&raw);
+    let local = if decoded.starts_with("file://") {
+        decoded.trim_start_matches("file://").to_string()
+    } else if decoded.contains("://") {
+        // non-file URIs are not local project directories
+        return None;
+    } else {
+        decoded
+    };
+
+    let mut path = PathBuf::from(local);
+    if path.extension().is_some_and(|e| e == "code-workspace") || path.is_file() {
+        path = path.parent()?.to_path_buf();
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    Some(path)
+}
+
+fn decode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push((h * 16 + l) as u8 as char);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
 }
 
 fn prepend_payload_if_missing(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
