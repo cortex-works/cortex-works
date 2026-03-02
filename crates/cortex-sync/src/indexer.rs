@@ -160,6 +160,17 @@ async fn indexer_loop(
 
                     // ── File deleted (no debounce — purge immediately) ────
                     IndexEvent::FileDeleted { project_path, file_path } => {
+                        // VIP bypass for rule files.  Handle self-healing before
+                        // any of the normal filtering logic, then drop the event
+                        // so it never enters the indexing pipeline.
+                        if is_rule_file(&file_path) {
+                            tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
+                            let p = std::path::Path::new(&project_path);
+                            crate::bootstrapper::clear_cache(p);
+                            crate::bootstrapper::run_for_project(p);
+                            continue;
+                        }
+
                         if is_disallowed_project_root(&project_path) {
                             continue;
                         }
@@ -171,32 +182,23 @@ async fn indexer_loop(
                             Ok(_) => tracing::debug!("[indexer] Tombstoned: {rel}"),
                             Err(e) => tracing::warn!("[indexer] Tombstone failed for {rel}: {e}"),
                         }
-                        // Self-healing: if a rule file was deleted, clear the
-                        // bootstrap cache and re-inject so it is recreated.
+                    }
+
+                    // ── Single-file change (debounced) ────────────────────
+                    IndexEvent::FileModified { project_path, file_path } => {
+                        // Rule-files must bypass the normal debounce/filters.
                         if is_rule_file(&file_path) {
                             tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
                             let p = std::path::Path::new(&project_path);
                             crate::bootstrapper::clear_cache(p);
                             crate::bootstrapper::run_for_project(p);
+                            continue;
                         }
-                    }
-
-                    // ── Single-file change (debounced) ────────────────────
-                    IndexEvent::FileModified { project_path, file_path } => {
                         if is_disallowed_project_root(&project_path) {
                             continue;
                         }
                         if is_hard_excluded_path(std::path::Path::new(&file_path)) {
                             continue;
-                        }
-                        // Self-healing: if a rule file was modified (e.g. header
-                        // stripped), evict it from cache and re-inject immediately
-                        // before the normal indexer debounce runs.
-                        if is_rule_file(&file_path) {
-                            tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
-                            let p = std::path::Path::new(&project_path);
-                            crate::bootstrapper::clear_cache(p);
-                            crate::bootstrapper::run_for_project(p);
                         }
                         pending.insert((project_path, file_path), ());
 
