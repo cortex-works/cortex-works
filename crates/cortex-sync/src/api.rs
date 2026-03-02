@@ -42,6 +42,7 @@ use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::embedder::Embedder;
+use crate::bootstrapper;
 use crate::rules_compiler;
 use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicEntry, TopicMessage};
 use crate::settings_sync;
@@ -626,6 +627,25 @@ async fn handle_compile_rules(Json(payload): Json<CompileRulesPayload>) -> impl 
     }
 }
 
+/// `GET /api/rules/bootstrap/settings` — Current auto-bootstrap policy.
+async fn handle_get_rules_bootstrap_settings() -> impl IntoResponse {
+    Json(bootstrapper::read_settings()).into_response()
+}
+
+/// `POST /api/rules/bootstrap/settings` — Overwrite auto-bootstrap policy.
+async fn handle_set_rules_bootstrap_settings(
+    Json(payload): Json<bootstrapper::RulesBootstrapSettings>,
+) -> impl IntoResponse {
+    match bootstrapper::write_settings(&payload) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "settings": payload })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to save bootstrap settings: {e}"),
+        )
+            .into_response(),
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Settings endpoints
 // ─────────────────────────────────────────────────────────────────────────────
@@ -786,6 +806,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/codebases/purge", post(handle_purge_codebase))
         // ── Rules Compiler ──────────────────────────────────────────
         .route("/api/rules/compile", post(handle_compile_rules))
+        .route(
+            "/api/rules/bootstrap/settings",
+            get(handle_get_rules_bootstrap_settings),
+        )
+        .route(
+            "/api/rules/bootstrap/settings",
+            post(handle_set_rules_bootstrap_settings),
+        )
         // ── Settings ────────────────────────────────────────────────
         .route("/api/settings/format", post(handle_format_journal))
         // ── IDE Settings Sync ────────────────────────────────────

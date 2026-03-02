@@ -538,6 +538,23 @@ pub async fn start_daemon(
     tokio::spawn(async move {
         let mut rx = adapter_rx;
         while let Some(evt) = rx.recv().await {
+            let ide_key = match &evt.source {
+                schema::SourceIde::Cursor => Some("cursor"),
+                schema::SourceIde::VSCode => Some("vscode"),
+                schema::SourceIde::Windsurf => Some("windsurf"),
+                schema::SourceIde::ClaudeCode => Some("claudecode"),
+                schema::SourceIde::Codex => Some("codex"),
+                schema::SourceIde::Droid => Some("droid"),
+                schema::SourceIde::Gemini => Some("gemini"),
+                schema::SourceIde::Trae => Some("trae"),
+                schema::SourceIde::Antigravity => Some("antigravity"),
+                _ => None,
+            };
+            bootstrapper::run_for_project_with_ide(
+                std::path::Path::new(&evt.project_path),
+                ide_key,
+            );
+
             // Honor the global pause / resume toggle from the tray.
             if !sync_flag.load(Ordering::Relaxed) {
                 continue;
