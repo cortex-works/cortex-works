@@ -251,19 +251,13 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             use std::io::Write;
 
             // Step A: ping — forces the IDE's message-processing layer awake.
-            // Include the actual proxy URL so the user can see it in IDE logs.
-            let proxy_url = cortex_proxy::bound_port()
-                .map(|p| format!("http://127.0.0.1:{p}/v1"))
-                .unwrap_or_else(|| "http://127.0.0.1:8080/v1 (starting…)".into());
             let ping = serde_json::json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/message",
                 "params": {
                     "level": "info",
                     "logger": "cortex-mcp",
-                    "data": format!(
-                        "Cortex MCP Server restarted. True Middleware proxy → {proxy_url}  |  Pushing new tool list…"
-                    )
+                    "data": "Cortex MCP Server restarted. Initialising tools and proxy…"
                 }
             });
             let mut ping_s = serde_json::to_string(&ping).unwrap_or_default();
@@ -271,10 +265,31 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             let _ = std::io::stdout().write_all(ping_s.as_bytes());
             let _ = std::io::stdout().flush();
 
-            // Step B: sleep to allow IDE client state machine to fully settle.
+            // Step B: sleep to allow IDE client state machine to fully settle
+            // AND to give the proxy thread's tokio runtime time to bind.
             std::thread::sleep(std::time::Duration::from_millis(2000));
 
-            // Step C: emit the actual cache-bust notification.
+            // Step C: announce the actual proxy URL (proxy is bound by now).
+            let proxy_url = cortex_proxy::bound_port()
+                .map(|p| format!("http://127.0.0.1:{p}/v1"))
+                .unwrap_or_else(|| "http://127.0.0.1:8080/v1".into());
+            let proxy_notif = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": {
+                    "level": "info",
+                    "logger": "cortex-mcp",
+                    "data": format!(
+                        "✓ True Middleware proxy ready → {proxy_url}  |  Set this as your IDE OpenAI Base URL."
+                    )
+                }
+            });
+            let mut proxy_s = serde_json::to_string(&proxy_notif).unwrap_or_default();
+            proxy_s.push('\n');
+            let _ = std::io::stdout().write_all(proxy_s.as_bytes());
+            let _ = std::io::stdout().flush();
+
+            // Step D: emit the actual cache-bust notification.
             let notif = serde_json::json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/tools/list_changed"
@@ -284,7 +299,7 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             let _ = std::io::stdout().write_all(notif_s.as_bytes());
             let _ = std::io::stdout().flush();
 
-            tracing::info!("boot-notifier: emitted notifications/tools/list_changed (2 s after init)");
+            tracing::info!("boot-notifier: proxy ready at {proxy_url}, emitted notifications/tools/list_changed");
         })
         .expect("failed to spawn boot-notifier thread");
 
