@@ -1992,6 +1992,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortex-proxy"
+version = "2.0.0"
+dependencies = [
+ "axum",
+ "cortex-scout",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cortex-scout"
 version = "2.0.0"
 dependencies = [

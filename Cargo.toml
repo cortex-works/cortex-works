@@ -15,6 +15,7 @@ members = [
     "crates/cortex-mesh",         # 🗺  Router — IPC/WebSocket hub, replaces cortex-relay
     "crates/cortex-db",           # 🗄  Store  — shared SQLite / Vector connection pool
     "crates/cortex-mcp",          # 🚀 Gateway — unified single-binary MCP server
+    "crates/cortex-proxy",        # 🔀 Proxy  — True Middleware: compress + forward LLM calls
     # ── Web Research & Scraping ────────────────────────────────────────────
     "crates/cortex-scout",         # 🌐 Scout  — web fetch / search / deep-research
     # Tauri shell embedded inside cortex-sync (desktop daemon wrapper)
@@ -80,6 +81,7 @@ indicatif   = "0.17"
 axum        = "0.8"
 tower-http  = { version = "0.6",   features = ["cors"] }
 ureq        = { version = "2.12",  features = ["json"] }
+reqwest     = { version = "0.12",  features = ["stream", "json"] }
 
 # IPC / WebSocket (used by cortex-mesh, absorbed from cortex-relay)
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
@@ -139,6 +141,7 @@ cortex-sync = { path = "crates/cortex-sync", package = "cortex_sync"  }
 # cortex-mesh and cortex-db match their keys
 cortex-mesh = { path = "crates/cortex-mesh" }
 cortex-db   = { path = "crates/cortex-db" }
+cortex-scout = { path = "crates/cortex-scout" }
 
 # ── Unified release profile ─────────────────────────────────────────────────
 [profile.release]
