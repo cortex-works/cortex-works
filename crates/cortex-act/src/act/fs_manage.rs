@@ -173,13 +173,33 @@ fn handle_mkdir(args: &Value) -> Result<String> {
         return Err(anyhow::anyhow!("'paths' required for mkdir"));
     }
 
+    let mut created = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+
     for path_str in &paths {
-        std::fs::create_dir_all(path_str)
-            .with_context(|| format!("Failed to create directory '{}'", path_str))?;
-        tracing::info!("[fs_manage] Created directory: {}", path_str);
+        match std::fs::create_dir_all(path_str)
+            .with_context(|| format!("Failed to create directory '{}'", path_str))
+        {
+            Ok(_) => {
+                tracing::info!("[fs_manage] Created directory: {}", path_str);
+                created += 1;
+            }
+            Err(e) => {
+                failed.push(format!("'{}' ({})", path_str, e));
+            }
+        }
     }
 
-    Ok(format!("Created {} directorie(s)", paths.len()))
+    if failed.is_empty() {
+        Ok(format!("Successfully created {} paths.", created))
+    } else {
+        Ok(format!(
+            "Successfully created {} paths. Failed to create {} path(s): [{}]",
+            created,
+            failed.len(),
+            failed.join(", ")
+        ))
+    }
 }
 
 // ── delete ────────────────────────────────────────────────────────────────────
@@ -191,12 +211,12 @@ fn handle_delete(args: &Value) -> Result<String> {
     }
 
     let mut deleted = 0usize;
-    let mut errors: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
 
     for path_str in &paths {
         let path = std::path::Path::new(path_str);
         if !path.exists() {
-            errors.push(format!("Path does not exist: {}", path_str));
+            failed.push(format!("'{}' (Not Found)", path_str));
             continue;
         }
 
@@ -221,20 +241,20 @@ fn handle_delete(args: &Value) -> Result<String> {
                 crate::fire_tombstone(project, path_str.to_string());
                 deleted += 1;
             }
-            Err(e) => errors.push(e.to_string()),
+            Err(e) => failed.push(format!("'{}' ({})", path_str, e)),
         }
     }
 
-    if !errors.is_empty() {
-        return Err(anyhow::anyhow!(
-            "Deleted {} path(s), but {} failed: {}",
+    if failed.is_empty() {
+        Ok(format!("Successfully deleted {} paths.", deleted))
+    } else {
+        Ok(format!(
+            "Successfully deleted {} paths. Failed to delete {} path(s): [{}]",
             deleted,
-            errors.len(),
-            errors.join(" | ")
-        ));
+            failed.len(),
+            failed.join(", ")
+        ))
     }
-
-    Ok(format!("Deleted {} path(s)", deleted))
 }
 
 // ── rename / move ─────────────────────────────────────────────────────────────
@@ -324,5 +344,75 @@ fn find_project_root(path: &std::path::Path) -> String {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn write_supports_legacy_path_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_path = dir.path().join("legacy.txt");
+
+        let args = json!({
+            "action": "write",
+            "path": file_path.to_string_lossy().to_string(),
+            "content": "hello"
+        });
+
+        let result = run(&args).expect("write should succeed with legacy path");
+        assert!(result.contains("Written"));
+        assert_eq!(std::fs::read_to_string(&file_path).expect("read file"), "hello");
+    }
+
+    #[test]
+    fn rename_uses_paths_source_and_destination() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src.txt");
+        let dst = dir.path().join("dst.txt");
+        std::fs::write(&src, "payload").expect("write src");
+
+        let args = json!({
+            "action": "rename",
+            "paths": [
+                src.to_string_lossy().to_string(),
+                dst.to_string_lossy().to_string()
+            ]
+        });
+
+        let result = run(&args).expect("rename should succeed");
+        assert!(result.contains("Renamed"));
+        assert!(!src.exists());
+        assert!(dst.exists());
+        assert_eq!(std::fs::read_to_string(&dst).expect("read dst"), "payload");
+    }
+
+    #[test]
+    fn delete_batch_is_resilient_and_reports_partial_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keep_missing = dir.path().join("missing.txt");
+        let file_a = dir.path().join("a.txt");
+        let file_b = dir.path().join("b.txt");
+        std::fs::write(&file_a, "a").expect("write a");
+        std::fs::write(&file_b, "b").expect("write b");
+
+        let args = json!({
+            "action": "delete",
+            "paths": [
+                file_a.to_string_lossy().to_string(),
+                keep_missing.to_string_lossy().to_string(),
+                file_b.to_string_lossy().to_string()
+            ]
+        });
+
+        let result = run(&args).expect("delete should not fail on partial errors");
+        assert!(result.contains("Successfully deleted 2 paths."));
+        assert!(result.contains("Failed to delete 1 path"));
+        assert!(result.contains("Not Found"));
+        assert!(!file_a.exists());
+        assert!(!file_b.exists());
     }
 }

@@ -289,7 +289,7 @@ pub fn tools() -> Vec<Value> {
                     "target":   { "type": "string", "description": "Key name to modify (required for patch)." },
                     "value":    { "description": "New value (required for patch action=set)." }
                 },
-                "required": ["action", "paths"]
+                "required": ["action"]
             }
         }),
         // ── LSP Hover ─────────────────────────────────────────────────────
