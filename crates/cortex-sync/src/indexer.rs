@@ -128,6 +128,7 @@ async fn indexer_loop(
                             tracing::warn!("[indexer] Skip full scan for disallowed project root: {project_path}");
                             continue;
                         }
+                        crate::bootstrapper::run_for_project(std::path::Path::new(&project_path));
                         tracing::info!("[indexer] Starting full scan: {project_path}");
                         scan_project(&db, &project_path);
                         purge_excluded_nodes(&db, &project_path);
@@ -176,6 +177,7 @@ async fn indexer_loop(
                                     if is_disallowed_project_root(&proj) {
                                         continue;
                                     }
+                                    crate::bootstrapper::run_for_project(std::path::Path::new(&proj));
                                     // Scan arrived mid-debounce — handle immediately.
                                     tracing::info!("[indexer] Starting full scan (mid-debounce): {proj}");
                                     scan_project(&db, &proj);

@@ -279,11 +279,6 @@ pub async fn start_daemon(
         }
     };
 
-    // ── One-time rules bootstrap (opt-out via .cortex_disable_rules) ───────
-    // Must run before watchers begin their continuous event loops.
-    bootstrapper::run_once(&cwd)
-        .with_context(|| format!("bootstrapper failed for workspace {}", cwd.display()))?;
-
     // ── Exclusive port ownership ─────────────────────────────────────────────
     // Single attempt only — no killing.  If the port is already taken it means
     // another `cortex-mcp` / Tauri instance is the Highlander leader and owns
