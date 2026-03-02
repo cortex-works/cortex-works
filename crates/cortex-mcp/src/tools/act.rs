@@ -386,6 +386,7 @@ pub fn tools() -> Vec<Value> {
                 "required": ["user_prompt"]
             }
         }),
+
     ]
 }
 

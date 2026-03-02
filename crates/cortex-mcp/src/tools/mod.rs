@@ -51,6 +51,7 @@ pub fn execute_tool(
         return compressor::run(args).map_err(|e| e);
     }
 
+
     // ── cortex-act tools ──────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         return cortex_act::act::dispatch::execute_single(name, args);
@@ -168,6 +169,7 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
             Err(e) => err(e),
         };
     }
+
     // ── cortex-act tools ─────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         let id2 = id.clone();
