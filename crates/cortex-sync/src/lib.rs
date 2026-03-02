@@ -21,6 +21,7 @@
 
 pub mod adapters;
 pub mod api;
+pub mod bootstrapper;
 pub mod config;
 pub mod embedder;
 pub mod full_sync;
@@ -268,6 +269,21 @@ pub async fn start_daemon(
         }
     }
 
+    // ── Database initialisation (before watchers) ──────────────────────────
+    // Initialise DB early so bootstrap + watcher startup order is deterministic.
+    let indexer_db = match cortex_db::LanceDb::open_default_sync() {
+        Ok(db) => Some(db),
+        Err(e) => {
+            eprintln!("[cortex_sync] Code indexer unavailable (DB open failed): {e}");
+            None
+        }
+    };
+
+    // ── One-time rules bootstrap (opt-out via .cortex_disable_rules) ───────
+    // Must run before watchers begin their continuous event loops.
+    bootstrapper::run_once(&cwd)
+        .with_context(|| format!("bootstrapper failed for workspace {}", cwd.display()))?;
+
     // ── Exclusive port ownership ─────────────────────────────────────────────
     // Single attempt only — no killing.  If the port is already taken it means
     // another `cortex-mcp` / Tauri instance is the Highlander leader and owns
@@ -406,8 +422,8 @@ pub async fn start_daemon(
     // writer.  Soft-fail: if the DB can't be opened the daemon still works,
     // just without code-symbol indexing.
     let indexer_handle: Option<indexer::IndexerHandle> =
-        match cortex_db::LanceDb::open_default_sync() {
-            Ok(idx_db) => {
+        match indexer_db {
+            Some(idx_db) => {
                 eprintln!("[cortex_sync] Code indexer started.");
                 let handle = indexer::spawn_indexer(idx_db, shutdown_rx.clone());
                 // Trigger an immediate full scan of the discovered workspace
@@ -425,10 +441,7 @@ pub async fn start_daemon(
                 }
                 Some(handle)
             }
-            Err(e) => {
-                eprintln!("[cortex_sync] Code indexer unavailable (DB open failed): {e}");
-                None
-            }
+            None => None,
         };
 
     // ── OS file-delete watcher (Tombstone Protocol) ──────────────────────────

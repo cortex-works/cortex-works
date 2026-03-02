@@ -66,9 +66,11 @@ Fallback priority when `--root` / `CORTEXAST_ROOT` are omitted:
 
 Restart your MCP client after editing the config.
 
-### Reloading after binary update (BUG-C2 fix)
+### Reloading after binary update (Seamless Rebirth)
 
-After rebuilding (`cargo build --release`) or downloading a new binary, VS Code Copilot caches the tool schema from the previous session. If you see **"must be equal to one of the allowed values"** errors for actions like `find_implementations` or `delete_checkpoint`, you're hitting the stale cache. Fix: open the VS Code Command Palette → **"MCP: Restart Server"** (or reload the VS Code window with `Cmd+Shift+P` → `Developer: Reload Window`).
+After rebuilding (`cargo build --release`) or downloading a new binary, call `cortex_mcp_hot_reload` from the agent. The worker exits with code 42, supervisor restarts the new binary, and the server emits `notifications/tools/list_changed` so the IDE refreshes schema automatically.
+
+If you still hit stale-schema errors like **"must be equal to one of the allowed values"**, use VS Code Command Palette → **"MCP: Restart Server"** as fallback. `Developer: Reload Window` is last resort only.
 
 ## 3) MCP Tools
 
