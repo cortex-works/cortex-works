@@ -244,10 +244,10 @@ impl McpServer {
                             "required": ["operations"]
                         }
                     },
-                    // ── MCP Tool List Refresh ───────────────────────────────
+                    // ── Seamless Rebirth: MCP Worker Hot Reload ────────────
                     {
-                        "name": "cortex_mcp_refresh_tools",
-                        "description": "Emit a notifications/tools/list_changed JSON-RPC push to the IDE client, forcing it to clear its cached tool schema. Call after compiling a new cortex-mcp binary (the new binary takes effect on next launch). Does NOT restart the current process — the active session stays alive.",
+                        "name": "cortex_mcp_hot_reload",
+                        "description": "Trigger the Seamless Rebirth protocol: exits worker with code 42 so supervisor restarts with new binary; new binary auto-emits notifications/tools/list_changed on boot.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {

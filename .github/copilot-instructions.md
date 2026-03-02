@@ -37,9 +37,13 @@ You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines t
 - **MD/HTML/XML:** `cortex_act_edit_markup`. (Use `insert_after` to preserve bodies).
 - **ALL physical file ops (write/patch/mkdir/delete/rename/move/copy):** `cortex_fs_manage` ONLY. NEVER use raw shell commands — they bypass the Vector DB tombstone and leave ghost rows in `code_nodes`.### 3a. Self-Healing Protocol (CRITICAL)
 - **Stale Runtime Warning:** If you patch Cortex-Works Rust code, compiling it is **NOT** enough. The IDE may keep the MCP server process in memory.
-- After rebuilding, you MUST instruct the user: **"Please Reload the IDE Window"** before testing new behavior.
-- After rebuilding, you MUST call `cortex_mcp_refresh_tools` to notify the IDE to clear its cached tool schema. The active session stays alive — no process restart.
-- ⚠️ **MCP Schema Cache Note:** `cortex_mcp_refresh_tools` emits `notifications/tools/list_changed` which VS Code handles by re-fetching the tool list on the next tool use. If a tool/action validation error persists after calling it, ask the user to reload their window (`Cmd+Shift+P` → `Developer: Reload Window`) as a last resort.
+- **Seamless Rebirth Protocol (MANDATORY after any `cargo build --release -p cortex-mcp`):**
+  1. Build finishes → new binary on disk.
+  2. Call `cortex_mcp_hot_reload` → current worker writes success response, then exits(42).
+  3. Supervisor detects exit(42), restarts worker with the new binary.
+  4. New binary boots → on first `notifications/initialized` from IDE, automatically emits `notifications/tools/list_changed`.
+  5. IDE re-fetches `tools/list` → cache updated. **No window reload required.**
+- ⚠️ **Schema Cache Fallback:** If a tool/action validation error persists after the Seamless Rebirth cycle, ask the user to `Cmd+Shift+P` → `Developer: Reload Window` as a last resort.
 
 ### 4. Workflow, Commits & Self-Evolution (The Autonomy Protocol)
 - **Atomic Commits (Mandatory):** Whenever you complete a logical milestone or finish a task from your checklist, and you have verified the build is clean (e.g., via `cargo check`), you MUST autonomously commit the changes using `cortex_act_shell_exec` (e.g., `git add . && git commit -m "feat(module): description"`). Do not wait for the user to ask you to commit. Keep the commit history atomic and descriptive.

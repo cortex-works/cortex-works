@@ -22,7 +22,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_semantic_code_search",
     "cortex_search_exact",
     "cortex_learn_rule",
-    "cortex_mcp_refresh_tools",
+    "cortex_mcp_hot_reload",
     "cortex_lsp_hover",
     "cortex_lsp_goto_def",
     "cortex_test_runner",
@@ -262,10 +262,10 @@ pub fn tools() -> Vec<Value> {
             }
         }),
         // ── Write File (removed — using cortex_fs_manage action=write) ───
-        // ── MCP Tool List Refresh ───────────────────────────────
+        // ── Seamless Rebirth: MCP Worker Hot Reload ───────────────────────
         json!({
-            "name": "cortex_mcp_refresh_tools",
-            "description": "Emit a notifications/tools/list_changed JSON-RPC push to the IDE client, forcing it to clear its cached tool schema without restarting the server process or breaking the active session. Call this after compiling a new cortex-mcp binary (which takes effect on next launch). Does NOT exit the current worker — the stdio pipe stays intact.",
+            "name": "cortex_mcp_hot_reload",
+            "description": "Trigger the Seamless Rebirth protocol: (1) writes success response, (2) exits worker with code 42 so the supervisor restarts it, (3) new binary auto-emits notifications/tools/list_changed on boot so the IDE refreshes its tool cache. Call this after `cargo build --release -p cortex-mcp` finishes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

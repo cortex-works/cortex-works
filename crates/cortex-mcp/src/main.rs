@@ -249,42 +249,35 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
 
-        // ── cortex_mcp_refresh_tools: emit response + notification/tools/list_changed ──
-        // Handled here (before the match) because we need to write TWO messages to
-        // stdout: the standard tool-call response, then the JSON-RPC notification.
-        // MCP notifications have no "id" field. The IDE (VS Code) will clear its
-        // cached tool list on receipt, picking up any new tools on next tool/list.
+        // ── cortex_mcp_hot_reload: Seamless Rebirth step 1 ───────────────────
+        // Write the success response first so the agent gets acknowledgement,
+        // then flush, then let hot_reload::run() spawn the exit(42) thread.
+        // The supervisor will restart the worker; the new binary will auto-emit
+        // notifications/tools/list_changed when it receives notifications/initialized.
         if method == "tools/call"
             && params
                 .get("name")
                 .and_then(|n| n.as_str())
-                .map(|n| n == "cortex_mcp_refresh_tools" || n == "cortex_mcp_hot_reload")
+                .map(|n| n == "cortex_mcp_hot_reload")
                 .unwrap_or(false)
         {
-            let reason = params
-                .get("arguments")
-                .and_then(|a| a.get("reason"))
-                .and_then(|r| r.as_str())
-                .unwrap_or("no reason provided");
-            tracing::info!(reason, "cortex_mcp_refresh_tools: emitting notifications/tools/list_changed");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let msg_text = cortex_act::act::hot_reload::run(&args)
+                .unwrap_or_else(|e| format!("hot_reload error: {e}"));
             let tool_resp = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "content": [{"type": "text", "text": "notifications/tools/list_changed emitted — IDE will refresh its tool cache."}],
+                    "content": [{"type": "text", "text": msg_text}],
                     "isError": false
                 }
             });
-            let notification = serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/tools/list_changed"
-            });
-            for msg in [&tool_resp, &notification] {
-                let mut s = serde_json::to_string(msg)?;
-                s.push('\n');
-                out.write_all(s.as_bytes())?;
-            }
+            let mut s = serde_json::to_string(&tool_resp)?;
+            s.push('\n');
+            out.write_all(s.as_bytes())?;
             out.flush()?;
+            // hot_reload::run() already spawned the exit(42) thread; loop will
+            // terminate when the process exits ~500ms from now.
             continue;
         }
 
@@ -329,7 +322,22 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             }
 
             // ── housekeeping ───────────────────────────────────────────────
-            "notifications/initialized" | "notifications/cancelled" => continue,
+            // Seamless Rebirth step 3: on first contact after boot, push
+            // notifications/tools/list_changed so the IDE discards any stale
+            // tool-list cache from the previous worker and re-fetches immediately.
+            "notifications/initialized" => {
+                let notif = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed"
+                });
+                let mut s = serde_json::to_string(&notif)?;
+                s.push('\n');
+                out.write_all(s.as_bytes())?;
+                out.flush()?;
+                tracing::info!("boot: emitted notifications/tools/list_changed to IDE");
+                continue;
+            }
+            "notifications/cancelled" => continue,
 
             "ping" => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
 
