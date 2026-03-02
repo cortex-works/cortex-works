@@ -151,51 +151,58 @@ impl Default for ModuleFlags {
 // Port-kill helper
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Kill whatever process is listening on `port` (best-effort, Unix only).
-/// Uses `lsof -ti tcp:<port>` to find PIDs, then sends SIGTERM followed by
-/// SIGKILL if the process hasn't exited within 200 ms.
+/// Kill whatever process is listening on `port` and wait up to 800 ms for the
+/// OS to release the socket.  Called every time `start_daemon` runs so that
+/// `cargo run` / process restart never fails with "port already in use".
 ///
-/// **Not called by `start_daemon` any more** — `cortex-mcp` uses the
-/// Highlander pattern (leader election) instead of murdering the incumbent.
-/// Kept here for operator / debugging use.
+/// Unix-only; no-op on Windows where `lsof` is unavailable.
 #[cfg(unix)]
-#[allow(dead_code)]
-fn kill_port(port: u16) {
+async fn kill_existing_on_port(port: u16) {
     use std::process::Command;
+
     let output = match Command::new("lsof")
         .args(["-ti", &format!("tcp:{port}")])
         .output()
     {
         Ok(o) => o,
-        Err(e) => {
-            eprintln!("[cortex_sync] kill_port: lsof failed: {e}");
-            return;
-        }
+        Err(_) => return, // lsof not available — skip silently
     };
+
     let pids: Vec<u32> = String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .filter_map(|s| s.parse().ok())
         .collect();
+
     if pids.is_empty() {
-        return;
+        return; // port is free
     }
-    eprintln!("[cortex_sync] kill_port: sending SIGTERM to PID(s): {pids:?}");
+
+    eprintln!("[cortex_sync] Port {port} occupied by PID(s) {pids:?} — force-killing…");
+
+    // SIGTERM first so the old instance can flush state.
     for &pid in &pids {
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // SIGKILL anything that survived.
+    for &pid in &pids {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+
+    // Wait up to 500 ms for the OS to reclaim the port.
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    for _ in 0..5 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if std::net::TcpListener::bind(addr).is_ok() {
+            break; // port is free
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    // Force-kill anything still alive.
-    for &pid in &pids {
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL);
-        }
-    }
+    eprintln!("[cortex_sync] Port {port} released.");
 }
 
 #[cfg(not(unix))]
-fn kill_port(_port: u16) {} // no-op on Windows
+async fn kill_existing_on_port(_port: u16) {} // no-op on Windows
 
 // ─────────────────────────────────────────────────────────────────────────────
 // start_daemon — non-blocking; used by the Tauri app
@@ -280,17 +287,16 @@ pub async fn start_daemon(
     };
 
     // ── Exclusive port ownership ─────────────────────────────────────────────
-    // Single attempt only — no killing.  If the port is already taken it means
-    // another `cortex-mcp` / Tauri instance is the Highlander leader and owns
-    // the daemon.  Callers that want the Highlander pattern should probe the
-    // port *before* calling `start_daemon` and skip the call when it's active.
+    // Always kill any stale process on our port before binding so that
+    // `cargo run` / restart never fails with "port in use".
+    kill_existing_on_port(api::DASHBOARD_PORT).await;
+
     let dashboard_listener = {
         let addr = format!("127.0.0.1:{}", api::DASHBOARD_PORT);
         tokio::net::TcpListener::bind(&addr)
             .await
             .with_context(|| format!(
-                "Port {} already in use — another cortex-sync instance is the \"Leader\". \
-                 This instance should run as a thin client (Highlander pattern).",
+                "Port {} still in use after kill attempt — manual cleanup required.",
                 api::DASHBOARD_PORT
             ))?
     };
