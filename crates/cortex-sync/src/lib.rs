@@ -107,6 +107,12 @@ pub struct ModuleFlags {
     pub trae: AtomicBool,           // SourceIde::Trae
     pub antigravity: AtomicBool,    // SourceIde::Antigravity
     pub claude_desktop: AtomicBool, // SourceIde::ClaudeDesktop
+    /// When `false`, adapter events are dropped before being written to the
+    /// journal / vector DB (memory history is not recorded).
+    pub sync_history: AtomicBool,
+    /// When `false`, the bootstrapper skips writing IDE rule files for any
+    /// project that is opened.
+    pub sync_rules: AtomicBool,
 }
 
 impl ModuleFlags {
@@ -143,6 +149,8 @@ impl Default for ModuleFlags {
             trae: AtomicBool::new(true),
             antigravity: AtomicBool::new(true),
             claude_desktop: AtomicBool::new(true),
+            sync_history: AtomicBool::new(true),
+            sync_rules: AtomicBool::new(true),
         }
     }
 }
@@ -545,6 +553,13 @@ pub async fn start_daemon(
 
             // Honor per-adapter module toggles from the tray.
             if !mod_flags.is_enabled(&evt.source) {
+                continue;
+            }
+
+            // Honor the sync-history toggle from the tray.
+            // When disabled, memory events are discarded and nothing is
+            // written to the journal or vector DB.
+            if !mod_flags.sync_history.load(Ordering::Relaxed) {
                 continue;
             }
 

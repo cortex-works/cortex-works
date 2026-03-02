@@ -1,7 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Runtime kill-switch for rule-file bootstrapping.  When set to `false`
+/// (e.g. via the tray menu "Sync Rules" toggle) the bootstrapper becomes a
+/// no-op without needing to pass the flag through every call-site.
+pub static RULES_SYNC_ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// Per-daemon-session dedup cache.  Key = "<project_path>:<ide_name>".
 /// Prevents redundant rule-file writes after the first successful bootstrap
@@ -65,6 +73,10 @@ pub fn clear_cache(project_path: &Path) {
 
 /// Same as [`run_for_project`], but allows per-IDE disable checks.
 pub fn run_for_project_with_ide(project_path: &Path, ide: Option<&str>) {
+    // Fast path: global kill-switch from tray "Sync Rules" toggle.
+    if !RULES_SYNC_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(normalized) = normalize_project_path(project_path) else {
         return;
     };

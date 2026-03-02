@@ -29,6 +29,9 @@ tauri = { version = "2", features = ["tray-icon"] }
 # anyhow for ergonomic error handling in setup.
 anyhow = "1"
 
+# dirs for resolving ~/Library/LaunchAgents on macOS.
+dirs = "5"
+
 # Note: [profile.*] sections must live in the workspace root Cargo.toml.
 # See /Cargo.toml — the root already defines an opt-level=3 / lto=true release
 # profile that applies to all workspace members including this crate.

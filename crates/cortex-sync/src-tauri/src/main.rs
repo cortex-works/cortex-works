@@ -11,114 +11,245 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// App-state wrappers
+// ─────────────────────────────────────────────────────────────────────────────
+
 struct SyncRunning(Arc<AtomicBool>);
 struct Modules(Arc<ModuleFlags>);
 struct DaemonGuard(Arc<Mutex<Option<cortex_sync::DaemonHandle>>>);
 
-fn mod_label(name: &str, enabled: bool) -> String {
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn check_label(label: &str, enabled: bool) -> String {
     if enabled {
-        format!("✓  {name}")
+        format!("✓  {label}")
     } else {
-        format!("      {name}")
+        format!("      {label}")
     }
 }
+
+fn toggle_label(label: &str, enabled: bool) -> String {
+    if enabled {
+        format!("{label}  ✓")
+    } else {
+        format!("{label}")
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// LaunchAgent helpers (macOS only)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(target_os = "macos")]
+fn launch_agent_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Library")
+        .join("LaunchAgents")
+        .join("com.cortexsync.desktop.plist")
+}
+
+#[cfg(target_os = "macos")]
+fn is_launch_on_login() -> bool {
+    launch_agent_path().exists()
+}
+
+#[cfg(target_os = "macos")]
+fn set_launch_on_login(enable: bool) {
+    let path = launch_agent_path();
+
+    if enable {
+        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/cortex-sync".into());
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cortexsync.desktop</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/tmp/cortex-sync.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/cortex-sync.err</string>
+</dict>
+</plist>
+"#,
+            exe.to_string_lossy()
+        );
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&path, plist) {
+            eprintln!("[cortex_sync_desktop] Failed to write LaunchAgent: {e}");
+        } else {
+            // Tell launchd to load it immediately.
+            let _ = std::process::Command::new("launchctl")
+                .args(["load", "-w", &path.to_string_lossy()])
+                .status();
+        }
+    } else {
+        if path.exists() {
+            // Unload first, then delete.
+            let _ = std::process::Command::new("launchctl")
+                .args(["unload", "-w", &path.to_string_lossy()])
+                .status();
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_launch_on_login() -> bool { false }
+#[cfg(not(target_os = "macos"))]
+fn set_launch_on_login(_enable: bool) {}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Menu construction
+// ─────────────────────────────────────────────────────────────────────────────
 
 fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let running = app.state::<SyncRunning>().0.load(Ordering::Relaxed);
     let flags = app.state::<Modules>().0.clone();
-    let status = if running {
-        "🟢  Running"
-    } else {
-        "🔴  Stopped"
-    };
-    let toggle = if running { "Turn Off" } else { "Turn On" };
 
-    let sub = SubmenuBuilder::new(app, "Sync Modules")
+    let status = if running { "🟢  Running" } else { "🔴  Paused" };
+    let toggle = if running { "Pause Sync" } else { "Resume Sync" };
+    let login_on = is_launch_on_login();
+
+    // ── IDE sub-menu ───────────────────────────────────────────────────────
+    let ide_sub = SubmenuBuilder::new(app, "IDE Sources")
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_cursor",
-            mod_label("Cursor", flags.cursor.load(Ordering::Relaxed)),
+            check_label("Cursor", flags.cursor.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_claude",
-            mod_label("Claude Code", flags.claude_code.load(Ordering::Relaxed)),
+            check_label("Claude Code", flags.claude_code.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_vscode",
-            mod_label("VS Code Copilot", flags.vscode.load(Ordering::Relaxed)),
+            check_label("VS Code Copilot", flags.vscode.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_windsurf",
-            mod_label("Windsurf", flags.windsurf.load(Ordering::Relaxed)),
+            check_label("Windsurf", flags.windsurf.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_codex",
-            mod_label("Codex CLI", flags.codex.load(Ordering::Relaxed)),
+            check_label("Codex CLI", flags.codex.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_droid",
-            mod_label("Droid CLI", flags.droid.load(Ordering::Relaxed)),
+            check_label("Droid CLI", flags.droid.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_gemini",
-            mod_label("Gemini CLI", flags.gemini.load(Ordering::Relaxed)),
+            check_label("Gemini CLI", flags.gemini.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_trae",
-            mod_label("Trae", flags.trae.load(Ordering::Relaxed)),
+            check_label("Trae", flags.trae.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_antigravity",
-            mod_label("Antigravity", flags.antigravity.load(Ordering::Relaxed)),
+            check_label("Antigravity", flags.antigravity.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_claude_desktop",
-            mod_label(
-                "Claude Desktop",
-                flags.claude_desktop.load(Ordering::Relaxed),
-            ),
+            check_label("Claude Desktop", flags.claude_desktop.load(Ordering::Relaxed)),
             true,
             None::<&str>,
         )?)
         .build()?;
 
     let menu = MenuBuilder::new(app)
-        .text("status", status)
+        // ── Status ──────────────────────────────────────────────────────────
+        .item(&tauri::menu::MenuItem::with_id(
+            app,
+            "status",
+            status,
+            false, // not interactive
+            None::<&str>,
+        )?)
         .separator()
-        .text("toggle", toggle)
+        // ── Global pause / resume ────────────────────────────────────────────
+        .item(&tauri::menu::MenuItem::with_id(
+            app, "toggle", toggle, true, None::<&str>,
+        )?)
         .separator()
-        .item(&sub)
+        // ── Memory History ───────────────────────────────────────────────────
+        .item(&tauri::menu::MenuItem::with_id(
+            app,
+            "mod_sync_history",
+            toggle_label("📚  Memory History", flags.sync_history.load(Ordering::Relaxed)),
+            true,
+            None::<&str>,
+        )?)
+        .item(&ide_sub)
         .separator()
-        .text("settings", "Open Config Folder…")
+        // ── Rules Bootstrap ──────────────────────────────────────────────────
+        .item(&tauri::menu::MenuItem::with_id(
+            app,
+            "mod_sync_rules",
+            toggle_label("🛡  Rules Bootstrap", flags.sync_rules.load(Ordering::Relaxed)),
+            true,
+            None::<&str>,
+        )?)
         .separator()
-        .text("quit", "Quit CortexSync")
+        // ── Settings / Login ─────────────────────────────────────────────────
+        .item(&tauri::menu::MenuItem::with_id(
+            app, "settings", "⚙  Open Config Folder…", true, None::<&str>,
+        )?)
+        .item(&tauri::menu::MenuItem::with_id(
+            app,
+            "launch_on_login",
+            toggle_label("🔁  Launch on Login", login_on),
+            true,
+            None::<&str>,
+        )?)
+        .separator()
+        .item(&tauri::menu::MenuItem::with_id(
+            app, "quit", "Quit CortexSync", true, None::<&str>,
+        )?)
         .build()?;
 
     let tray = app.tray_by_id("main").expect("tray 'main' must exist");
@@ -131,6 +262,10 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Menu event handler
+// ─────────────────────────────────────────────────────────────────────────────
+
 fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     match id {
@@ -139,6 +274,24 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             eprintln!(
                 "[cortex_sync_desktop] Global sync {}.",
                 if !was { "resumed" } else { "paused" }
+            );
+        }
+        "mod_sync_history" => {
+            let flags = &app.state::<Modules>().0;
+            let now = !flags.sync_history.fetch_not(Ordering::AcqRel);
+            eprintln!(
+                "[cortex_sync_desktop] Memory history → {}.",
+                if now { "on" } else { "off" }
+            );
+        }
+        "mod_sync_rules" => {
+            let flags = &app.state::<Modules>().0;
+            let now = !flags.sync_rules.fetch_not(Ordering::AcqRel);
+            // Mirror into the bootstrapper global so adapters see the change.
+            cortex_sync::bootstrapper::RULES_SYNC_ENABLED.store(now, Ordering::Relaxed);
+            eprintln!(
+                "[cortex_sync_desktop] Rules bootstrap → {}.",
+                if now { "on" } else { "off" }
             );
         }
         id if id.starts_with("mod_") => {
@@ -158,8 +311,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             };
             let now = !flag.fetch_not(Ordering::AcqRel);
             eprintln!(
-                "[cortex_sync_desktop] Module '{}' → {}.",
-                id,
+                "[cortex_sync_desktop] Module '{id}' → {}.",
                 if now { "on" } else { "off" }
             );
         }
@@ -175,6 +327,9 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             let _ = std::process::Command::new("explorer").arg(&dir).spawn();
             #[cfg(target_os = "linux")]
             let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        }
+        "launch_on_login" => {
+            set_launch_on_login(!is_launch_on_login());
         }
         "quit" => {
             if let Some(s) = app.try_state::<SyncRunning>() {
@@ -194,6 +349,10 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Entry point
+// ─────────────────────────────────────────────────────────────────────────────
+
 fn main() {
     let sync_running: Arc<AtomicBool> = Arc::new(AtomicBool::new(true));
     let module_flags: Arc<ModuleFlags> = Arc::new(ModuleFlags::default());
@@ -212,10 +371,20 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            const ICON_RGBA: &[u8] = &[255u8; 16 * 16 * 4];
-            let tray_icon = tauri::image::Image::new(ICON_RGBA, 16, 16);
+            // ── Tray icon ──────────────────────────────────────────────────
+            // Load the bundled tray icon.  Falls back to a plain white square
+            // if the asset is missing (e.g. first dev checkout before icons
+            // are generated).
+            let tray_icon = match app.default_window_icon() {
+                Some(icon) => icon.clone(),
+                None => {
+                    static FALLBACK: &[u8] = &[200u8; 32 * 32 * 4];
+                    tauri::image::Image::new(FALLBACK, 32, 32)
+                }
+            };
 
-            let init_sub = SubmenuBuilder::new(app, "Sync Modules")
+            // ── Initial menu ───────────────────────────────────────────────
+            let init_ide_sub = SubmenuBuilder::new(app, "IDE Sources")
                 .text("mod_cursor", "✓  Cursor")
                 .text("mod_claude", "✓  Claude Code")
                 .text("mod_vscode", "✓  VS Code Copilot")
@@ -231,11 +400,15 @@ fn main() {
             let init_menu = MenuBuilder::new(app)
                 .text("status", "🟢  Running")
                 .separator()
-                .text("toggle", "Turn Off")
+                .text("toggle", "Pause Sync")
                 .separator()
-                .item(&init_sub)
+                .text("mod_sync_history", "📚  Memory History  ✓")
+                .item(&init_ide_sub)
                 .separator()
-                .text("settings", "Open Config Folder…")
+                .text("mod_sync_rules", "🛡  Rules Bootstrap  ✓")
+                .separator()
+                .text("settings", "⚙  Open Config Folder…")
+                .text("launch_on_login", "🔁  Launch on Login")
                 .separator()
                 .text("quit", "Quit CortexSync")
                 .build()?;
@@ -249,6 +422,7 @@ fn main() {
                 .on_menu_event(on_menu_event)
                 .build(app)?;
 
+            // ── Start daemon ───────────────────────────────────────────────
             let storage = storage_setup.clone();
             tauri::async_runtime::spawn(async move {
                 match cortex_sync::start_daemon(flag_setup, mods_setup).await {
@@ -271,3 +445,5 @@ fn main() {
             }
         });
 }
+
+
