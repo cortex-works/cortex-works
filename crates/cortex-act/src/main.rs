@@ -244,14 +244,14 @@ impl McpServer {
                             "required": ["operations"]
                         }
                     },
-                    // ── MCP Worker Hot Reload ───────────────────────────────
+                    // ── MCP Tool List Refresh ───────────────────────────────
                     {
-                        "name": "cortex_mcp_hot_reload",
-                        "description": "Request a supervised hot-reload of the active cortex-mcp worker process. Sends a success response, waits briefly for stdout flush, then exits worker with code 42 for supervisor restart.",
+                        "name": "cortex_mcp_refresh_tools",
+                        "description": "Emit a notifications/tools/list_changed JSON-RPC push to the IDE client, forcing it to clear its cached tool schema. Call after compiling a new cortex-mcp binary (the new binary takes effect on next launch). Does NOT restart the current process — the active session stays alive.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "reason": { "type": "string", "description": "Optional reason string for stderr logging." }
+                                "reason": { "type": "string", "description": "Optional reason string for tracing logs." }
                             }
                         }
                     }

@@ -322,8 +322,11 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_learn_rule" => crate::act::learn_rule::run(args)
             .map_err(|e| format!("cortex_learn_rule failed: {e}")),
 
+        "cortex_mcp_refresh_tools" => crate::act::hot_reload::run(args)
+            .map_err(|e| format!("cortex_mcp_refresh_tools failed: {e}")),
+        // Compat shim: old name still works
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
-            .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
+            .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),  // deprecated alias
 
         // ── TDD Test Runner ───────────────────────────────────────
         "cortex_test_runner" => crate::act::test_runner::run(args)

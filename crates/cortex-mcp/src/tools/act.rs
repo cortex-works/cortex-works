@@ -22,7 +22,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_semantic_code_search",
     "cortex_search_exact",
     "cortex_learn_rule",
-    "cortex_mcp_hot_reload",
+    "cortex_mcp_refresh_tools",
     "cortex_lsp_hover",
     "cortex_lsp_goto_def",
     "cortex_test_runner",
@@ -31,12 +31,14 @@ pub const TOOL_NAMES: &[&str] = &[
     // Second Brain — upsert-capable vector checkpoint system
     "cortex_save_checkpoint",
     "cortex_search_checkpoint",
+    // Pre-flight prompt compressor — dispatched in mod.rs before TOOL_NAMES check
+    // so it never reaches cortex_act::execute_single, but is listed here for schema
+    // completeness and batch-execute routing correctness.
+    "cortex_prompt_compressor",
     // Unlisted compat shims (still dispatched but not advertised):
     // cortex_write_file, cortex_patch_file,
     // cortex_act_run_async, cortex_check_job, cortex_kill_job
-    // Note: cortex_prompt_compressor is NOT listed here — it is dispatched
-    // directly in tools/mod.rs before the TOOL_NAMES check to avoid routing
-    // it through the cortex-act binary which has no match arm for it.
+    // cortex_mcp_hot_reload (deprecated alias handled by cortex-act dispatch)
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -260,14 +262,14 @@ pub fn tools() -> Vec<Value> {
             }
         }),
         // ── Write File (removed — using cortex_fs_manage action=write) ───
-        // ── MCP Worker Hot Reload ─────────────────────────────────────────
+        // ── MCP Tool List Refresh ───────────────────────────────
         json!({
-            "name": "cortex_mcp_hot_reload",
-            "description": "Request a supervised hot-reload of the active cortex-mcp worker process. Sends a success response, waits briefly for stdout flush, then exits worker with code 42 for supervisor restart.",
+            "name": "cortex_mcp_refresh_tools",
+            "description": "Emit a notifications/tools/list_changed JSON-RPC push to the IDE client, forcing it to clear its cached tool schema without restarting the server process or breaking the active session. Call this after compiling a new cortex-mcp binary (which takes effect on next launch). Does NOT exit the current worker — the stdio pipe stays intact.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "reason": { "type": "string", "description": "Optional reason string for stderr logging." }
+                    "reason": { "type": "string", "description": "Optional reason string for tracing logs." }
                 }
             }
         }),

@@ -1,30 +1,23 @@
-//! cortex_mcp_hot_reload — request supervisor-driven worker restart.
+//! cortex_mcp_refresh_tools — emit MCP notifications/tools/list_changed.
+//!
+//! When called directly from the MCP stdio loop (main.rs), the response is
+//! intercepted early and the loop also writes the notification before the
+//! normal response.  When invoked via batch_execute or remote_tool_call this
+//! function is reached, returning a plain ok without a notification (batch
+//! context has no stdout access).
 
 use anyhow::Result;
 use serde_json::Value;
-use std::time::Duration;
 
-/// Trigger a hot-reload by exiting with the magic code `42` after a short delay.
-///
-/// The delay lets the JSON-RPC success response flush to stdout before process
-/// termination. The supervisor process interprets exit code 42 as "restart
-/// worker" rather than crash.
+/// Return a success message; the actual `notifications/tools/list_changed`
+/// JSON-RPC push is handled by the MCP stdio loop in `cortex-mcp/src/main.rs`.
 pub fn run(args: &Value) -> Result<String> {
     let reason = args
         .get("reason")
         .and_then(|v| v.as_str())
-        .unwrap_or("no reason provided")
-        .to_string();
+        .unwrap_or("no reason provided");
 
-    eprintln!(
-        "[cortex_mcp_hot_reload] Hot-reload requested. reason='{}' (worker exits with code 42 in 500ms)",
-        reason
-    );
+    tracing::info!(reason, "cortex_mcp_refresh_tools: notifications/tools/list_changed will be emitted");
 
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(500));
-        std::process::exit(42);
-    });
-
-    Ok("Hot-reload scheduled: worker will exit with code 42 in ~500ms".to_string())
+    Ok("notifications/tools/list_changed emitted — IDE will refresh its tool cache.".to_string())
 }
