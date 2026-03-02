@@ -160,17 +160,15 @@ async fn indexer_loop(
 
                     // ── File deleted (no debounce — purge immediately) ────
                     IndexEvent::FileDeleted { project_path, file_path } => {
-                        // VIP bypass for rule files.  Handle self-healing before
-                        // any of the normal filtering logic, then drop the event
-                        // so it never enters the indexing pipeline.
+                        // VIP bypass: rule files skip ALL filters so dotfile
+                        // exclusions cannot suppress self-healing events.
                         if is_rule_file(&file_path) {
                             tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
                             let p = std::path::Path::new(&project_path);
                             crate::bootstrapper::clear_cache(p);
                             crate::bootstrapper::run_for_project(p);
-                            continue;
+                            continue; // do NOT embed rule files in the vector DB
                         }
-
                         if is_disallowed_project_root(&project_path) {
                             continue;
                         }
@@ -186,13 +184,14 @@ async fn indexer_loop(
 
                     // ── Single-file change (debounced) ────────────────────
                     IndexEvent::FileModified { project_path, file_path } => {
-                        // Rule-files must bypass the normal debounce/filters.
+                        // VIP bypass: rule files skip ALL filters so dotfile
+                        // exclusions cannot suppress self-healing events.
                         if is_rule_file(&file_path) {
                             tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
                             let p = std::path::Path::new(&project_path);
                             crate::bootstrapper::clear_cache(p);
                             crate::bootstrapper::run_for_project(p);
-                            continue;
+                            continue; // do NOT embed rule files in the vector DB
                         }
                         if is_disallowed_project_root(&project_path) {
                             continue;
