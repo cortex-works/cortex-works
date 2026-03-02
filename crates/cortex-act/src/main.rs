@@ -4,6 +4,11 @@ use std::io::{BufRead, Write};
 
 mod act;
 
+// ─── Stub callbacks required by act::fs_manage ────────────────────────────────
+// In standalone mode these are no-ops; cortex-mcp registers real callbacks.
+#[inline] pub fn fire_tombstone(_project: String, _file: String) {}
+#[inline] pub fn fire_index_modified(_project: String, _file: String) {}
+
 fn main() -> Result<()> {
     let mut server = McpServer::default();
     let stdin = std::io::stdin();
