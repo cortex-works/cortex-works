@@ -251,13 +251,19 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             use std::io::Write;
 
             // Step A: ping — forces the IDE's message-processing layer awake.
+            // Include the actual proxy URL so the user can see it in IDE logs.
+            let proxy_url = cortex_proxy::bound_port()
+                .map(|p| format!("http://127.0.0.1:{p}/v1"))
+                .unwrap_or_else(|| "http://127.0.0.1:8080/v1 (starting…)".into());
             let ping = serde_json::json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/message",
                 "params": {
                     "level": "info",
                     "logger": "cortex-mcp",
-                    "data": "Cortex MCP Server successfully restarted. Pushing new tool list..."
+                    "data": format!(
+                        "Cortex MCP Server restarted. True Middleware proxy → {proxy_url}  |  Pushing new tool list…"
+                    )
                 }
             });
             let mut ping_s = serde_json::to_string(&ping).unwrap_or_default();

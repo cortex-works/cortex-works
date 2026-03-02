@@ -232,4 +232,6 @@ To activate Robot Language auto-compression for every prompt:
 The proxy intercepts the request, compresses the last user message via your local LLM (3-second fail-safe), then forwards the optimised body to the primary cloud LLM with full SSE streaming preserved.
 Override the port with `CORTEX_PROXY_PORT=<port>` before launching the MCP server.
 
+**Dynamic port fallback:** If port 8080 is busy (e.g. a React/Vite dev server), the proxy automatically tries 8081, 8082 … up to 8089. The actual bound port is logged at startup and announced in the IDE notification message when the MCP server boots. Check the MCP server logs if `http://127.0.0.1:8080/v1` doesn't respond.
+
 ---

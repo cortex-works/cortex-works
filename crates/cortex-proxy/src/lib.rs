@@ -23,7 +23,7 @@
 //! Profile `"local"` → compression LLM
 //! Active profile   → primary / cloud LLM
 
-use std::{sync::Arc, time::Duration};
+use std::{sync::{Arc, OnceLock}, time::Duration};
 
 use axum::{
     extract::State,
@@ -58,6 +58,17 @@ telegraphic developer shorthand. \
 - If the input is already telegraphic English, return it unchanged.\n\
 - Output ONLY the compressed payload — no preamble, no explanation.";
 
+// ── Bound-port registry ─────────────────────────────────────────────────────
+// Set once after the listener is successfully bound.  `cortex-mcp` reads this
+// from the boot-notifier thread to include the real URL in its IDE ping.
+static BOUND_PORT: OnceLock<u16> = OnceLock::new();
+
+/// Returns the port the proxy successfully bound to, if it has started.
+/// May return `None` if called before `start_proxy_server()` has bound.
+pub fn bound_port() -> Option<u16> {
+    BOUND_PORT.get().copied()
+}
+
 // ── Application state (shared across handlers via Arc) ───────────────────────
 
 struct AppState {
@@ -74,8 +85,13 @@ struct AppState {
 /// Start the proxy HTTP server.
 ///
 /// Resolves LLM profiles from the project-local / global cascade config,
-/// builds a shared `reqwest::Client`, and binds axum on
-/// `127.0.0.1:{CORTEX_PROXY_PORT}` (default `8080`).
+/// builds a shared `reqwest::Client`, and binds axum on `127.0.0.1:<port>`.
+///
+/// **Port selection rules:**
+/// 1. If `CORTEX_PROXY_PORT` is set → bind to that exact port (hard override).
+/// 2. Otherwise, attempt ports 8080–8089 in order; use the first free one.
+/// 3. If all 10 attempts fail, return an error.
+///
 ///
 /// This function runs forever unless the listener fails.  Call it from a
 /// dedicated OS thread with its own tokio runtime:
@@ -110,12 +126,42 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         .route("/v1/chat/completions", post(handle_completion))
         .with_state(state);
 
-    // ── Bind & serve ──────────────────────────────────────────────────────
-    let port = std::env::var("CORTEX_PROXY_PORT").unwrap_or_else(|_| "8080".into());
-    let addr = format!("127.0.0.1:{port}");
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    // ── Dynamic port binding ───────────────────────────────────────────────
+    // Honour an explicit override; otherwise walk 8080→8089 until a port is
+    // free.  This prevents a hard panic when a dev server is on 8080.
+    let listener = if let Ok(explicit) = std::env::var("CORTEX_PROXY_PORT") {
+        let addr = format!("127.0.0.1:{explicit}");
+        tokio::net::TcpListener::bind(&addr)
+            .await
+            .map_err(|e| format!("CORTEX_PROXY_PORT={explicit} bind failed: {e}"))?
+    } else {
+        const BASE: u16 = 8080;
+        const MAX_ATTEMPTS: u16 = 10;
+        let mut last_err = String::new();
+        let mut found: Option<tokio::net::TcpListener> = None;
+        for offset in 0..MAX_ATTEMPTS {
+            let port = BASE + offset;
+            let addr = format!("127.0.0.1:{port}");
+            match tokio::net::TcpListener::bind(&addr).await {
+                Ok(l) => { found = Some(l); break; }
+                Err(e) => {
+                    tracing::debug!("Port {port} in use ({e}), trying next…");
+                    last_err = e.to_string();
+                }
+            }
+        }
+        found.ok_or_else(|| {
+            format!("cortex-proxy: all ports {BASE}–{} in use: {last_err}", BASE + MAX_ATTEMPTS - 1)
+        })?
+    };
 
-    info!("cortex-proxy listening on http://{addr}");
+    // Record the actual bound port so `cortex-mcp` can surface it to the IDE.
+    let actual_port = listener.local_addr()?.port();
+    let _ = BOUND_PORT.set(actual_port); // ignore if already set (shouldn't happen)
+
+    info!(
+        "cortex True Middleware proxy listening on http://127.0.0.1:{actual_port}/v1"
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }
