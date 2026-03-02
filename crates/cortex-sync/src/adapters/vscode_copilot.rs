@@ -757,6 +757,16 @@ impl VSCodeCopilotWatcher {
                 Ok(Ok(event)) => match event.kind {
                     EventKind::Modify(_) | EventKind::Create(_) => {
                         for path in event.paths {
+                            if self.is_workspace_metadata(&path) {
+                                if let Some(storage_dir) = path.parent() {
+                                    if let Some(project_path) = read_workspace_project_path(storage_dir) {
+                                        crate::bootstrapper::run_for_project_with_ide(
+                                            std::path::Path::new(&project_path),
+                                            Some("vscode"),
+                                        );
+                                    }
+                                }
+                            }
                             if self.is_copilot_jsonl(&path) {
                                 self.handle_file_event(&path);
                             }
@@ -787,6 +797,14 @@ impl VSCodeCopilotWatcher {
     fn is_copilot_jsonl(&self, path: &Path) -> bool {
         path.extension().and_then(|e| e.to_str()) == Some("jsonl")
             && path.components().any(|c| c.as_os_str() == "chatSessions")
+    }
+
+    #[inline]
+    fn is_workspace_metadata(&self, path: &Path) -> bool {
+        matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("workspace.json") | Some("meta.json")
+        )
     }
 
     /// Handle a single FS write/create event for a `.jsonl` session file.

@@ -269,15 +269,6 @@ pub async fn start_daemon(
         }
     }
 
-    // Proactive startup bootstrap for all codebases currently opened by IDEs.
-    // This avoids waiting for chat/session events before rules files appear.
-    for proj in adapters::vscode_copilot::list_workspace_project_paths() {
-        bootstrapper::run_for_project_with_ide(std::path::Path::new(&proj), Some("vscode"));
-    }
-    for proj in adapters::windsurf::list_workspace_project_paths() {
-        bootstrapper::run_for_project_with_ide(std::path::Path::new(&proj), Some("windsurf"));
-    }
-
     // ── Database initialisation (before watchers) ──────────────────────────
     // Initialise DB early so bootstrap + watcher startup order is deterministic.
     let indexer_db = match cortex_db::LanceDb::open_default_sync() {
@@ -457,12 +448,6 @@ pub async fn start_daemon(
             Ok(watcher_db) => {
                 let projects = cortex_db::project_store::list_paths(&watcher_db)
                     .unwrap_or_default();
-                // Bootstrap rules for every already-tracked project so that
-                // projects never scanned in this session still get the
-                // directives injected.
-                for proj in &projects {
-                    bootstrapper::run_for_project(std::path::Path::new(proj));
-                }
                 if !projects.is_empty() {
                     let idx_tx         = idx_handle.tx.clone();
                     let mut watch_rx   = shutdown_rx.clone();
@@ -547,23 +532,6 @@ pub async fn start_daemon(
     tokio::spawn(async move {
         let mut rx = adapter_rx;
         while let Some(evt) = rx.recv().await {
-            let ide_key = match &evt.source {
-                schema::SourceIde::Cursor => Some("cursor"),
-                schema::SourceIde::VSCode => Some("vscode"),
-                schema::SourceIde::Windsurf => Some("windsurf"),
-                schema::SourceIde::ClaudeCode => Some("claudecode"),
-                schema::SourceIde::Codex => Some("codex"),
-                schema::SourceIde::Droid => Some("droid"),
-                schema::SourceIde::Gemini => Some("gemini"),
-                schema::SourceIde::Trae => Some("trae"),
-                schema::SourceIde::Antigravity => Some("antigravity"),
-                _ => None,
-            };
-            bootstrapper::run_for_project_with_ide(
-                std::path::Path::new(&evt.project_path),
-                ide_key,
-            );
-
             // Honor the global pause / resume toggle from the tray.
             if !sync_flag.load(Ordering::Relaxed) {
                 continue;
