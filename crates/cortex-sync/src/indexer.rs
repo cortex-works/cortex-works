@@ -30,6 +30,23 @@ use cortex_db::code_store::{CodeNode, delete_file_nodes, get_content_hash, upser
 use cortex_db::embed::embed_code_node;
 use cortex_db::LanceDb;
 
+/// Rule-file names that trigger self-healing when deleted or modified.
+const RULE_FILES: &[&str] = &[
+    ".cursorrules",
+    ".windsurfrules",
+    ".clinerules",
+    "copilot-instructions.md",
+];
+
+#[inline]
+fn is_rule_file(file_path: &str) -> bool {
+    let name = std::path::Path::new(file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    RULE_FILES.contains(&name)
+}
+
 // ─── Public types ─────────────────────────────────────────────────────────────
 
 /// Events accepted by the background indexer.
@@ -154,6 +171,14 @@ async fn indexer_loop(
                             Ok(_) => tracing::debug!("[indexer] Tombstoned: {rel}"),
                             Err(e) => tracing::warn!("[indexer] Tombstone failed for {rel}: {e}"),
                         }
+                        // Self-healing: if a rule file was deleted, clear the
+                        // bootstrap cache and re-inject so it is recreated.
+                        if is_rule_file(&file_path) {
+                            tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
+                            let p = std::path::Path::new(&project_path);
+                            crate::bootstrapper::clear_cache(p);
+                            crate::bootstrapper::run_for_project(p);
+                        }
                     }
 
                     // ── Single-file change (debounced) ────────────────────
@@ -163,6 +188,15 @@ async fn indexer_loop(
                         }
                         if is_hard_excluded_path(std::path::Path::new(&file_path)) {
                             continue;
+                        }
+                        // Self-healing: if a rule file was modified (e.g. header
+                        // stripped), evict it from cache and re-inject immediately
+                        // before the normal indexer debounce runs.
+                        if is_rule_file(&file_path) {
+                            tracing::info!("[indexer] Self-healing triggered for rule file: {file_path}");
+                            let p = std::path::Path::new(&project_path);
+                            crate::bootstrapper::clear_cache(p);
+                            crate::bootstrapper::run_for_project(p);
                         }
                         pending.insert((project_path, file_path), ());
 
