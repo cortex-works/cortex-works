@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "True Middleware: transparent HTTP proxy that compresses LLM prompts via a local model before forwarding to the primary cloud LLM"
 
+[lib]
+name = "cortex_proxy"
+path = "src/lib.rs"
+
 [[bin]]
 name = "cortex-proxy"
 path = "src/main.rs"

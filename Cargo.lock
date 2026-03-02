@@ -1968,6 +1968,7 @@ dependencies = [
  "cortex-act",
  "cortex-db",
  "cortex-mesh",
+ "cortex-proxy",
  "cortex-scout",
  "cortex_sync",
  "cortexast",

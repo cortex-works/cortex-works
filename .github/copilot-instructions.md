@@ -223,4 +223,13 @@ This enables project-specific configs checked into VCS while personal overrides 
 - Scout tools: `crate::core::llm_config::load_config()`
 - Act / MCP tools: `crate::config::llm_config::load_config()`
 
+### 💡 TRUE MIDDLEWARE ENABLED
+The MCP server (`cortex-mcp`) automatically hosts **cortex-proxy** on port `8080` as a background thread — no separate process needed.
+
+To activate Robot Language auto-compression for every prompt:
+> Set your IDE's **OpenAI Base URL** to `http://127.0.0.1:8080/v1`
+
+The proxy intercepts the request, compresses the last user message via your local LLM (3-second fail-safe), then forwards the optimised body to the primary cloud LLM with full SSE streaming preserved.
+Override the port with `CORTEX_PROXY_PORT=<port>` before launching the MCP server.
+
 ---

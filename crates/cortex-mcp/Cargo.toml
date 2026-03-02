@@ -57,3 +57,6 @@ cortex-db   = { path = "../cortex-db" }
 
 # Package = "cortex-scout"  →  web fetch, search, deep-research (7 tools)
 cortex-scout = { path = "../cortex-scout" }
+
+# Package = "cortex-proxy"  →  embedded True Middleware LLM gateway
+cortex-proxy = { path = "../cortex-proxy" }

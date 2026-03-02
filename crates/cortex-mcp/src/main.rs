@@ -282,6 +282,27 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
         })
         .expect("failed to spawn boot-notifier thread");
 
+    // ── 6. Embedded proxy server (True Middleware) ────────────────────────
+    // cortex-proxy runs in a dedicated OS thread with its own multi-thread
+    // tokio runtime — completely isolated from the synchronous MCP loop.
+    // The IDE can point its OpenAI Base URL to http://127.0.0.1:8080/v1 and
+    // every prompt will be auto-compressed before reaching the cloud LLM.
+    std::thread::Builder::new()
+        .name("cortex-proxy".into())
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("cortex-proxy-worker")
+                .build()
+                .expect("failed to create tokio runtime for cortex-proxy")
+                .block_on(async {
+                    if let Err(e) = cortex_proxy::start_proxy_server().await {
+                        tracing::warn!("cortex-proxy exited: {e}");
+                    }
+                });
+        })
+        .expect("failed to spawn cortex-proxy thread");
+
     let stdin = std::io::stdin();
     // Use BufWriter<Stdout> (NOT StdoutLock) so the stdout mutex is released
     // between flushes, letting the boot-notifier thread write independently.
