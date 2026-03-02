@@ -184,6 +184,34 @@ pub fn read_workspace_project_path(storage_dir: &Path) -> Option<String> {
     // ── 2. meta.json (unnamed workspace fallback) ───────────────────────────
     try_meta_json_name(storage_dir)
 }
+
+/// Enumerate all project paths currently visible in VS Code workspaceStorage.
+///
+/// This lets cortex-sync bootstrap rules immediately at daemon startup even
+/// before the first chat-session event is emitted.
+pub fn list_workspace_project_paths() -> Vec<String> {
+    let root = match vscode_workspace_storage_root() {
+        Ok(r) => r,
+        Err(_) => return vec![],
+    };
+    let entries = match std::fs::read_dir(root) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if let Some(path) = read_workspace_project_path(&entry.path()) {
+            if !path.is_empty() {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
 /// Returns `true` if `s` is an opaque workspace identifier that carries no
 /// useful project context.
 ///

@@ -186,6 +186,31 @@ pub fn read_workspace_project_path(storage_dir: &Path) -> Option<String> {
     }
 }
 
+/// Enumerate all project paths currently visible in Windsurf workspaceStorage.
+pub fn list_workspace_project_paths() -> Vec<String> {
+    let root = match default_storage_root() {
+        Ok(r) => r,
+        Err(_) => return vec![],
+    };
+    let entries = match std::fs::read_dir(root) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if let Some(path) = read_workspace_project_path(&entry.path()) {
+            if !path.is_empty() {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
 fn try_workspace_json_ws(storage_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(storage_dir.join("workspace.json")).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;

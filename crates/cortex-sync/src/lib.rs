@@ -269,6 +269,15 @@ pub async fn start_daemon(
         }
     }
 
+    // Proactive startup bootstrap for all codebases currently opened by IDEs.
+    // This avoids waiting for chat/session events before rules files appear.
+    for proj in adapters::vscode_copilot::list_workspace_project_paths() {
+        bootstrapper::run_for_project_with_ide(std::path::Path::new(&proj), Some("vscode"));
+    }
+    for proj in adapters::windsurf::list_workspace_project_paths() {
+        bootstrapper::run_for_project_with_ide(std::path::Path::new(&proj), Some("windsurf"));
+    }
+
     // ── Database initialisation (before watchers) ──────────────────────────
     // Initialise DB early so bootstrap + watcher startup order is deterministic.
     let indexer_db = match cortex_db::LanceDb::open_default_sync() {
