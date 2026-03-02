@@ -34,6 +34,9 @@ pub const TOOL_NAMES: &[&str] = &[
     // Unlisted compat shims (still dispatched but not advertised):
     // cortex_write_file, cortex_patch_file,
     // cortex_act_run_async, cortex_check_job, cortex_kill_job
+    // Note: cortex_prompt_compressor is NOT listed here — it is dispatched
+    // directly in tools/mod.rs before the TOOL_NAMES check to avoid routing
+    // it through the cortex-act binary which has no match arm for it.
 ];
 
 /// Full MCP tool schema for all cortex-act tools.
@@ -364,6 +367,21 @@ pub fn tools() -> Vec<Value> {
                     "limit": { "type": "integer", "description": "Max results to return. Default 3.", "default": 3 }
                 },
                 "required": ["query"]
+            }
+        }),
+        // ── Local Brain Gateway — Pre-flight Prompt Compressor ────────────────────
+        json!({
+            "name": "cortex_prompt_compressor",
+            "description": "Send a verbose or non-English user prompt to the configured LOCAL/fast LLM and get back a dense 'Robot Language' (telegraphic developer shorthand) payload. Resolves the 'local' profile first, then falls back to the active profile.\n\nOutput lines:\n[FILE]: paths or N/A\n[ACT]: imperative action\n[LOGIC]: constraints / acceptance criteria\n[CONTEXT]: extra facts",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "user_prompt": {
+                        "type": "string",
+                        "description": "The verbose or non-English prompt to compress into telegraphic developer shorthand."
+                    }
+                },
+                "required": ["user_prompt"]
             }
         }),
     ]

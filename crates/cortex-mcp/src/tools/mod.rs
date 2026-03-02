@@ -6,6 +6,7 @@
 //!                      by `cortex_act_batch_execute` and `cortex_mesh_remote_tool_call`.
 
 pub mod act;
+mod compressor;
 pub mod mesh;
 
 use cortexast::server::ServerState;
@@ -45,6 +46,11 @@ pub fn execute_tool(
     name: &str,
     args: &Value,
 ) -> Result<String, String> {
+    // ── cortex_prompt_compressor ──────────────────────────────────────────
+    if name == "cortex_prompt_compressor" {
+        return compressor::run(args).map_err(|e| e);
+    }
+
     // ── cortex-act tools ──────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         return cortex_act::act::dispatch::execute_single(name, args);
@@ -152,7 +158,16 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
             Err(e) => err(format!("[remote:{target}] {e}")),
         };
     }
-
+    // ── cortex_prompt_compressor (in-process, no cortex-act round-trip) ───────
+    if name == "cortex_prompt_compressor" {
+        let id2 = id.clone();
+        let ok  = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
+        return match compressor::run(&args) {
+            Ok(t)  => ok(t),
+            Err(e) => err(e),
+        };
+    }
     // ── cortex-act tools ─────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         let id2 = id.clone();

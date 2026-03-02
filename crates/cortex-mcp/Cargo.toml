@@ -33,6 +33,9 @@ tokio.workspace               = true   # for cortex-sync's dedicated runtime thr
 tracing.workspace             = true
 tracing-subscriber.workspace  = true
 
+# Sync HTTP client — used by cortex_prompt_compressor
+ureq.workspace                = true
+
 # ── Internal library crates ─────────────────────────────────────────────────
 # Note: Cargo uses the dep *key* as the local alias (hyphens → underscores in
 # Rust code). Where the actual package name differs, we add `package = "..."`.

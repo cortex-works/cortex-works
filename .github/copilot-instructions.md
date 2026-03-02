@@ -1,5 +1,24 @@
 # SYSTEM PROTOCOL: Cortex-Works & CortexScout
 
+## 🚨 PRE-FLIGHT COMPRESSION RULE (MANDATORY)
+
+**Before starting ANY complex coding task — especially if the user's prompt is verbose, multi-step, or written in a non-English language — you MUST first pass their request through `cortex_prompt_compressor`.**
+
+1. Call `cortex_prompt_compressor` with the user's verbatim `user_prompt`.
+2. Read the returned Robot Language payload:
+   ```
+   [FILE]: path/to/file.rs
+   [ACT]: imperative action
+   [LOGIC]: constraints / acceptance criteria
+   [CONTEXT]: extra facts
+   ```
+3. Base your ENTIRE execution plan on that dense technical payload — **NOT on the original verbose input**.
+
+**Why:** The compressed payload removes pronouns, politeness, and filler, saving 40–70% of context tokens. Cloud LLM reasoning quality improves when fed telegraphy instead of prose.
+
+**Skip only when:** The user's prompt is already in telegraphic English AND is ≤ 2 sentences.
+
+---
 You operate a 27-tool MCP monorepo. STRICTLY adhere to the following pipelines to prevent hallucination, minimize turns, and optimize tokens.
 
 ## PART 1: CORTEX-WORKS (CORE ENGINE)
@@ -99,6 +118,7 @@ Research results from `cortex_scout_fetch`, `cortex_scout_web_search`, and `cort
 | **Check History** | `cortex_memory_retriever` | Step 1 for ANY research (from cortex-act). |
 | **Save Checkpoint** | `cortex_save_checkpoint` | Upsert a named logic blueprint (`concept_key`, `core_logic`, `tags`). Overwrites stale blueprints. |
 | **Search Checkpoint** | `cortex_search_checkpoint` | ANN-search the blueprint library. Params: `query`, `limit` (default 3). |
+| **Compress Prompt** | `cortex_prompt_compressor` | **PRE-FLIGHT STEP.** Translate verbose/non-English prompt → Robot Language via local LLM. Param: `user_prompt`. |
 | **Deep Research** | `cortex_scout_deep_research` | Multi-hop, synthesizes LLM report. |
 | **Search (Content)** | `cortex_scout_web_search` | Default starting point. |
 | **Fetch Docs** | `cortex_scout_fetch` | Use `clean_json` + `strict_relevance: true` + `query`. |
