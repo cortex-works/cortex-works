@@ -201,31 +201,82 @@ fn is_opaque_path(s: &str) -> bool {
 /// Try reading the `workspace.json` `folder` field.  If the resolved path
 /// points to another workspaceStorage directory, follow it once and try
 /// `meta.json` there.
+///
+/// Also handles multi-root workspaces where VS Code stores a `workspace` field
+/// pointing to a `.code-workspace` file instead of a `folder` field.
 fn try_workspace_json(storage_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(storage_dir.join("workspace.json")).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
-    let folder = v.get("folder").and_then(Value::as_str)?;
 
-    // Decode `%20` and other common percent-encoded chars in file:// URIs.
-    let decoded = decode_uri_component(folder);
-    let path = decoded.trim_start_matches("file://").to_string();
+    // ── Case A: single-folder workspace ─────────────────────────────────────
+    if let Some(folder) = v.get("folder").and_then(Value::as_str) {
+        let decoded = decode_uri_component(folder);
+        let path = decoded.trim_start_matches("file://").to_string();
 
-    if path.is_empty() {
-        return None;
+        if !path.is_empty() {
+            // If the folder *itself* points into another workspaceStorage dir
+            // (VS Code "embedded" workspace), follow the link once.
+            if path.contains("workspaceStorage") {
+                let linked = std::path::Path::new(&path);
+                if linked.is_dir() {
+                    if let Some(name) = try_meta_json_name(linked) {
+                        return Some(name);
+                    }
+                }
+            }
+            return Some(path);
+        }
     }
 
-    // If the folder *itself* points into another workspaceStorage dir (VS Code
-    // can store an "embedded" workspace that way), follow the link once.
-    if path.contains("workspaceStorage") {
-        let linked = std::path::Path::new(&path);
-        if linked.is_dir() {
-            if let Some(name) = try_meta_json_name(linked) {
-                return Some(name);
+    // ── Case B: multi-root / .code-workspace ────────────────────────────────
+    // VS Code stores `{"workspace": "file:///path/to/project.code-workspace"}`
+    // for multi-root workspaces.  We use the *directory* that contains the
+    // `.code-workspace` file as the effective project root, optionally reading
+    // the workspace file itself to surface the first folder it lists.
+    if let Some(ws_uri) = v.get("workspace").and_then(Value::as_str) {
+        let decoded = decode_uri_component(ws_uri);
+        let ws_path = decoded.trim_start_matches("file://");
+        if !ws_path.is_empty() {
+            // Try to read the .code-workspace JSON and return the first "path"
+            // from its "folders" array as the effective root.
+            if let Ok(ws_raw) = std::fs::read_to_string(ws_path) {
+                if let Ok(ws_val) = serde_json::from_str::<Value>(&ws_raw) {
+                    if let Some(first_folder) = ws_val
+                        .get("folders")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|f| f.get("path"))
+                        .and_then(Value::as_str)
+                    {
+                        let ws_dir = std::path::Path::new(ws_path)
+                            .parent()
+                            .unwrap_or(std::path::Path::new("/"));
+                        // "path" entries in .code-workspace can be relative or absolute.
+                        let resolved = if std::path::Path::new(first_folder).is_absolute() {
+                            first_folder.to_string()
+                        } else {
+                            ws_dir
+                                .join(first_folder)
+                                .to_string_lossy()
+                                .to_string()
+                        };
+                        if !resolved.is_empty() {
+                            return Some(resolved);
+                        }
+                    }
+                }
+            }
+            // Fallback: use the directory of the .code-workspace file itself.
+            if let Some(parent) = std::path::Path::new(ws_path).parent() {
+                let s = parent.to_string_lossy().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
             }
         }
     }
 
-    Some(path)
+    None
 }
 
 /// Try reading the `meta.json` `name` field (VS Code unnamed workspace).
@@ -242,6 +293,12 @@ fn try_meta_json_name(storage_dir: &Path) -> Option<String> {
 
 /// Minimal URI percent-decode — handles the characters that commonly appear
 /// in `file://` workspace paths on macOS / Windows.
+///
+/// Also exported as `decode_uri_component_pub` for use by sibling modules.
+pub fn decode_uri_component_pub(s: &str) -> String {
+    decode_uri_component(s)
+}
+
 fn decode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let bytes = s.as_bytes();

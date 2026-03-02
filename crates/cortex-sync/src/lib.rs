@@ -448,6 +448,12 @@ pub async fn start_daemon(
             Ok(watcher_db) => {
                 let projects = cortex_db::project_store::list_paths(&watcher_db)
                     .unwrap_or_default();
+                // Bootstrap rules for every already-tracked project so that
+                // projects never scanned in this session still get the
+                // directives injected.
+                for proj in &projects {
+                    bootstrapper::run_for_project(std::path::Path::new(proj));
+                }
                 if !projects.is_empty() {
                     let idx_tx         = idx_handle.tx.clone();
                     let mut watch_rx   = shutdown_rx.clone();

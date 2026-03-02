@@ -113,10 +113,27 @@ pub fn list_workspace_dirs(base_dir: &Path) -> Vec<(std::path::PathBuf, String)>
         let ws_json = entry.path().join("workspace.json");
         if let Ok(contents) = std::fs::read_to_string(&ws_json) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&contents) {
+                // Single-folder workspace: { "folder": "file:///..." }
                 if let Some(folder) = val.get("folder").and_then(|v| v.as_str()) {
-                    // Strip file:// prefix
-                    let path = folder.strip_prefix("file://").unwrap_or(folder).to_string();
-                    result.push((entry.path(), path));
+                    let decoded = crate::adapters::vscode_copilot::decode_uri_component_pub(folder);
+                    let path = decoded.trim_start_matches("file://").to_string();
+                    if !path.is_empty() {
+                        result.push((entry.path(), path));
+                        continue;
+                    }
+                }
+                // Multi-root workspace: { "workspace": "file:///path.code-workspace" }
+                if let Some(ws_uri) = val.get("workspace").and_then(|v| v.as_str()) {
+                    let decoded = crate::adapters::vscode_copilot::decode_uri_component_pub(ws_uri);
+                    let ws_path = decoded.trim_start_matches("file://").to_string();
+                    if !ws_path.is_empty() {
+                        if let Some(parent) = std::path::Path::new(&ws_path).parent() {
+                            let s = parent.to_string_lossy().to_string();
+                            if !s.is_empty() {
+                                result.push((entry.path(), s));
+                            }
+                        }
+                    }
                 }
             }
         }
