@@ -478,6 +478,12 @@ pub async fn start_daemon(
                                     );
                                     if is_tombstone {
                                         for path in &event.paths {
+                                            // Skip build artefact dirs — never
+                                            // tombstone anything inside target/,
+                                            // node_modules/, .git/, dist/, etc.
+                                            if indexer::is_hard_excluded_path(path) {
+                                                continue;
+                                            }
                                             let file_str = path.to_string_lossy().to_string();
                                             // Map file → owning project by prefix.
                                             if let Some(proj) = projects.iter().find(|p| {
@@ -494,13 +500,13 @@ pub async fn start_daemon(
                                     }
                                 }
                                 Ok(Err(e)) => {
-                                    eprintln!("[cortex_sync] watch event error: {e}");
+                                    tracing::debug!("[cortex_sync] watch event error: {e}");
                                 }
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                                 Err(_) => break, // channel closed
                             }
                         }
-                        eprintln!("[cortex_sync] File-delete watcher stopped.");
+                        tracing::info!("[cortex_sync] File-delete watcher stopped.");
                     });
                 }
             }

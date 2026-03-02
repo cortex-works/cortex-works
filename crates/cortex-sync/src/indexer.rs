@@ -125,12 +125,13 @@ async fn indexer_loop(
                     // ── Full project scan (no debounce) ───────────────────
                     IndexEvent::ScanProject(project_path) => {
                         if is_disallowed_project_root(&project_path) {
-                            eprintln!("[indexer] Skip full scan for disallowed project root: {project_path}");
+                            tracing::warn!("[indexer] Skip full scan for disallowed project root: {project_path}");
                             continue;
                         }
-                        eprintln!("[indexer] Starting full scan: {project_path}");
+                        tracing::info!("[indexer] Starting full scan: {project_path}");
                         scan_project(&db, &project_path);
-                        eprintln!("[indexer] Full scan complete: {project_path}");
+                        purge_excluded_nodes(&db, &project_path);
+                        tracing::info!("[indexer] Full scan complete: {project_path}");
                     }
 
                     // ── File deleted (no debounce — purge immediately) ────
@@ -138,16 +139,22 @@ async fn indexer_loop(
                         if is_disallowed_project_root(&project_path) {
                             continue;
                         }
+                        if is_hard_excluded_path(std::path::Path::new(&file_path)) {
+                            continue;
+                        }
                         let rel = rel_path(&project_path, &file_path);
                         match delete_file_nodes(&db, &project_path, &rel) {
-                            Ok(_) => eprintln!("[indexer] Tombstoned: {rel}"),
-                            Err(e) => eprintln!("[indexer] Tombstone failed for {rel}: {e}"),
+                            Ok(_) => tracing::debug!("[indexer] Tombstoned: {rel}"),
+                            Err(e) => tracing::warn!("[indexer] Tombstone failed for {rel}: {e}"),
                         }
                     }
 
                     // ── Single-file change (debounced) ────────────────────
                     IndexEvent::FileModified { project_path, file_path } => {
                         if is_disallowed_project_root(&project_path) {
+                            continue;
+                        }
+                        if is_hard_excluded_path(std::path::Path::new(&file_path)) {
                             continue;
                         }
                         pending.insert((project_path, file_path), ());
@@ -170,18 +177,22 @@ async fn indexer_loop(
                                         continue;
                                     }
                                     // Scan arrived mid-debounce — handle immediately.
-                                    eprintln!("[indexer] Starting full scan (mid-debounce): {proj}");
+                                    tracing::info!("[indexer] Starting full scan (mid-debounce): {proj}");
                                     scan_project(&db, &proj);
-                                    eprintln!("[indexer] Full scan complete: {proj}");
+                                    purge_excluded_nodes(&db, &proj);
+                                    tracing::info!("[indexer] Full scan complete: {proj}");
                                 }
                                 Ok(Some(IndexEvent::FileDeleted { project_path, file_path })) => {
                                     if is_disallowed_project_root(&project_path) {
                                         continue;
                                     }
+                                    if is_hard_excluded_path(std::path::Path::new(&file_path)) {
+                                        continue;
+                                    }
                                     // Tombstone immediately — no deferral.
                                     let rel = rel_path(&project_path, &file_path);
                                     let _ = delete_file_nodes(&db, &project_path, &rel);
-                                    eprintln!("[indexer] Tombstoned (mid-debounce): {rel}");
+                                    tracing::debug!("[indexer] Tombstoned (mid-debounce): {rel}");
                                 }
                                 _ => break,
                             }
@@ -196,7 +207,7 @@ async fn indexer_loop(
             }
         }
     }
-    eprintln!("[indexer] Shutdown complete.");
+    tracing::info!("[indexer] Shutdown complete.");
 }
 
 // ─── Full-project walk ────────────────────────────────────────────────────────
@@ -215,7 +226,7 @@ fn scan_project(db: &LanceDb, project_path: &str) {
         let entry = match entry_result {
             Ok(e) => e,
             Err(e) => {
-                eprintln!("[indexer] walk error: {e}");
+                tracing::warn!("[indexer] walk error: {e}");
                 continue;
             }
         };
@@ -226,6 +237,22 @@ fn scan_project(db: &LanceDb, project_path: &str) {
         if path.is_file() && is_indexable_extension(path) {
             process_file(db, project_path, &path.to_string_lossy());
         }
+    }
+}
+
+// ─── Post-scan cleanup ────────────────────────────────────────────────────────
+
+/// Purge any `code_nodes` rows whose `file_path` falls under a hard-excluded
+/// directory (e.g. `target/`, `node_modules/`, `dist/`, `build/`, `out/`).
+///
+/// Runs once at the end of every full scan to evict stale rows that were
+/// indexed before the exclusion rules were tightened.
+fn purge_excluded_nodes(db: &LanceDb, project_path: &str) {
+    use cortex_db::code_store::purge_excluded_file_paths;
+    match purge_excluded_file_paths(db, project_path) {
+        Ok(0)  => {},  // nothing to clean up — normal path, stay quiet
+        Ok(n)  => tracing::info!("[indexer] Purged {n} excluded row(s) from '{project_path}'"),
+        Err(e) => tracing::warn!("[indexer] purge_excluded_nodes failed for '{project_path}': {e}"),
     }
 }
 
@@ -248,7 +275,7 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
             // File deleted or unreadable — remove any stale index rows.
             let rel = rel_path(project_path, file_path);
             let _ = delete_file_nodes(db, project_path, &rel);
-            eprintln!("[indexer] Cannot read {file_path}: {e}");
+            tracing::debug!("[indexer] Cannot read {file_path}: {e}");
             return;
         }
     };
@@ -265,7 +292,7 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
 
     // ── Delete stale symbol rows ───────────────────────────────────────────
     if let Err(e) = delete_file_nodes(db, project_path, &rel) {
-        eprintln!("[indexer] delete_file_nodes failed for {rel}: {e}");
+        tracing::warn!("[indexer] delete_file_nodes failed for {rel}: {e}");
     }
 
     // ── Extract symbols via cortex-ast tree-sitter engine ─────────────────
@@ -331,11 +358,11 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
     }
 
     match upsert_code_nodes(db, &nodes) {
-        Ok(_) => eprintln!(
+        Ok(_) => tracing::debug!(
             "[indexer] Indexed {} symbol(s) in {rel}",
             symbols.len(),
         ),
-        Err(e) => eprintln!("[indexer] upsert failed for {rel}: {e}"),
+        Err(e) => tracing::warn!("[indexer] upsert failed for {rel}: {e}"),
     }
 }
 
@@ -372,7 +399,9 @@ fn is_disallowed_project_root(project_path: &str) -> bool {
     false
 }
 
-fn is_hard_excluded_path(path: &Path) -> bool {
+/// Returns `true` for any path component-level check. Exported so the
+/// notify-watcher in `lib.rs` can reuse the same predicate.
+pub(crate) fn is_hard_excluded_path(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
     if normalized.contains("/usr/local/")
         || normalized.contains("/library/")
@@ -388,6 +417,10 @@ fn is_hard_excluded_path(path: &Path) -> bool {
             continue;
         };
         let seg = seg.to_string_lossy().to_lowercase();
+        // Skip any hidden directory (starts with '.') except '.vscode' and '.github'.
+        if seg.starts_with('.') && !matches!(seg.as_str(), ".vscode" | ".github") {
+            return true;
+        }
         if matches!(
             seg.as_str(),
             "orbstack"
@@ -398,6 +431,10 @@ fn is_hard_excluded_path(path: &Path) -> bool {
                 | "__pycache__"
                 | ".git"
                 | "library"
+                | "target"
+                | "dist"
+                | "build"
+                | "out"
         ) {
             return true;
         }

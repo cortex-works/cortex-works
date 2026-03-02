@@ -253,6 +253,57 @@ pub fn delete_file_nodes(db: &LanceDb, project_path: &str, file_path: &str) -> R
     })
 }
 
+/// Purge ALL `code_nodes` rows for `project_path` whose `file_path` starts
+/// with a build-artefact or dependency directory prefix.
+///
+/// Returns the number of rows deleted (may not be exact on all LanceDB
+/// versions — treat as "at least N were matched").
+///
+/// Excluded prefixes (relative to project root):
+/// `target/`, `node_modules/`, `dist/`, `build/`, `out/`, `.git/`
+pub fn purge_excluded_file_paths(db: &LanceDb, project_path: &str) -> Result<u64> {
+    const EXCLUDED_PREFIXES: &[&str] = &[
+        "target/", "node_modules/", "dist/", "build/", "out/", ".git/",
+        // Also catch Windows-style path separators that survive normalisation.
+        "target\\", "node_modules\\", "dist\\", "build\\", "out\\", ".git\\",
+    ];
+
+    block(async {
+        let table = get_table(db).await?;
+
+        // Build a SQL predicate that matches any of the excluded prefixes
+        // for this specific project_path.
+        let proj_escaped = esc(project_path);
+        let prefix_clauses: Vec<String> = EXCLUDED_PREFIXES
+            .iter()
+            .map(|pfx| format!("file_path LIKE '{}%'", pfx))
+            .collect();
+        let filter = format!(
+            "project_path = '{}' AND ({})",
+            proj_escaped,
+            prefix_clauses.join(" OR ")
+        );
+
+        // Count rows first so we can report how many were removed.
+        let before: u64 = table
+            .query()
+            .only_if(filter.as_str())
+            .execute()
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?
+            .iter()
+            .map(|b| b.num_rows() as u64)
+            .sum();
+
+        if before > 0 {
+            table.delete(&filter).await?;
+        }
+
+        Ok(before)
+    })
+}
+
 // ─── Read ─────────────────────────────────────────────────────────────────────
 
 /// Look up the `content_hash` for a single symbol by its composite `id`.
