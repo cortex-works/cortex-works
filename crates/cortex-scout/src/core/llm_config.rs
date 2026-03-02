@@ -1,9 +1,23 @@
 //! # Unified LLM Configuration
 //!
-//! Reads `~/.cortex/llm_config.json` and resolves the active LLM profile to
-//! concrete `base_url`, `model`, and `api_key` values.
+//! Resolves the active LLM profile using a **cascade** strategy so teams can
+//! check a project-specific config into version control while engineers who
+//! need a personal override keep one in their home directory.
 //!
-//! ## File format (`~/.cortex/llm_config.json`)
+//! ## Cascade resolution order
+//!
+//! 1. **Project-local** — `.cortex_llm_config.json` in `std::env::current_dir()`
+//! 2. **Global home**   — `~/.cortex/llm_config.json`
+//! 3. **Env-var legacy** — `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`
+//! 4. **Hardcoded defaults** — `https://api.openai.com/v1`, `gpt-4o-mini`, no key
+//!
+//! The first file that exists and parses successfully wins.  Neither file is
+//! required — if neither exists the env-var / hardcoded fallbacks are used.
+//!
+//! ## File format (same schema for both locations)
+//!
+//! **Project-local:** `.cortex_llm_config.json` (hidden, committed to VCS)
+//! **Global home:**   `~/.cortex/llm_config.json`
 //!
 //! ```json
 //! {
@@ -26,11 +40,6 @@
 //! `api_key_env` is the **name** of the environment variable that holds the
 //! API key — raw secrets are never written into the JSON file.  Set it to
 //! `""` for key-less local endpoints (Ollama / LM Studio).
-//!
-//! ## Fallback chain
-//! 1. `~/.cortex/llm_config.json` active profile
-//! 2. Legacy env vars: `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`
-//! 3. Hardcoded defaults: `https://api.openai.com/v1`, `gpt-4o-mini`, no key
 
 use std::collections::HashMap;
 
@@ -97,18 +106,38 @@ pub fn load_profile(profile_name: Option<&str>) -> ResolvedProfile {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-/// Try to parse `~/.cortex/llm_config.json`. Returns `None` on any error.
+/// Cascade-resolve the first config file that exists and parses successfully:
+/// 1. `.cortex_llm_config.json` in `current_dir()` (project-local, VCS-friendly)
+/// 2. `~/.cortex/llm_config.json` (global home config)
+///
+/// Returns `None` when neither file exists or both fail to parse.
 fn read_file() -> Option<LlmConfig> {
-    let path = dirs::home_dir()?.join(".cortex").join("llm_config.json");
-    let contents = std::fs::read_to_string(&path).ok()?;
+    // Priority 1 — project-local config in CWD.
+    if let Ok(cwd) = std::env::current_dir() {
+        let local = cwd.join(".cortex_llm_config.json");
+        if local.exists() {
+            if let Some(cfg) = parse_config_file(&local) {
+                return Some(cfg);
+            }
+        }
+    }
+
+    // Priority 2 — global home config.
+    let global = dirs::home_dir()?.join(".cortex").join("llm_config.json");
+    parse_config_file(&global)
+}
+
+/// Parse a single config file path.  Returns `None` on I/O or JSON errors.
+fn parse_config_file(path: &std::path::Path) -> Option<LlmConfig> {
+    let contents = std::fs::read_to_string(path).ok()?;
     match serde_json::from_str::<LlmConfig>(&contents) {
         Ok(cfg) => {
-            tracing::debug!("llm_config.json loaded from {}", path.display());
+            tracing::debug!("llm_config loaded from {}", path.display());
             Some(cfg)
         }
         Err(e) => {
             tracing::warn!(
-                "llm_config.json parse error at {}: {} — using legacy env vars",
+                "llm_config parse error at {}: {} — using fallback",
                 path.display(),
                 e
             );

@@ -151,10 +151,21 @@ Whenever your Rust backend fetches or queries data (LanceDB, JSON, APIs), it **M
 
 ## 🤖 UNIFIED LLM CONFIGURATION
 
-All LLM credentials and model routing are managed through `~/.cortex/llm_config.json`.
-This replaces sole reliance on global env vars and enables multi-model orchestration.
+All LLM credentials and model routing are managed through a **cascade-resolved JSON config**.
+This enables project-specific configs checked into VCS while personal overrides live in the home directory.
 
-### File: `~/.cortex/llm_config.json`
+### Cascade Resolution Order (first match wins)
+
+1. **Project-local** — `.cortex_llm_config.json` in `current_dir()` (hidden; commit to VCS for team-wide model settings)
+2. **Global home** — `~/.cortex/llm_config.json` (personal overrides; never commit)
+3. **Legacy env vars** — `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`
+4. **Hardcoded defaults** — `https://api.openai.com/v1`, `gpt-4o-mini`, no key
+
+### File format (identical schema for both locations)
+
+**Project-local:** `.cortex_llm_config.json` ← commit this  
+**Global home:** `~/.cortex/llm_config.json` ← gitignore this
+
 ```json
 {
   "active_profile": "primary",
@@ -175,22 +186,17 @@ This replaces sole reliance on global env vars and enables multi-model orchestra
 
 - `api_key_env` is the **name** of an env var holding the key — never store raw secrets in JSON.
 - Empty `api_key_env` = key-less endpoint (Ollama / LM Studio).
-- If the file is absent, legacy env vars (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`) are used automatically.
+- If neither file exists, legacy env vars are used automatically.
 
 ### Resolution priority per field
 1. Tool-specific override (e.g. `cortex-scout.json` `deep_research.llm_base_url`)
-2. **Unified `~/.cortex/llm_config.json` active profile** ← new
-3. Legacy env vars (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`)
-4. Hardcoded defaults (`https://api.openai.com/v1`, `gpt-4o-mini`)
+2. **`.cortex_llm_config.json` in CWD** ← new (project-local, highest config priority)
+3. **`~/.cortex/llm_config.json`** ← global home fallback
+4. Legacy env vars (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`)
+5. Hardcoded defaults (`https://api.openai.com/v1`, `gpt-4o-mini`)
 
 ### Code access
 - Scout tools: `crate::core::llm_config::load_config()`
 - Act / MCP tools: `crate::config::llm_config::load_config()`
 
----## 🔁 DRY & Refactor Protocol
-
-**BEFORE writing any new function, struct, or complex logic:** You MUST run `cortex_semantic_code_search` with your intended logic as the query. Check the `similarity` score.
-
-- If a result scores **> 0.75**, **DO NOT create a new function**.
-- Instead, reuse the existing code. Use `cortex_act_edit_ast` to refactor the existing symbol (e.g., add an optional parameter, make it generic, or extract a shared helper) to accommodate both the old and new use cases.
-- If no result scores above 0.75, proceed with creating new code.
+---
