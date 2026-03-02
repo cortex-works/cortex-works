@@ -84,7 +84,16 @@ pub fn run_for_project_with_ide(project_path: &Path, ide: Option<&str>) {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if set.contains(&cache_key) {
-            return; // already bootstrapped this session — zero I/O
+            // Cache says "done" — but verify the rule files actually exist on
+            // disk.  If any is missing (user deleted them), evict the cache
+            // entry so the write path runs again.
+            let targets = targets_for_ide(&canonical, ide);
+            let all_present = targets.iter().all(|t| t.exists());
+            if all_present {
+                return; // truly nothing to do
+            }
+            // At least one file is gone — evict so we fall through and recreate.
+            set.remove(&cache_key);
         }
         set.insert(cache_key);
     } // lock released before any I/O
