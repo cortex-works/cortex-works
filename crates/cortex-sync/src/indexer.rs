@@ -132,6 +132,13 @@ async fn indexer_loop(
                         scan_project(&db, &project_path);
                         purge_excluded_nodes(&db, &project_path);
                         tracing::info!("[indexer] Full scan complete: {project_path}");
+                        // Headless fallback: bootstrap all known rule files for
+                        // projects scanned without an IDE open.  The in-memory
+                        // HashSet guard in bootstrapper ensures this is a no-op
+                        // when an IDE adapter already fired for this project.
+                        crate::bootstrapper::run_for_project(
+                            std::path::Path::new(&project_path),
+                        );
                     }
 
                     // ── File deleted (no debounce — purge immediately) ────
@@ -181,6 +188,9 @@ async fn indexer_loop(
                                     scan_project(&db, &proj);
                                     purge_excluded_nodes(&db, &proj);
                                     tracing::info!("[indexer] Full scan complete: {proj}");
+                                    crate::bootstrapper::run_for_project(
+                                        std::path::Path::new(&proj),
+                                    );
                                 }
                                 Ok(Some(IndexEvent::FileDeleted { project_path, file_path })) => {
                                     if is_disallowed_project_root(&project_path) {

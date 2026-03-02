@@ -698,7 +698,6 @@ pub struct VSCodeCopilotWatcher {
     /// Per-session state.  Only populated on first write-event for each file.
     /// `committed_hash` and `last_offset` survive restarts via the state file.
     session_states: HashMap<String, SessionState>,
-    last_bootstrap_by_project: HashMap<String, Instant>,
 }
 
 impl VSCodeCopilotWatcher {
@@ -715,7 +714,6 @@ impl VSCodeCopilotWatcher {
             storage_root,
             tx,
             session_states,
-            last_bootstrap_by_project: HashMap::new(),
         })
     }
 
@@ -792,7 +790,7 @@ impl VSCodeCopilotWatcher {
             && path.components().any(|c| c.as_os_str() == "chatSessions")
     }
 
-    fn maybe_bootstrap_from_path(&mut self, path: &Path) {
+    fn maybe_bootstrap_from_path(&self, path: &Path) {
         let storage_dir = if self.is_copilot_jsonl(path) {
             path.parent().and_then(|p| p.parent())
         } else {
@@ -806,15 +804,7 @@ impl VSCodeCopilotWatcher {
             return;
         };
 
-        let now = Instant::now();
-        if let Some(last) = self.last_bootstrap_by_project.get(&project_path) {
-            if now.duration_since(*last) < std::time::Duration::from_secs(5) {
-                return;
-            }
-        }
-        self.last_bootstrap_by_project
-            .insert(project_path.clone(), now);
-
+        // The bootstrapper itself holds the zero-cost OnceLock HashSet guard.
         crate::bootstrapper::run_for_project_with_ide(
             std::path::Path::new(&project_path),
             Some("vscode"),
