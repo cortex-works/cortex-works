@@ -227,9 +227,65 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
         "cortex-mcp v{} ready — stdin MCP loop started",
         env!("CARGO_PKG_VERSION")
     );
+
+    // ── 5. Delayed boot notifier (Ping-Pong Delay protocol) ──────────────
+    // When this process is restarted by the supervisor after a hot-reload, the
+    // IDE's MCP client is "deaf" to notifications emitted immediately on boot.
+    // We use an mpsc channel to decouple the signal (notifications/initialized)
+    // from the emission (notifications/tools/list_changed).
+    //
+    // IMPORTANT: We do NOT use `stdout.lock()` for the main write loop.
+    // Using `BufWriter<StdoutLock>` holds the stdout mutex for the entire loop
+    // duration, blocking the background thread from writing.  Instead we wrap
+    // `std::io::stdout()` (BufWriter<Stdout>) so each flush() call acquires and
+    // immediately releases the mutex — safe to share with the notifier thread.
+    let (boot_tx, boot_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("boot-notifier".into())
+        .spawn(move || {
+            // Block until notifications/initialized arrives and we signal.
+            if boot_rx.recv().is_err() {
+                return; // main loop exited before we got initialised
+            }
+
+            use std::io::Write;
+
+            // Step A: ping — forces the IDE's message-processing layer awake.
+            let ping = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": {
+                    "level": "info",
+                    "logger": "cortex-mcp",
+                    "data": "Cortex MCP Server successfully restarted. Pushing new tool list..."
+                }
+            });
+            let mut ping_s = serde_json::to_string(&ping).unwrap_or_default();
+            ping_s.push('\n');
+            let _ = std::io::stdout().write_all(ping_s.as_bytes());
+            let _ = std::io::stdout().flush();
+
+            // Step B: sleep to allow IDE client state machine to fully settle.
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+
+            // Step C: emit the actual cache-bust notification.
+            let notif = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed"
+            });
+            let mut notif_s = serde_json::to_string(&notif).unwrap_or_default();
+            notif_s.push('\n');
+            let _ = std::io::stdout().write_all(notif_s.as_bytes());
+            let _ = std::io::stdout().flush();
+
+            tracing::info!("boot-notifier: emitted notifications/tools/list_changed (2 s after init)");
+        })
+        .expect("failed to spawn boot-notifier thread");
+
     let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = std::io::BufWriter::new(stdout.lock());
+    // Use BufWriter<Stdout> (NOT StdoutLock) so the stdout mutex is released
+    // between flushes, letting the boot-notifier thread write independently.
+    let mut out = std::io::BufWriter::new(std::io::stdout());
 
     for line in stdin.lock().lines() {
         let line = line?;
@@ -322,19 +378,13 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             }
 
             // ── housekeeping ───────────────────────────────────────────────
-            // Seamless Rebirth step 3: on first contact after boot, push
-            // notifications/tools/list_changed so the IDE discards any stale
-            // tool-list cache from the previous worker and re-fetches immediately.
+            // Seamless Rebirth step 3: signal the boot-notifier thread.
+            // The thread will emit a ping, sleep 2 s, then emit
+            // notifications/tools/list_changed — decoupled from the boot
+            // phase so the IDE client is fully awake when it arrives.
             "notifications/initialized" => {
-                let notif = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/tools/list_changed"
-                });
-                let mut s = serde_json::to_string(&notif)?;
-                s.push('\n');
-                out.write_all(s.as_bytes())?;
-                out.flush()?;
-                tracing::info!("boot: emitted notifications/tools/list_changed to IDE");
+                boot_tx.send(()).ok();
+                tracing::info!("boot: signalled boot-notifier (list_changed in ~2 s)");
                 continue;
             }
             "notifications/cancelled" => continue,
