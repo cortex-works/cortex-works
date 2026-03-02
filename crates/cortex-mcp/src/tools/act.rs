@@ -276,19 +276,20 @@ pub fn tools() -> Vec<Value> {
         // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Safe FS operations (write, patch, mkdir, delete, rename, move, copy). Auto-fires Vector DB tombstones. ALWAYS use this instead of shell commands to keep code_nodes index in sync.",
+            "description": "Safe FS operations (write, patch, mkdir, delete, rename, move, copy). ALWAYS use this instead of shell commands. For operations like delete/mkdir/copy/move, you MUST provide an array of 'paths' to process multiple items in a single turn. For write/patch, provide the primary file in paths[0]. Auto-fires Vector DB tombstones to keep code_nodes index in sync.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action":   { "type": "string", "enum": ["write", "patch", "mkdir", "delete", "rename", "move", "copy"], "description": "Operation to perform." },
-                    "path":     { "type": "string", "description": "Absolute path of the source file or directory (or destination for write/mkdir)." },
-                    "new_path": { "type": "string", "description": "Absolute destination path (required for rename / move / copy)." },
+                    "paths":    { "type": "array", "items": { "type": "string" }, "description": "Path list. For write/patch use paths[0]. For rename/move/copy use paths[0]=source, paths[1]=destination. For delete/mkdir you may pass multiple paths." },
+                    "path":     { "type": "string", "description": "Legacy single-path fallback for backward compatibility." },
+                    "new_path": { "type": "string", "description": "Legacy destination fallback for backward compatibility." },
                     "content":  { "type": "string", "description": "File content to write (required for write)." },
                     "type":     { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format (required for patch)." },
                     "target":   { "type": "string", "description": "Key name to modify (required for patch)." },
                     "value":    { "description": "New value (required for patch action=set)." }
                 },
-                "required": ["action", "path"]
+                "required": ["action", "paths"]
             }
         }),
         // ── LSP Hover ─────────────────────────────────────────────────────
