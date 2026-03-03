@@ -24,6 +24,8 @@
 //! Active profile   → primary / cloud LLM
 
 use std::{
+    collections::{HashMap, VecDeque},
+    hash::{Hash, Hasher},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -40,12 +42,15 @@ use axum::{
 };
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::time::timeout;
+use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 use tracing::{info, warn};
+
+mod engine;
 
 use cortex_scout::core::llm_config::{
     load_config, load_profile, load_proxy_config, ProxyConfig, ResolvedProfile,
 };
+use engine::EmbeddedEngine;
 
 // ── System prompt (mirrors compressor.rs) ────────────────────────────────────
 
@@ -94,20 +99,6 @@ fn compose_stream_text(
     out
 }
 
-fn is_ollama_base_url(base_url: &str) -> bool {
-    let lower = base_url.to_ascii_lowercase();
-    lower.contains("11434") || lower.contains("ollama")
-}
-
-fn ollama_chat_url(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    if let Some(prefix) = trimmed.strip_suffix("/v1") {
-        format!("{prefix}/api/chat")
-    } else {
-        format!("{trimmed}/api/chat")
-    }
-}
-
 fn enforce_cloud_robot_message(body: &mut Value) {
     let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else {
         return;
@@ -142,8 +133,10 @@ pub fn bound_port() -> Option<u16> {
 // ── Application state (shared across handlers via Arc) ───────────────────────
 
 struct AppState {
-    /// Local / fast LLM used for prompt compression.
-    local: ResolvedProfile,
+    /// In-process local model for prompt transforms.
+    engine: EmbeddedEngine,
+    /// Reuse deterministic local-transform output for repeated prompt bodies.
+    local_cache: LocalTransformCache,
     /// Primary / cloud LLM that receives the (possibly compressed) request.
     primary: ResolvedProfile,
     /// Shared HTTP client (connection-pooled).
@@ -177,6 +170,64 @@ fn snapshot_metrics(metrics: &ProxyMetrics) -> ProxyMetricsSnapshot {
         fallback_forward_count: metrics.fallback_forward_count.load(Ordering::Relaxed),
         fallback_decompress_count: metrics.fallback_decompress_count.load(Ordering::Relaxed),
     }
+}
+
+struct LocalTransformCache {
+    inner: AsyncMutex<LocalTransformCacheInner>,
+    capacity: usize,
+}
+
+#[derive(Default)]
+struct LocalTransformCacheInner {
+    order: VecDeque<u64>,
+    values: HashMap<u64, String>,
+}
+
+impl LocalTransformCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            inner: AsyncMutex::new(LocalTransformCacheInner::default()),
+            capacity: capacity.max(1),
+        }
+    }
+
+    async fn get(&self, key: u64) -> Option<String> {
+        let inner = self.inner.lock().await;
+        inner.values.get(&key).cloned()
+    }
+
+    async fn put(&self, key: u64, value: String) {
+        let mut inner = self.inner.lock().await;
+
+        if !inner.values.contains_key(&key) {
+            inner.order.push_back(key);
+        }
+        inner.values.insert(key, value);
+
+        while inner.values.len() > self.capacity {
+            if let Some(oldest) = inner.order.pop_front() {
+                inner.values.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn transform_cache_key(system_prompt: &str, text: &str, max_tokens: u32) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    system_prompt.hash(&mut hasher);
+    text.hash(&mut hasher);
+    max_tokens.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn local_cache_capacity() -> usize {
+    std::env::var("CORTEX_PROXY_LOCAL_CACHE_SIZE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(256)
 }
 
 // ── Public entry point (called by cortex-mcp's background thread) ─────────────
@@ -226,8 +277,12 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         .timeout(Duration::from_secs(120))
         .build()?;
 
+    let engine = EmbeddedEngine::initialize(Some(&local.model)).await?;
+    let local_cache = LocalTransformCache::new(local_cache_capacity());
+
     let state = Arc::new(AppState {
-        local,
+        engine,
+        local_cache,
         primary,
         client,
         proxy,
@@ -314,7 +369,12 @@ async fn handle_completion(
 
                 let result = timeout(
                     timeout_window,
-                    compress_message(&state.client, &state.local, &original, max_local_tokens),
+                    compress_message(
+                        &state.engine,
+                        &state.local_cache,
+                        &original,
+                        max_local_tokens,
+                    ),
                 )
                 .await;
 
@@ -467,8 +527,8 @@ async fn handle_completion(
             let decomp = timeout(
                 timeout_window,
                 decompress_message(
-                    &state.client,
-                    &state.local,
+                    &state.engine,
+                    &state.local_cache,
                     &robot_text,
                     max_local_tokens,
                 ),
@@ -535,23 +595,23 @@ async fn handle_completion(
 /// Calls the local LLM to compress `text` into telegraphic developer shorthand.
 /// Returns `Err` on network failure or unexpected response shape.
 async fn compress_message(
-    client: &Client,
-    profile: &ResolvedProfile,
+    engine: &EmbeddedEngine,
+    cache: &LocalTransformCache,
     text: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    call_local_transform(client, profile, SYSTEM_PROMPT, text, max_tokens).await
+    call_local_transform(engine, cache, SYSTEM_PROMPT, text, max_tokens).await
 }
 
 async fn decompress_message(
-    client: &Client,
-    profile: &ResolvedProfile,
+    engine: &EmbeddedEngine,
+    cache: &LocalTransformCache,
     text: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
     call_local_transform(
-        client,
-        profile,
+        engine,
+        cache,
         DECOMPRESSION_SYSTEM_PROMPT,
         text,
         max_tokens,
@@ -560,86 +620,20 @@ async fn decompress_message(
 }
 
 async fn call_local_transform(
-    client: &Client,
-    profile: &ResolvedProfile,
+    engine: &EmbeddedEngine,
+    cache: &LocalTransformCache,
     system_prompt: &str,
     text: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    let use_ollama_native = is_ollama_base_url(&profile.base_url);
-
-    let url = if use_ollama_native {
-        ollama_chat_url(&profile.base_url)
-    } else {
-        format!("{}/chat/completions", profile.base_url.trim_end_matches('/'))
-    };
-
-    let payload = if use_ollama_native {
-        json!({
-            "model": profile.model,
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user",   "content": text }
-            ],
-            "stream": false,
-            "think": false,
-            "options": {
-                "num_predict": max_tokens,
-                "temperature": 0.0,
-                "think": false
-            }
-        })
-    } else {
-        json!({
-            "model": profile.model,
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user",   "content": text }
-            ],
-            "think": false,
-            "temperature": 0.0,
-            "max_tokens": max_tokens,
-            "options": {
-                "think": false
-            },
-            "stream": false
-        })
-    };
-
-    let mut req = client.post(&url).json(&payload);
-    if let Some(key) = profile.api_key.as_deref().filter(|k| !k.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {key}"));
+    let cache_key = transform_cache_key(system_prompt, text, max_tokens);
+    if let Some(hit) = cache.get(cache_key).await {
+        return Ok(hit);
     }
 
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
-
-    let content = if use_ollama_native {
-        json.pointer("/message/content")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .or_else(|| {
-                json.pointer("/message/thinking")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            })
-    } else {
-        json.pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .or_else(|| {
-                json.pointer("/message/content")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            })
-            .or_else(|| {
-                json.pointer("/message/thinking")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            })
-    };
-
-    content.ok_or_else(|| format!("unexpected local LLM response shape: {json}"))
+    let result = engine.infer(system_prompt, text, max_tokens).await?;
+    cache.put(cache_key, result.clone()).await;
+    Ok(result)
 }
 
 fn extract_text_from_openai_json(raw: &str) -> Option<String> {

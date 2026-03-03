@@ -130,6 +130,34 @@ cargo build --release
 
 The binary is at `target/release/cortex_sync`.
 
+### Build + Install macOS App (CortexSync Desktop)
+
+`cortex-sync` also ships a native macOS tray app via Tauri (`crates/cortex-sync/src-tauri`).
+
+1. Install prerequisites:
+
+```bash
+xcode-select --install
+rustup default stable
+cargo install tauri-cli
+```
+
+2. Build desktop app bundle:
+
+```bash
+cd crates/cortex-sync/src-tauri
+cargo tauri build
+```
+
+3. Install app:
+
+```bash
+cp -R ../../../target/release/bundle/macos/CortexSync.app /Applications/
+open /Applications/CortexSync.app
+```
+
+Optional: once opened, use tray menu **Launch on Login** to auto-start via LaunchAgent.
+
 ---
 
 ## Usage
