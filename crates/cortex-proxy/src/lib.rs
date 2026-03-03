@@ -72,6 +72,9 @@ You are a technical translator. Translate the dense developer shorthand \
 summarizing the work done. Do not add technical details not present in \
 the prompt. Be concise and professional.";
 
+const CLOUD_ENFORCE_ROBOT_PROMPT: &str =
+    "You are a robotic code generator. You are FORBIDDEN from using conversational language. You MUST format your entire response starting strictly with '[ACT]:'. If you write 'Here is the code', 'Sure', or any other human text, you will be terminated.";
+
 const FORWARD_FALLBACK_NOTICE: &str =
     "> ⚠️ **Cortex Proxy Notice:** Local Robot Language engine timed out/failed. Falling back to raw prompt.\n\n";
 
@@ -89,6 +92,40 @@ fn compose_stream_text(
     }
     out.push_str(payload);
     out
+}
+
+fn is_ollama_base_url(base_url: &str) -> bool {
+    let lower = base_url.to_ascii_lowercase();
+    lower.contains("11434") || lower.contains("ollama")
+}
+
+fn ollama_chat_url(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/v1") {
+        format!("{prefix}/api/chat")
+    } else {
+        format!("{trimmed}/api/chat")
+    }
+}
+
+fn enforce_cloud_robot_message(body: &mut Value) {
+    let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else {
+        return;
+    };
+
+    let inject = json!({
+        "role": "system",
+        "content": CLOUD_ENFORCE_ROBOT_PROMPT,
+    });
+
+    if let Some(pos) = messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+    {
+        messages.insert(pos, inject);
+    } else {
+        messages.push(inject);
+    }
 }
 
 // ── Bound-port registry ─────────────────────────────────────────────────────
@@ -316,6 +353,8 @@ async fn handle_completion(
 
     // ── Forward mutated body to primary LLM ───────────────────────────────
     let primary = &state.primary;
+    enforce_cloud_robot_message(&mut body);
+    body["model"] = Value::String(primary.model.clone());
     let url = format!("{}/chat/completions", primary.base_url.trim_end_matches('/'));
 
     let mut req = state.client.post(&url).json(&body);
@@ -527,18 +566,45 @@ async fn call_local_transform(
     text: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
+    let use_ollama_native = is_ollama_base_url(&profile.base_url);
 
-    let payload = json!({
-        "model": profile.model,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user",   "content": text }
-        ],
-        "temperature": 0.0,
-        "max_tokens": max_tokens,
-        "stream": false
-    });
+    let url = if use_ollama_native {
+        ollama_chat_url(&profile.base_url)
+    } else {
+        format!("{}/chat/completions", profile.base_url.trim_end_matches('/'))
+    };
+
+    let payload = if use_ollama_native {
+        json!({
+            "model": profile.model,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user",   "content": text }
+            ],
+            "stream": false,
+            "think": false,
+            "options": {
+                "num_predict": max_tokens,
+                "temperature": 0.0,
+                "think": false
+            }
+        })
+    } else {
+        json!({
+            "model": profile.model,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user",   "content": text }
+            ],
+            "think": false,
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+            "options": {
+                "think": false
+            },
+            "stream": false
+        })
+    };
 
     let mut req = client.post(&url).json(&payload);
     if let Some(key) = profile.api_key.as_deref().filter(|k| !k.is_empty()) {
@@ -548,20 +614,30 @@ async fn call_local_transform(
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let json: Value = resp.json().await.map_err(|e| e.to_string())?;
 
-    let content = json
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| {
-            json.pointer("/message/content")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        })
-        .or_else(|| {
-            json.pointer("/message/thinking")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        });
+    let content = if use_ollama_native {
+        json.pointer("/message/content")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                json.pointer("/message/thinking")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+    } else {
+        json.pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                json.pointer("/message/content")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .or_else(|| {
+                json.pointer("/message/thinking")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+    };
 
     content.ok_or_else(|| format!("unexpected local LLM response shape: {json}"))
 }
