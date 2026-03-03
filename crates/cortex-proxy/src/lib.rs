@@ -37,7 +37,9 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-use cortex_scout::core::llm_config::{load_config, load_profile, ResolvedProfile};
+use cortex_scout::core::llm_config::{
+    load_config, load_profile, load_proxy_config, ProxyConfig, ResolvedProfile,
+};
 
 // ── System prompt (mirrors compressor.rs) ────────────────────────────────────
 
@@ -57,6 +59,12 @@ telegraphic developer shorthand. \
 - Maximize technical density. Every word must carry information.\n\
 - If the input is already telegraphic English, return it unchanged.\n\
 - Output ONLY the compressed payload — no preamble, no explanation.";
+
+const DECOMPRESSION_SYSTEM_PROMPT: &str = "\
+You are a technical translator. Translate the dense developer shorthand \
+(Robot Language) into natural, easy-to-understand conversational Thai \
+summarizing the work done. Do not add technical details not present in \
+the prompt. Be concise and professional.";
 
 // ── Bound-port registry ─────────────────────────────────────────────────────
 // Set once after the listener is successfully bound.  `cortex-mcp` reads this
@@ -78,6 +86,8 @@ struct AppState {
     primary: ResolvedProfile,
     /// Shared HTTP client (connection-pooled).
     client: Client,
+    /// Proxy middleware runtime limits/timeouts.
+    proxy: ProxyConfig,
 }
 
 // ── Public entry point (called by cortex-mcp's background thread) ─────────────
@@ -110,16 +120,27 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
     // ── Resolve LLM profiles ──────────────────────────────────────────────
     let local   = load_profile(Some("local"));
     let primary = load_config();
+    let proxy   = load_proxy_config();
 
     info!("cortex-proxy | local  LLM → {} ({})", local.base_url, local.model);
     info!("cortex-proxy | primary LLM → {} ({})", primary.base_url, primary.model);
+    info!(
+        "cortex-proxy | limits timeout={}s max_local_tokens={}",
+        proxy.proxy_timeout_secs,
+        proxy.proxy_max_local_tokens
+    );
 
     // ── Build shared HTTP client ──────────────────────────────────────────
     let client = Client::builder()
         .timeout(Duration::from_secs(120))
         .build()?;
 
-    let state = Arc::new(AppState { local, primary, client });
+    let state = Arc::new(AppState {
+        local,
+        primary,
+        client,
+        proxy,
+    });
 
     // ── Router ────────────────────────────────────────────────────────────
     let app = Router::new()
@@ -173,6 +194,14 @@ async fn handle_completion(
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Response {
+    let timeout_window = Duration::from_secs(state.proxy.proxy_timeout_secs);
+    let max_local_tokens = state.proxy.proxy_max_local_tokens;
+    let wants_stream = body
+        .get("stream")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut fallback_warning = false;
+
     // ── Smart-filter: only compress plain last-user messages ──────────────
     if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
         if let Some(last) = messages.last_mut() {
@@ -185,8 +214,8 @@ async fn handle_completion(
                 let original = last["content"].as_str().unwrap().to_string();
 
                 let result = timeout(
-                    Duration::from_secs(3),
-                    compress_message(&state.client, &state.local, &original),
+                    timeout_window,
+                    compress_message(&state.client, &state.local, &original, max_local_tokens),
                 )
                 .await;
 
@@ -201,9 +230,14 @@ async fn handle_completion(
                     }
                     Ok(Err(e)) => {
                         warn!("Compression error (forwarding original): {e}");
+                        fallback_warning = true;
                     }
                     Err(_) => {
-                        warn!("Compression timed out after 3 s (forwarding original)");
+                        warn!(
+                            "Compression timed out after {} s (forwarding original)",
+                            state.proxy.proxy_timeout_secs
+                        );
+                        fallback_warning = true;
                     }
                 }
             }
@@ -231,74 +265,91 @@ async fn handle_completion(
         Ok(resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-
-            // ── Harvest upstream headers ──────────────────────────────────
-            // Collect before consuming `resp` (bytes_stream() moves it).
             let upstream_headers = resp.headers().clone();
-
-            // Decide whether the upstream is an SSE stream.
             let is_sse = upstream_headers
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.contains("text/event-stream"))
                 .unwrap_or(false);
 
-            // Stream bytes without buffering.
-            let stream      = resp.bytes_stream();
-            let stream_body = axum::body::Body::from_stream(stream);
-            let mut response = Response::new(stream_body);
-            *response.status_mut() = status;
+            // Non-stream requests keep existing transparent pass-through.
+            if !wants_stream {
+                let stream = resp.bytes_stream();
+                let stream_body = axum::body::Body::from_stream(stream);
+                let mut response = Response::new(stream_body);
+                *response.status_mut() = status;
 
-            // ── Copy upstream headers (safe subset) ───────────────────────
-            // Skip hop-by-hop headers that either axum or reqwest handles
-            // internally; forwarding them verbatim would confuse the client.
-            const HOP_BY_HOP: &[&str] = &[
-                "transfer-encoding",
-                "connection",
-                "keep-alive",
-                "proxy-authenticate",
-                "proxy-authorization",
-                "te",
-                "trailers",
-                "upgrade",
-            ];
+                const HOP_BY_HOP: &[&str] = &[
+                    "transfer-encoding",
+                    "connection",
+                    "keep-alive",
+                    "proxy-authenticate",
+                    "proxy-authorization",
+                    "te",
+                    "trailers",
+                    "upgrade",
+                ];
+                for (k, v) in &upstream_headers {
+                    let name_lower = k.as_str().to_ascii_lowercase();
+                    if !HOP_BY_HOP.contains(&name_lower.as_str()) {
+                        response.headers_mut().insert(k.clone(), v.clone());
+                    }
+                }
+                return response;
+            }
 
-            for (k, v) in &upstream_headers {
-                let name_lower = k.as_str().to_ascii_lowercase();
-                if !HOP_BY_HOP.contains(&name_lower.as_str()) {
-                    response.headers_mut().insert(k.clone(), v.clone());
+            // Stream-mode: capture cloud response first so we can decompress.
+            let raw_upstream = match resp.text().await {
+                Ok(t) => t,
+                Err(e) => {
+                    warn!("Failed to read upstream body: {e}");
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": format!("upstream read error: {e}") })),
+                    )
+                        .into_response();
+                }
+            };
+
+            let robot_text = if is_sse {
+                extract_text_from_sse(&raw_upstream)
+            } else {
+                extract_text_from_openai_json(&raw_upstream)
+                    .unwrap_or_else(|| raw_upstream.clone())
+            };
+
+            let decomp = timeout(
+                timeout_window,
+                decompress_message(
+                    &state.client,
+                    &state.local,
+                    &robot_text,
+                    max_local_tokens,
+                ),
+            )
+            .await;
+
+            let mut final_text = String::new();
+            if fallback_warning {
+                final_text.push_str("> ⚠️ **Cortex Proxy Notice:** Local Robot Language engine timed out/failed. Falling back to raw prompt.\n\n");
+            }
+
+            match decomp {
+                Ok(Ok(thai_text)) => final_text.push_str(&thai_text),
+                Ok(Err(e)) => {
+                    warn!("Decompression error (returning raw Robot Language): {e}");
+                    final_text.push_str(&robot_text);
+                }
+                Err(_) => {
+                    warn!(
+                        "Decompression timed out after {} s (returning raw Robot Language)",
+                        state.proxy.proxy_timeout_secs
+                    );
+                    final_text.push_str(&robot_text);
                 }
             }
 
-            // ── Bulletproof SSE headers ───────────────────────────────────
-            // When the upstream signals an event-stream, we MUST explicitly
-            // set these headers so the IDE's SSE parser doesn't stall:
-            //
-            //  Content-Type: text/event-stream   — parser activation
-            //  Cache-Control: no-cache           — prevents buffering proxies
-            //  Connection: keep-alive            — keep the socket open
-            //  X-Accel-Buffering: no             — nginx pass-through
-            if is_sse {
-                let hdrs = response.headers_mut();
-                hdrs.insert(
-                    HeaderName::from_static("content-type"),
-                    HeaderValue::from_static("text/event-stream"),
-                );
-                hdrs.insert(
-                    HeaderName::from_static("cache-control"),
-                    HeaderValue::from_static("no-cache"),
-                );
-                hdrs.insert(
-                    HeaderName::from_static("connection"),
-                    HeaderValue::from_static("keep-alive"),
-                );
-                hdrs.insert(
-                    HeaderName::from_static("x-accel-buffering"),
-                    HeaderValue::from_static("no"),
-                );
-            }
-
-            response
+            sse_text_response(final_text, status)
         }
         Err(e) => {
             warn!("Primary LLM request failed: {e}");
@@ -319,16 +370,44 @@ async fn compress_message(
     client: &Client,
     profile: &ResolvedProfile,
     text: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    call_local_transform(client, profile, SYSTEM_PROMPT, text, max_tokens).await
+}
+
+async fn decompress_message(
+    client: &Client,
+    profile: &ResolvedProfile,
+    text: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    call_local_transform(
+        client,
+        profile,
+        DECOMPRESSION_SYSTEM_PROMPT,
+        text,
+        max_tokens,
+    )
+    .await
+}
+
+async fn call_local_transform(
+    client: &Client,
+    profile: &ResolvedProfile,
+    system_prompt: &str,
+    text: &str,
+    max_tokens: u32,
 ) -> Result<String, String> {
     let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
 
     let payload = json!({
         "model": profile.model,
         "messages": [
-            { "role": "system", "content": SYSTEM_PROMPT },
+            { "role": "system", "content": system_prompt },
             { "role": "user",   "content": text }
         ],
         "temperature": 0.0,
+        "max_tokens": max_tokens,
         "stream": false
     });
 
@@ -340,8 +419,110 @@ async fn compress_message(
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let json: Value = resp.json().await.map_err(|e| e.to_string())?;
 
-    json.pointer("/choices/0/message/content")
+    let content = json
+        .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .ok_or_else(|| format!("unexpected local LLM response shape: {json}"))
+        .or_else(|| {
+            json.pointer("/message/content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .or_else(|| {
+            json.pointer("/message/thinking")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+
+    content.ok_or_else(|| format!("unexpected local LLM response shape: {json}"))
+}
+
+fn extract_text_from_openai_json(raw: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    v.pointer("/choices/0/message/content")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+}
+
+fn extract_text_from_sse(raw_sse: &str) -> String {
+    let mut out = String::new();
+    for line in raw_sse.lines() {
+        let line = line.trim();
+        if !line.starts_with("data:") {
+            continue;
+        }
+        let payload = line.trim_start_matches("data:").trim();
+        if payload == "[DONE]" || payload.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(payload) {
+            if let Some(delta) = v
+                .pointer("/choices/0/delta/content")
+                .and_then(|x| x.as_str())
+            {
+                out.push_str(delta);
+                continue;
+            }
+            if let Some(msg) = v
+                .pointer("/choices/0/message/content")
+                .and_then(|x| x.as_str())
+            {
+                out.push_str(msg);
+            }
+        }
+    }
+    out
+}
+
+fn sse_text_response(content: String, status: StatusCode) -> Response {
+    let chunk_payload = json!({
+        "id": "chatcmpl-cortex-proxy",
+        "object": "chat.completion.chunk",
+        "choices": [
+            {
+                "index": 0,
+                "delta": { "content": content },
+                "finish_reason": serde_json::Value::Null
+            }
+        ]
+    });
+
+    let stop_payload = json!({
+        "id": "chatcmpl-cortex-proxy",
+        "object": "chat.completion.chunk",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+            }
+        ]
+    });
+
+    let body = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        chunk_payload,
+        stop_payload
+    );
+
+    let mut response = Response::new(axum::body::Body::from(body));
+    *response.status_mut() = status;
+    let hdrs = response.headers_mut();
+    hdrs.insert(
+        HeaderName::from_static("content-type"),
+        HeaderValue::from_static("text/event-stream"),
+    );
+    hdrs.insert(
+        HeaderName::from_static("cache-control"),
+        HeaderValue::from_static("no-cache"),
+    );
+    hdrs.insert(
+        HeaderName::from_static("connection"),
+        HeaderValue::from_static("keep-alive"),
+    );
+    hdrs.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    response
 }

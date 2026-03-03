@@ -64,6 +64,36 @@ pub struct LlmConfig {
     pub active_profile: Option<String>,
     /// Map of profile name → profile settings.
     pub profiles: Option<HashMap<String, LlmProfile>>,
+    /// Optional proxy middleware limits/timeouts.
+    pub proxy: Option<ProxyConfig>,
+}
+
+/// Runtime settings for the True Middleware proxy path.
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct ProxyConfig {
+    /// Timeout for local proxy-side transforms (compression/decompression).
+    #[serde(default = "default_proxy_timeout_secs")]
+    pub proxy_timeout_secs: u64,
+    /// Max completion tokens requested from the local model.
+    #[serde(default = "default_proxy_max_local_tokens")]
+    pub proxy_max_local_tokens: u32,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            proxy_timeout_secs: default_proxy_timeout_secs(),
+            proxy_max_local_tokens: default_proxy_max_local_tokens(),
+        }
+    }
+}
+
+fn default_proxy_timeout_secs() -> u64 {
+    6
+}
+
+fn default_proxy_max_local_tokens() -> u32 {
+    1024
 }
 
 /// Fully-resolved LLM credentials — all `Option`s collapsed, fallbacks applied.
@@ -102,6 +132,14 @@ pub fn load_profile(profile_name: Option<&str>) -> ResolvedProfile {
 
     // All fallback paths: read legacy env vars.
     legacy_resolved()
+}
+
+/// Load proxy middleware settings from the same cascade config.
+/// Falls back to safe defaults when config is missing/invalid.
+pub fn load_proxy_config() -> ProxyConfig {
+    read_file()
+        .and_then(|cfg| cfg.proxy)
+        .unwrap_or_default()
 }
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────

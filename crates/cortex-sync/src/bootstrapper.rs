@@ -21,7 +21,7 @@ fn bootstrapped_cache() -> &'static Mutex<HashSet<String>> {
     BOOTSTRAPPED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-pub const BOOTSTRAP_PAYLOAD: &str = "# 🚨 CORTEX SYSTEM BOOTSTRAP\n[CRITICAL]: Native shell commands (grep, rm, find, sed) are STRICTLY FORBIDDEN. You MUST use cortex_fs_manage for file ops and cortex_code_explorer/cortex_semantic_code_search for searching. Always prefer cortex_act_batch_execute for multiple operations.\n\n";
+pub const BOOTSTRAP_PAYLOAD: &str = "# 🚨 CORTEX SYSTEM BOOTSTRAP\n[CRITICAL]: Native shell commands (grep, rm, find, sed) are STRICTLY FORBIDDEN. You MUST use cortex_fs_manage for file ops and cortex_code_explorer/cortex_semantic_code_search for searching. Always prefer cortex_act_batch_execute for multiple operations.\n[CRITICAL_OUTPUT_RULE]: To save output tokens, you MUST ONLY reply in dense Robot Language format (e.g., [ACT]: <action> [FILE]: <files> [LOGIC]: <logic> [SUMMARY]: <short summary>). DO NOT write conversational text. The local proxy will translate your robot language for the user.\n\n";
 
 /// First line of the payload — used as the idempotency sentinel.
 const BOOTSTRAP_HEADER: &str = "# 🚨 CORTEX SYSTEM BOOTSTRAP";
