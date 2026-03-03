@@ -13,6 +13,24 @@ interface DaemonStatus {
   journal_path: string;
 }
 
+interface LlmConfigApiResponse {
+  path: string;
+  exists: boolean;
+  json: unknown;
+}
+
+interface ProxyMetricsSnapshot {
+  cloud_buffer_ms: number;
+  local_decompress_ms: number;
+  fallback_forward_count: number;
+  fallback_decompress_count: number;
+}
+
+interface ProxyMetricsBridgeResponse {
+  port: number;
+  metrics: ProxyMetricsSnapshot;
+}
+
 // ── Icons ──────────────────────────────────────────────────────────────────
 
 const IconSync = ({ spin = false }: { spin?: boolean }) => (
@@ -270,6 +288,17 @@ export default function SettingsPage() {
   const [formatDone,   setFormatDone]   = useState(false);
   const [copied,       setCopied]       = useState(false);
 
+  const [llmConfigPath,    setLlmConfigPath]    = useState<string>("");
+  const [llmConfigText,    setLlmConfigText]    = useState<string>("");
+  const [llmConfigLoading, setLlmConfigLoading] = useState(false);
+  const [llmConfigSaving,  setLlmConfigSaving]  = useState(false);
+  const [llmConfigError,   setLlmConfigError]   = useState<string | null>(null);
+  const [llmConfigSaved,   setLlmConfigSaved]   = useState(false);
+
+  const [proxyMetricsPort,    setProxyMetricsPort]    = useState<number | null>(null);
+  const [proxyMetrics,        setProxyMetrics]        = useState<ProxyMetricsSnapshot | null>(null);
+  const [proxyMetricsLoading, setProxyMetricsLoading] = useState(false);
+
   // Mock toggles (UI only until backend support landing)
   const [offlineMode,     setOfflineMode]     = useState(false);
   const [anonymizePaths,  setAnonymizePaths]  = useState(false);
@@ -289,7 +318,69 @@ export default function SettingsPage() {
     }
   }, []);
 
-  useEffect(() => { fetchStatus(); }, [fetchStatus]);
+  const fetchLlmConfig = useCallback(async () => {
+    setLlmConfigLoading(true);
+    setLlmConfigError(null);
+    try {
+      const res = await fetch(`${API}/api/llm-config`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json() as LlmConfigApiResponse;
+      setLlmConfigPath(data.path);
+      setLlmConfigText(JSON.stringify(data.json, null, 2));
+    } catch (e: unknown) {
+      setLlmConfigError(String(e));
+    } finally {
+      setLlmConfigLoading(false);
+    }
+  }, []);
+
+  const fetchProxyMetrics = useCallback(async () => {
+    setProxyMetricsLoading(true);
+    try {
+      const res = await fetch(`${API}/api/proxy/metrics`);
+      if (!res.ok) {
+        setProxyMetrics(null);
+        setProxyMetricsPort(null);
+        return;
+      }
+      const data = await res.json() as ProxyMetricsBridgeResponse;
+      setProxyMetrics(data.metrics);
+      setProxyMetricsPort(data.port);
+    } catch {
+      setProxyMetrics(null);
+      setProxyMetricsPort(null);
+    } finally {
+      setProxyMetricsLoading(false);
+    }
+  }, []);
+
+  const saveLlmConfig = async () => {
+    setLlmConfigSaving(true);
+    setLlmConfigSaved(false);
+    setLlmConfigError(null);
+    try {
+      const parsed = JSON.parse(llmConfigText);
+      const res = await fetch(`${API}/api/llm-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ json: parsed }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setLlmConfigSaved(true);
+      setTimeout(() => setLlmConfigSaved(false), 1600);
+      await fetchLlmConfig();
+    } catch (e: unknown) {
+      setLlmConfigError(String(e));
+    } finally {
+      setLlmConfigSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchStatus();
+    fetchLlmConfig();
+    fetchProxyMetrics();
+  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics]);
 
   // ── Toggle pause ───────────────────────────────────────────────────────────
 
@@ -409,6 +500,83 @@ export default function SettingsPage() {
             control={<Toggle checked={false} onChange={() => {}} disabled />}
             mock
           />
+
+          <div className="py-3.5 border-b border-border">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div>
+                <p className="text-[13px] font-medium text-zinc-200">LLM Config JSON (Network Editable)</p>
+                <p className="text-[11px] text-zinc-600">อ่าน/เขียนผ่าน API: <span className="font-mono">/api/llm-config</span></p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={fetchLlmConfig}
+                  disabled={llmConfigLoading || llmConfigSaving}
+                  className="px-2.5 py-1 text-[11px] rounded border border-border bg-surface-3 text-zinc-300 hover:bg-zinc-700 disabled:opacity-50"
+                >
+                  Reload
+                </button>
+                <button
+                  onClick={saveLlmConfig}
+                  disabled={llmConfigLoading || llmConfigSaving || !llmConfigText.trim()}
+                  className="px-3 py-1 text-[11px] rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                >
+                  {llmConfigSaving ? "Saving..." : llmConfigSaved ? "Saved ✓" : "Save"}
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] text-zinc-600 mb-2 truncate" title={llmConfigPath}>
+              {llmConfigPath ? `Path: ${llmConfigPath}` : "Path: —"}
+            </p>
+            <textarea
+              value={llmConfigText}
+              onChange={(e) => setLlmConfigText(e.target.value)}
+              spellCheck={false}
+              className="w-full h-44 rounded-lg bg-surface-3 border border-border p-2.5 text-[11px] font-mono text-zinc-200 resize-y focus:outline-none focus:ring-1 focus:ring-accent"
+              placeholder="Loading LLM config..."
+            />
+            {llmConfigError && (
+              <p className="mt-2 text-[11px] text-red-400 break-all">{llmConfigError}</p>
+            )}
+          </div>
+
+          <div className="pt-3.5">
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-[13px] font-medium text-zinc-200">Proxy Metrics</p>
+              <button
+                onClick={fetchProxyMetrics}
+                disabled={proxyMetricsLoading}
+                className="px-2.5 py-1 text-[11px] rounded border border-border bg-surface-3 text-zinc-300 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                {proxyMetricsLoading ? "Refreshing..." : "Refresh"}
+              </button>
+            </div>
+            {proxyMetrics ? (
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded border border-border bg-surface-3 px-2.5 py-2">
+                  <span className="text-zinc-500">Proxy Port</span>
+                  <p className="text-zinc-200 font-mono">{proxyMetricsPort}</p>
+                </div>
+                <div className="rounded border border-border bg-surface-3 px-2.5 py-2">
+                  <span className="text-zinc-500">cloud_buffer_ms</span>
+                  <p className="text-zinc-200 font-mono">{proxyMetrics.cloud_buffer_ms}</p>
+                </div>
+                <div className="rounded border border-border bg-surface-3 px-2.5 py-2">
+                  <span className="text-zinc-500">local_decompress_ms</span>
+                  <p className="text-zinc-200 font-mono">{proxyMetrics.local_decompress_ms}</p>
+                </div>
+                <div className="rounded border border-border bg-surface-3 px-2.5 py-2">
+                  <span className="text-zinc-500">fallback_forward_count</span>
+                  <p className="text-zinc-200 font-mono">{proxyMetrics.fallback_forward_count}</p>
+                </div>
+                <div className="rounded border border-border bg-surface-3 px-2.5 py-2 col-span-2">
+                  <span className="text-zinc-500">fallback_decompress_count</span>
+                  <p className="text-zinc-200 font-mono">{proxyMetrics.fallback_decompress_count}</p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-600">Proxy metrics unavailable (proxy may not be running).</p>
+            )}
+          </div>
         </Section>
 
         {/* ── Privacy ──────────────────────────────────────────────────────── */}

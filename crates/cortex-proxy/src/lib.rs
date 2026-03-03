@@ -35,7 +35,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use reqwest::Client;
@@ -125,6 +125,23 @@ struct ProxyMetrics {
     fallback_decompress_count: AtomicU64,
 }
 
+#[derive(serde::Serialize)]
+struct ProxyMetricsSnapshot {
+    cloud_buffer_ms: u64,
+    local_decompress_ms: u64,
+    fallback_forward_count: u64,
+    fallback_decompress_count: u64,
+}
+
+fn snapshot_metrics(metrics: &ProxyMetrics) -> ProxyMetricsSnapshot {
+    ProxyMetricsSnapshot {
+        cloud_buffer_ms: metrics.cloud_buffer_ms.load(Ordering::Relaxed),
+        local_decompress_ms: metrics.local_decompress_ms.load(Ordering::Relaxed),
+        fallback_forward_count: metrics.fallback_forward_count.load(Ordering::Relaxed),
+        fallback_decompress_count: metrics.fallback_decompress_count.load(Ordering::Relaxed),
+    }
+}
+
 // ── Public entry point (called by cortex-mcp's background thread) ─────────────
 
 /// Start the proxy HTTP server.
@@ -183,6 +200,7 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
     // ── Router ────────────────────────────────────────────────────────────
     let app = Router::new()
         .route("/v1/chat/completions", post(handle_completion))
+        .route("/v1/proxy/metrics", get(handle_proxy_metrics))
         .with_state(state);
 
     // ── Dynamic port binding ───────────────────────────────────────────────
@@ -223,6 +241,10 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
     );
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn handle_proxy_metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(snapshot_metrics(&state.metrics))
 }
 
 // ── POST /v1/chat/completions ─────────────────────────────────────────────────
@@ -661,5 +683,20 @@ mod tests {
         assert!(actual.starts_with(extra_notice));
         assert!(actual.contains("[ACT]: IMPLEMENTED"));
         assert!(actual.ends_with(payload));
+    }
+
+    #[test]
+    fn metrics_snapshot_reads_atomic_counters() {
+        let m = ProxyMetrics::default();
+        m.cloud_buffer_ms.store(10, Ordering::Relaxed);
+        m.local_decompress_ms.store(20, Ordering::Relaxed);
+        m.fallback_forward_count.store(2, Ordering::Relaxed);
+        m.fallback_decompress_count.store(3, Ordering::Relaxed);
+
+        let snap = snapshot_metrics(&m);
+        assert_eq!(snap.cloud_buffer_ms, 10);
+        assert_eq!(snap.local_decompress_ms, 20);
+        assert_eq!(snap.fallback_forward_count, 2);
+        assert_eq!(snap.fallback_decompress_count, 3);
     }
 }

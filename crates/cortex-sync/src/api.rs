@@ -168,6 +168,26 @@ pub struct TopicPayload {
     pub messages: Vec<TopicMessage>,
 }
 
+#[derive(Serialize)]
+struct LlmConfigReadResponse {
+    path: String,
+    exists: bool,
+    json: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct LlmConfigWritePayload {
+    json: serde_json::Value,
+    /// Optional target path: "local" | "global". Defaults to auto.
+    write_target: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ProxyMetricsBridgeResponse {
+    port: u16,
+    metrics: serde_json::Value,
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -772,6 +792,196 @@ async fn handle_push_ide_settings(
     (status, Json(serde_json::json!({ "results": summary }))).into_response()
 }
 
+fn llm_config_paths() -> (PathBuf, PathBuf) {
+    let local = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".cortex_llm_config.json");
+    let global = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cortex")
+        .join("llm_config.json");
+    (local, global)
+}
+
+fn default_llm_config_json() -> serde_json::Value {
+    serde_json::json!({
+        "active_profile": "primary",
+        "profiles": {
+            "primary": {
+                "base_url": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini",
+                "api_key_env": "OPENAI_API_KEY"
+            },
+            "local": {
+                "base_url": "http://localhost:11434/v1",
+                "model": "qwen3.5:2b",
+                "api_key_env": ""
+            }
+        },
+        "proxy": {
+            "proxy_timeout_secs": 6,
+            "proxy_max_local_tokens": 1024,
+            "proxy_reverse_decompression_enabled": true,
+            "proxy_max_cloud_buffer_chars": 4000
+        }
+    })
+}
+
+fn select_llm_config_path(write_target: Option<&str>) -> PathBuf {
+    let (local, global) = llm_config_paths();
+    match write_target.map(|s| s.trim().to_ascii_lowercase()) {
+        Some(t) if t == "local" => local,
+        Some(t) if t == "global" => global,
+        _ => {
+            if local.exists() {
+                local
+            } else {
+                global
+            }
+        }
+    }
+}
+
+/// GET /api/llm-config
+async fn handle_get_llm_config() -> impl IntoResponse {
+    let path = select_llm_config_path(None);
+    let exists = path.exists();
+    let json = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(default_llm_config_json);
+
+    (
+        StatusCode::OK,
+        Json(LlmConfigReadResponse {
+            path: path.display().to_string(),
+            exists,
+            json,
+        }),
+    )
+        .into_response()
+}
+
+/// POST /api/llm-config
+async fn handle_set_llm_config(Json(payload): Json<LlmConfigWritePayload>) -> impl IntoResponse {
+    if !payload.json.is_object() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "payload.json must be a JSON object"
+            })),
+        )
+            .into_response();
+    }
+
+    let target = select_llm_config_path(payload.write_target.as_deref());
+    if let Some(parent) = target.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": format!("create_dir_all failed: {e}")
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let data = match serde_json::to_string_pretty(&payload.json) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": format!("serialize failed: {e}")
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    match std::fs::write(&target, data) {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "path": target.display().to_string()
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("write failed: {e}")
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/proxy/metrics
+///
+/// Bridge endpoint for cortex-studio: probes local proxy ports and returns the
+/// first reachable `/v1/proxy/metrics` payload.
+async fn handle_proxy_metrics_bridge() -> impl IntoResponse {
+    let mut ports: Vec<u16> = Vec::new();
+    if let Ok(p) = std::env::var("CORTEX_PROXY_PORT") {
+        if let Ok(parsed) = p.parse::<u16>() {
+            ports.push(parsed);
+        }
+    }
+    for port in 8080u16..=8089u16 {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(700))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": format!("client build failed: {e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    for port in ports {
+        let url = format!("http://127.0.0.1:{port}/v1/proxy/metrics");
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(metrics) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        return (
+            StatusCode::OK,
+            Json(ProxyMetricsBridgeResponse { port, metrics }),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({
+            "ok": false,
+            "error": "proxy metrics endpoint not reachable on ports 8080-8089"
+        })),
+    )
+        .into_response()
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Server startup
 // ─────────────────────────────────────────────────────────────────────────────
@@ -816,6 +1026,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         // ── Settings ────────────────────────────────────────────────
         .route("/api/settings/format", post(handle_format_journal))
+        .route("/api/llm-config", get(handle_get_llm_config))
+        .route("/api/llm-config", post(handle_set_llm_config))
+        .route("/api/proxy/metrics", get(handle_proxy_metrics_bridge))
         // ── IDE Settings Sync ────────────────────────────────────
         .route("/api/ide-settings/read", get(handle_read_ide_settings))
         .route("/api/ide-settings/push", post(handle_push_ide_settings))
