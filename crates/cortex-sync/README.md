@@ -130,6 +130,16 @@ cargo build --release
 
 The binary is at `target/release/cortex_sync`.
 
+From workspace root (`cortex-works`), you can also use cargo aliases:
+
+```bash
+# Build CortexSync Tauri desktop app (manifest: crates/cortex-sync/src-tauri)
+cargo tauri-sync
+
+# Build CortexStudio Tauri desktop app (manifest: apps/cortex-studio/src-tauri)
+cargo studio
+```
+
 ### Build + Install macOS App (CortexSync Desktop)
 
 `cortex-sync` also ships a native macOS tray app via Tauri (`crates/cortex-sync/src-tauri`).

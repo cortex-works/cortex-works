@@ -7,3 +7,10 @@ bfast = "build --profile release-fast"
 mcp-fast = "build -p cortex-mcp --profile release-fast"
 ws-fast = "build --workspace --profile release-fast"
 ckws = "check --workspace"
+
+# App build helpers (root-only, no cd)
+# Build daemon + CortexSync Tauri desktop app
+tauri-sync = "build --manifest-path crates/cortex-sync/src-tauri/Cargo.toml"
+
+# Build CortexStudio Tauri desktop app only
+studio = "build --manifest-path apps/cortex-studio/src-tauri/Cargo.toml"
