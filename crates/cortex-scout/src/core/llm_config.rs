@@ -77,6 +77,12 @@ pub struct ProxyConfig {
     /// Max completion tokens requested from the local model.
     #[serde(default = "default_proxy_max_local_tokens")]
     pub proxy_max_local_tokens: u32,
+    /// Enable/disable reverse translation (Robot Language -> Thai).
+    #[serde(default = "default_proxy_reverse_decompression_enabled")]
+    pub proxy_reverse_decompression_enabled: bool,
+    /// Safety cap for buffered cloud output chars before local decompression.
+    #[serde(default = "default_proxy_max_cloud_buffer_chars")]
+    pub proxy_max_cloud_buffer_chars: usize,
 }
 
 impl Default for ProxyConfig {
@@ -84,6 +90,9 @@ impl Default for ProxyConfig {
         Self {
             proxy_timeout_secs: default_proxy_timeout_secs(),
             proxy_max_local_tokens: default_proxy_max_local_tokens(),
+            proxy_reverse_decompression_enabled:
+                default_proxy_reverse_decompression_enabled(),
+            proxy_max_cloud_buffer_chars: default_proxy_max_cloud_buffer_chars(),
         }
     }
 }
@@ -94,6 +103,14 @@ fn default_proxy_timeout_secs() -> u64 {
 
 fn default_proxy_max_local_tokens() -> u32 {
     1024
+}
+
+fn default_proxy_reverse_decompression_enabled() -> bool {
+    true
+}
+
+fn default_proxy_max_cloud_buffer_chars() -> usize {
+    4000
 }
 
 /// Fully-resolved LLM credentials — all `Option`s collapsed, fallbacks applied.

@@ -96,6 +96,39 @@ cargo build --release -p cortex-mcp
 > **VS Code:** `.vscode/mcp.json` in your project  
 > **Windsurf:** Settings → Cascade → MCP Servers  
 
+### 3. Optional Proxy Runtime Tuning
+
+Add a `proxy` block in `.cortex_llm_config.json` (project-local) or `~/.cortex/llm_config.json`:
+
+```json
+{
+  "active_profile": "primary",
+  "profiles": {
+    "primary": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "api_key_env": "OPENAI_API_KEY"
+    },
+    "local": {
+      "base_url": "http://localhost:11434/v1",
+      "model": "qwen3.5:2b",
+      "api_key_env": ""
+    }
+  },
+  "proxy": {
+    "proxy_timeout_secs": 6,
+    "proxy_max_local_tokens": 1024,
+    "proxy_reverse_decompression_enabled": true,
+    "proxy_max_cloud_buffer_chars": 4000
+  }
+}
+```
+
+- `proxy_timeout_secs`: timeout for local compression/decompression
+- `proxy_max_local_tokens`: local LLM completion cap
+- `proxy_reverse_decompression_enabled`: enable/disable Robot→Thai translation
+- `proxy_max_cloud_buffer_chars`: bypass local decompression when cloud output is too long
+
 ---
 
 ## All 26 MCP Tools

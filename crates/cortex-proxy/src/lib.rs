@@ -23,7 +23,13 @@
 //! Profile `"local"` → compression LLM
 //! Active profile   → primary / cloud LLM
 
-use std::{sync::{Arc, OnceLock}, time::Duration};
+use std::{
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use axum::{
     extract::State,
@@ -66,6 +72,25 @@ You are a technical translator. Translate the dense developer shorthand \
 summarizing the work done. Do not add technical details not present in \
 the prompt. Be concise and professional.";
 
+const FORWARD_FALLBACK_NOTICE: &str =
+    "> ⚠️ **Cortex Proxy Notice:** Local Robot Language engine timed out/failed. Falling back to raw prompt.\n\n";
+
+fn compose_stream_text(
+    fallback_warning: bool,
+    additional_notice: Option<&str>,
+    payload: &str,
+) -> String {
+    let mut out = String::new();
+    if fallback_warning {
+        out.push_str(FORWARD_FALLBACK_NOTICE);
+    }
+    if let Some(n) = additional_notice {
+        out.push_str(n);
+    }
+    out.push_str(payload);
+    out
+}
+
 // ── Bound-port registry ─────────────────────────────────────────────────────
 // Set once after the listener is successfully bound.  `cortex-mcp` reads this
 // from the boot-notifier thread to include the real URL in its IDE ping.
@@ -88,6 +113,16 @@ struct AppState {
     client: Client,
     /// Proxy middleware runtime limits/timeouts.
     proxy: ProxyConfig,
+    /// Runtime counters/latency accumulators for middleware health.
+    metrics: ProxyMetrics,
+}
+
+#[derive(Default)]
+struct ProxyMetrics {
+    cloud_buffer_ms: AtomicU64,
+    local_decompress_ms: AtomicU64,
+    fallback_forward_count: AtomicU64,
+    fallback_decompress_count: AtomicU64,
 }
 
 // ── Public entry point (called by cortex-mcp's background thread) ─────────────
@@ -125,9 +160,11 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
     info!("cortex-proxy | local  LLM → {} ({})", local.base_url, local.model);
     info!("cortex-proxy | primary LLM → {} ({})", primary.base_url, primary.model);
     info!(
-        "cortex-proxy | limits timeout={}s max_local_tokens={}",
+        "cortex-proxy | limits timeout={}s max_local_tokens={} reverse_enabled={} max_cloud_buffer_chars={}",
         proxy.proxy_timeout_secs,
-        proxy.proxy_max_local_tokens
+        proxy.proxy_max_local_tokens,
+        proxy.proxy_reverse_decompression_enabled,
+        proxy.proxy_max_cloud_buffer_chars
     );
 
     // ── Build shared HTTP client ──────────────────────────────────────────
@@ -140,6 +177,7 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         primary,
         client,
         proxy,
+        metrics: ProxyMetrics::default(),
     });
 
     // ── Router ────────────────────────────────────────────────────────────
@@ -196,6 +234,8 @@ async fn handle_completion(
 ) -> Response {
     let timeout_window = Duration::from_secs(state.proxy.proxy_timeout_secs);
     let max_local_tokens = state.proxy.proxy_max_local_tokens;
+    let reverse_enabled = state.proxy.proxy_reverse_decompression_enabled;
+    let max_cloud_buffer_chars = state.proxy.proxy_max_cloud_buffer_chars;
     let wants_stream = body
         .get("stream")
         .and_then(|v| v.as_bool())
@@ -231,6 +271,10 @@ async fn handle_completion(
                     Ok(Err(e)) => {
                         warn!("Compression error (forwarding original): {e}");
                         fallback_warning = true;
+                        state
+                            .metrics
+                            .fallback_forward_count
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                     Err(_) => {
                         warn!(
@@ -238,6 +282,10 @@ async fn handle_completion(
                             state.proxy.proxy_timeout_secs
                         );
                         fallback_warning = true;
+                        state
+                            .metrics
+                            .fallback_forward_count
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -299,6 +347,7 @@ async fn handle_completion(
             }
 
             // Stream-mode: capture cloud response first so we can decompress.
+            let cloud_buffer_started = Instant::now();
             let raw_upstream = match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
@@ -310,6 +359,11 @@ async fn handle_completion(
                         .into_response();
                 }
             };
+            let cloud_buffer_ms = cloud_buffer_started.elapsed().as_millis() as u64;
+            state
+                .metrics
+                .cloud_buffer_ms
+                .fetch_add(cloud_buffer_ms, Ordering::Relaxed);
 
             let robot_text = if is_sse {
                 extract_text_from_sse(&raw_upstream)
@@ -318,6 +372,37 @@ async fn handle_completion(
                     .unwrap_or_else(|| raw_upstream.clone())
             };
 
+            if !reverse_enabled {
+                let final_text = compose_stream_text(fallback_warning, None, &robot_text);
+                return sse_text_response(final_text, status);
+            }
+
+            let robot_len = robot_text.chars().count();
+            if robot_len > max_cloud_buffer_chars {
+                warn!(
+                    "Skipping decompression: robot output {} chars exceeds cap {}",
+                    robot_len,
+                    max_cloud_buffer_chars
+                );
+                state
+                    .metrics
+                    .fallback_decompress_count
+                    .fetch_add(1, Ordering::Relaxed);
+
+                let extra_notice = format!(
+                    "> ⚠️ **Cortex Proxy Notice:** Cloud response too long for local decompression ({} chars > limit {}). Streaming Robot Language directly.\n\n",
+                    robot_len,
+                    max_cloud_buffer_chars
+                );
+                let final_text = compose_stream_text(
+                    fallback_warning,
+                    Some(extra_notice.as_str()),
+                    &robot_text,
+                );
+                return sse_text_response(final_text, status);
+            }
+
+            let local_decomp_started = Instant::now();
             let decomp = timeout(
                 timeout_window,
                 decompress_message(
@@ -328,26 +413,48 @@ async fn handle_completion(
                 ),
             )
             .await;
+            let local_decompress_ms = local_decomp_started.elapsed().as_millis() as u64;
+            state
+                .metrics
+                .local_decompress_ms
+                .fetch_add(local_decompress_ms, Ordering::Relaxed);
 
-            let mut final_text = String::new();
-            if fallback_warning {
-                final_text.push_str("> ⚠️ **Cortex Proxy Notice:** Local Robot Language engine timed out/failed. Falling back to raw prompt.\n\n");
-            }
-
-            match decomp {
-                Ok(Ok(thai_text)) => final_text.push_str(&thai_text),
+            let final_text = match decomp {
+                Ok(Ok(thai_text)) => compose_stream_text(fallback_warning, None, &thai_text),
                 Ok(Err(e)) => {
                     warn!("Decompression error (returning raw Robot Language): {e}");
-                    final_text.push_str(&robot_text);
+                    state
+                        .metrics
+                        .fallback_decompress_count
+                        .fetch_add(1, Ordering::Relaxed);
+                    compose_stream_text(fallback_warning, None, &robot_text)
                 }
                 Err(_) => {
                     warn!(
                         "Decompression timed out after {} s (returning raw Robot Language)",
                         state.proxy.proxy_timeout_secs
                     );
-                    final_text.push_str(&robot_text);
+                    state
+                        .metrics
+                        .fallback_decompress_count
+                        .fetch_add(1, Ordering::Relaxed);
+                    compose_stream_text(fallback_warning, None, &robot_text)
                 }
-            }
+            };
+
+            info!(
+                "proxy metrics | cloud_buffer_ms={} local_decompress_ms={} fallback_forward_count={} fallback_decompress_count={}",
+                cloud_buffer_ms,
+                local_decompress_ms,
+                state
+                    .metrics
+                    .fallback_forward_count
+                    .load(Ordering::Relaxed),
+                state
+                    .metrics
+                    .fallback_decompress_count
+                    .load(Ordering::Relaxed)
+            );
 
             sse_text_response(final_text, status)
         }
@@ -525,4 +632,34 @@ fn sse_text_response(content: String, status: StatusCode) -> Response {
         HeaderValue::from_static("no"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_happy_path_without_notices() {
+        let payload = "สรุปผลการทำงานเรียบร้อย";
+        let actual = compose_stream_text(false, None, payload);
+        assert_eq!(actual, payload);
+    }
+
+    #[test]
+    fn stream_forward_fallback_injects_warning_first() {
+        let payload = "Robot payload";
+        let actual = compose_stream_text(true, None, payload);
+        assert!(actual.starts_with(FORWARD_FALLBACK_NOTICE));
+        assert!(actual.ends_with(payload));
+    }
+
+    #[test]
+    fn stream_reverse_fallback_keeps_robot_payload() {
+        let payload = "[ACT]: IMPLEMENTED [FILE]: dashboard.tsx [LOGIC]: ...";
+        let extra_notice = "> ⚠️ **Cortex Proxy Notice:** Cloud response too long for local decompression.\n\n";
+        let actual = compose_stream_text(false, Some(extra_notice), payload);
+        assert!(actual.starts_with(extra_notice));
+        assert!(actual.contains("[ACT]: IMPLEMENTED"));
+        assert!(actual.ends_with(payload));
+    }
 }
