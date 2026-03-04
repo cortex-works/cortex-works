@@ -140,36 +140,37 @@ The binary is at `target/release/cortex_sync`.
 From workspace root (`cortex-works`), you can also use cargo aliases:
 
 ```bash
-# Build CortexSync Tauri desktop app (manifest: crates/cortex-sync/src-tauri)
-cargo tauri-sync
+# Build CortexDaemon Tauri tray app (manifest: apps/cortex-daemon)
+cargo tauri-daemon   # or: cargo tauri-sync (backward-compat alias)
 
 # Build CortexStudio Tauri desktop app (manifest: apps/cortex-studio/src-tauri)
 cargo studio
 ```
 
-### Build + Install macOS App (CortexSync Desktop)
+### Build + Install macOS App (CortexDaemon Desktop)
 
-`cortex-sync` also ships a native macOS tray app via Tauri (`crates/cortex-sync/src-tauri`).
+The native macOS tray app has moved to `apps/cortex-daemon` and now manages
+both `cortex-sync` (memory) and `cortex-proxy` (local LLM middleware).
 
 1. Install prerequisites:
 
 ```bash
 xcode-select --install
 rustup default stable
-cargo install tauri-cli
+cargo install tauri-cli --version "^2"
 ```
 
 2. Build desktop app bundle:
 
 ```bash
-cd crates/cortex-sync/src-tauri
-cargo tauri build
+# From workspace root — uses alias in .cargo/config.toml
+cargo tauri-daemon
 ```
 
 3. Install app:
 
 ```bash
-cp -R ../../../target/release/bundle/macos/CortexSync.app /Applications/
+cp -R target/release/bundle/macos/CortexDaemon.app /Applications/
 open /Applications/CortexSync.app
 ```
 

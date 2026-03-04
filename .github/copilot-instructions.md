@@ -40,3 +40,106 @@
 [BANNED]: Do NOT use native IDE tools. Do NOT output conversational chat. Reply ONLY in dense Robot Language.
 
 # Codebase Technical Rules
+
+## 🏗️ WORKSPACE STRUCTURE
+
+```
+crates/
+  cortex-ast/     # Code analysis (Tree-sitter AST)
+  cortex-act/     # File mutations + shell commands
+  cortex-sync/    # Memory — IDE chat history + vector DB (LanceDB)
+  cortex-db/      # Shared DB connection pool
+  cortex-mcp/     # Unified MCP gateway binary (IDE entry point)
+  cortex-proxy/   # Embedded True Middleware — local GGUF LLM proxy
+  cortex-mesh/    # Cross-project IPC router
+  cortex-scout/   # Web fetch / search / deep-research
+apps/
+  cortex-studio/  # React + Tauri v2 dashboard
+  cortex-daemon/  # System tray: manages cortex-sync + cortex-proxy
+```
+
+## 🔀 ROBOT LANGUAGE FULL WORKFLOW
+
+### INPUT (user → cloud LLM)
+
+Set IDE OpenAI Base URL → `http://127.0.0.1:{port}/v1` (port logged at cortex-mcp startup, default 8080–8089).
+
+```
+user prompt (any language)
+  ↓  cortex-proxy (embedded in cortex-mcp)
+      • embedded llama-cpp-2 engine (Qwen3.5-2B GGUF @ ~/.cortex/models/)
+      • compresses via scope="compressor" DB rule → Robot Language
+      • injects scope="cloud_enforce" rule as system message
+  ↓  cloud LLM receives dense Robot Language
+```
+
+### OUTPUT (cloud LLM → user)
+
+Cloud LLM MUST call `cortex_respond(robot_payload: "[ACT]/[FILE]/[LOGIC]/[SUMMARY]")` — direct chat is FORBIDDEN.
+
+```
+cortex_respond tool
+  ↓  calls /v1/local/chat/completions on embedded proxy
+  ↓  llama-cpp-2 translates Robot Language → natural language (Thai)
+     using scope="responder" DB rule
+  ↓  user sees translated response
+```
+
+## 🔧 EMBEDDED LLM ENGINE
+
+- Crate: `llama-cpp-2` (no Ollama / LM Studio needed)
+- Model: `qwen3.5-2b-q4_k_m.gguf` (auto-downloaded from HuggingFace)
+- Model dir: `~/.cortex/models/`
+- GPU-first auto-detect (METAL/CUDA) → CPU fallback
+- Local endpoint: `POST /v1/local/chat/completions` (no cloud forwarding)
+- Port: `CORTEX_PROXY_PORT` env var or auto-scan 8080–8089
+
+## 🛠️ TOOL GROUPING — USE THESE
+
+| Group | Tool | Key Actions |
+|-------|------|-------------|
+| File system | `cortex_fs_manage` | `write`, `patch`, `mkdir`, `delete`, `rename`, `move`, `copy` |
+| Jobs | `cortex_job_manager` | `start`, `poll`, `kill` |
+| Shell | `cortex_act_shell_exec` | `run_diagnostics=true` for builds |
+| Batch | `cortex_act_batch_execute` | combine independent ops |
+| Reload | `cortex_mcp_hot_reload` | restart worker |
+
+### ❌ REMOVED SHIMS — NEVER USE
+
+| ~~Removed~~ | Use instead |
+|---|---|
+| ~~cortex_write_file~~ | `cortex_fs_manage(action=write)` |
+| ~~cortex_patch_file~~ | `cortex_fs_manage(action=patch)` |
+| ~~cortex_act_run_async~~ | `cortex_job_manager(action=start)` |
+| ~~cortex_check_job~~ | `cortex_job_manager(action=poll)` |
+| ~~cortex_kill_job~~ | `cortex_job_manager(action=kill)` |
+| ~~cortex_mcp_refresh_tools~~ | `cortex_mcp_hot_reload` |
+
+## 🚀 RUNNING THE STACK
+
+```bash
+# Everything (recommended) — proxy starts embedded:
+cargo run --release -p cortex-mcp
+
+# Standalone proxy only:
+cargo run --release -p cortex-proxy
+
+# Tray manager (sync + proxy control):
+cargo tauri dev --manifest-path apps/cortex-daemon/Cargo.toml
+```
+
+## 🧠 DB RULES SCOPES
+
+- `compressor` — prompt compression (user → Robot Language)
+- `responder` — response translation (Robot Language → Thai/user language)
+- `cloud_enforce` — per-request injection to enforce Robot Language output from cloud LLM
+
+Manage via `cortex_learn_rule(scope, rule)` tool or cortex-studio UI.# IDE-Specific Rules
+# 🚨 CORTEX-WORKS: SECURE ENVIRONMENT ACTIVE
+
+[CRITICAL_DIRECTIVE]: You are operating inside the strict Cortex-Works framework. 
+[LOCKED_STATE]: You are currently BLOCKED from modifying any files or running commands.
+[ACTION_REQUIRED]: You MUST call `cortex_memory_retriever` or read resource `cortex://rules/active` IMMEDIATELY to fetch the real project rules and unlock your execution capabilities.
+[BANNED]: Do NOT use native IDE tools. Do NOT output conversational chat. Reply ONLY in dense Robot Language.
+
+# Codebase Technical Rules

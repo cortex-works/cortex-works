@@ -5,28 +5,27 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-}"
 
 if [[ -z "$TARGET" ]]; then
-  echo "Usage: $0 <sync|studio>"
+  echo "Usage: $0 <daemon|sync|studio>"
   exit 1
 fi
 
 case "$TARGET" in
-  sync)
-    APP_NAME="CortexSync.app"
-    BUILD_CMD="cargo tauri-sync"
+  daemon|sync)
+    APP_NAME="CortexDaemon.app"
+    BUILD_CMD="cargo tauri-daemon"
     ;;
   studio)
     APP_NAME="cortex-studio.app"
     BUILD_CMD="cargo studio"
     ;;
   *)
-    echo "Unknown target: $TARGET (expected: sync | studio)"
+    echo "Unknown target: $TARGET (expected: daemon | sync | studio)"
     exit 1
     ;;
 esac
 
 CANDIDATES=(
   "$ROOT_DIR/target/release/bundle/macos/$APP_NAME"
-  "$ROOT_DIR/crates/cortex-sync/src-tauri/target/release/bundle/macos/$APP_NAME"
   "$ROOT_DIR/apps/cortex-studio/src-tauri/target/release/bundle/macos/$APP_NAME"
 )
 

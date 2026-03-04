@@ -99,13 +99,12 @@ cargo studio-dev
 ./scripts/setup_macos_apps.sh
 ```
 
-`cargo tauri-sync` outputs the macOS bundle at one of these locations:
+`cargo tauri-daemon` (or `cargo tauri-sync`) outputs the macOS bundle at:
 
-- `target/release/bundle/macos/CortexSync.app`
-- `crates/cortex-sync/src-tauri/target/release/bundle/macos/CortexSync.app`
+- `target/release/bundle/macos/CortexDaemon.app`
 
-> Note: Cargo does not support `cargo build tauri-sync` or `cargo build studio`.
-> Use the root aliases above: `cargo tauri-sync` and `cargo studio`.
+> Note: Cargo does not support `cargo build tauri-daemon` or `cargo build studio`.
+> Use the root aliases above: `cargo tauri-daemon` and `cargo studio`.
 
 Runtime separation note:
 

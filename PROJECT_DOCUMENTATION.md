@@ -55,7 +55,7 @@ Primary goals:
    └─────────┘
 
 Apps:
-- cortex-sync/src-tauri  → CortexSync desktop tray app
+- apps/cortex-daemon    → CortexDaemon tray app (cortex-sync + cortex-proxy control)
 - apps/cortex-studio     → CortexStudio desktop dashboard
 ```
 
@@ -75,8 +75,8 @@ cortex-works/
 │   ├── cortex-mesh/                    # Cross-project router
 │   ├── cortex-db/                      # Shared data layer
 │   ├── cortex-sync/                    # Memory daemon
-│   │   └── src-tauri/                  # CortexSync desktop app
 ├── apps/
+│   ├── cortex-daemon/                  # System tray: cortex-sync + cortex-proxy control
 │   ├── cortex-studio/
 │   │   └── src-tauri/                  # CortexStudio desktop app
 │   └── cortex-sync-ext/                # VS Code extension
@@ -111,7 +111,7 @@ cortex-works/
 - API/dashboard services and memory persistence.
 
 ### 4.7 Desktop apps
-- `crates/cortex-sync/src-tauri`: CortexSync tray app (daemon controls, launch-on-login behavior on macOS).
+- `apps/cortex-daemon`: CortexDaemon tray app (cortex-sync + cortex-proxy daemon controls, launch-on-login, macOS tray).
 - `apps/cortex-studio/src-tauri`: CortexStudio dashboard app for operational UX.
 
 ---

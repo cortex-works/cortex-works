@@ -9,11 +9,17 @@ ws-fast = "build --workspace --profile release-fast"
 ckws = "check --workspace"
 
 # App build helpers (root-only, no cd)
-# Build CortexSync Tauri desktop app bundle (.app)
-tauri-sync = "tauri build -c crates/cortex-sync/src-tauri/tauri.conf.json -- --manifest-path Cargo.toml --package cortex_sync_desktop"
+# Build CortexDaemon release bundle (.app) — tauri always builds in release mode
+tauri-daemon = "tauri build -c apps/cortex-daemon/tauri.conf.json -- --package cortex_daemon"
 
-# Compile-only CortexSync desktop binary (no bundle)
-tauri-sync-dev = "build --manifest-path crates/cortex-sync/src-tauri/Cargo.toml"
+# Alias kept for backward-compat (maps old tauri-sync → cortex-daemon)
+tauri-sync = "tauri build -c apps/cortex-daemon/tauri.conf.json -- --package cortex_daemon"
+
+# CortexDaemon dev mode (hot-reload, debug binary)
+tauri-daemon-dev = "tauri dev -c apps/cortex-daemon/tauri.conf.json -- --package cortex_daemon"
+
+# Legacy alias
+tauri-sync-dev = "tauri dev -c apps/cortex-daemon/tauri.conf.json -- --package cortex_daemon"
 
 # Build CortexStudio desktop binary (compile-only, no bundle)
 studio = "build --manifest-path apps/cortex-studio/src-tauri/Cargo.toml"
