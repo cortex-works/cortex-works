@@ -16,17 +16,16 @@ pub fn apply_data_edits(file_path: &Path, edits: Vec<DataEdit>) -> Result<String
     let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
     // Use Language::from(LanguageFn) — the correct API for tree-sitter >= 0.24
-    // For toml (depends on tree-sitter 0.20.x), use transmute_copy since Language is private
     let lang: Language = match ext {
         "json" => Language::from(tree_sitter_json::LANGUAGE),
         "yaml" | "yml" => Language::from(tree_sitter_yaml::LANGUAGE),
-        "toml" => {
-            let l = tree_sitter_toml::language();
-            // Safety: tree_sitter_0_20::Language and tree_sitter_0_26::Language
-            // share identical layout: newtype(*const TSLanguage). ABI 13 is
-            // within tree-sitter 0.26's accepted range [13..=14].
-            unsafe { std::mem::transmute_copy::<_, Language>(&l) }
-        }
+        // TOML support removed: tree-sitter-toml v0.20 depends on tree-sitter 0.20 which
+        // conflicts with the workspace tree-sitter 0.26, causing duplicate C symbols when
+        // linking with lld. Use cortex_fs_manage(action=write) to overwrite TOML files.
+        "toml" => anyhow::bail!(
+            "TOML editing via cortex_act_edit_data_graph is not supported (tree-sitter version conflict). \
+             Use cortex_fs_manage(action=write) to rewrite the TOML file instead."
+        ),
         _ => anyhow::bail!("Unsupported file type for data graph editor: {}", ext),
     };
 
