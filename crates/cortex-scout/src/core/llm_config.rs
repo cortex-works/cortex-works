@@ -29,7 +29,7 @@
 //!       "api_key_env": "OPENAI_API_KEY"
 //!     },
 //!     "local": {
-//!       "base_url": "http://localhost:11434/v1",
+//!       "base_url": "http://127.0.0.1:8081/v1",
 //!       "model":    "llama3",
 //!       "api_key_env": ""
 //!     }
@@ -145,6 +145,14 @@ pub fn load_profile(profile_name: Option<&str>) -> ResolvedProfile {
                 return resolve_profile(profile);
             }
         }
+
+        if name == "local" {
+            return legacy_local_resolved();
+        }
+    }
+
+    if profile_name == Some("local") {
+        return legacy_local_resolved();
     }
 
     // All fallback paths: read legacy env vars.
@@ -246,11 +254,26 @@ fn legacy_resolved() -> ResolvedProfile {
     }
 }
 
+fn legacy_local_resolved() -> ResolvedProfile {
+    ResolvedProfile {
+        base_url: legacy_local_base_url(),
+        model:    legacy_model(),
+        api_key:  legacy_api_key(),
+    }
+}
+
 fn legacy_base_url() -> String {
     std::env::var("OPENAI_BASE_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+}
+
+fn legacy_local_base_url() -> String {
+    std::env::var("CORTEX_LOCAL_BASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8081/v1".to_string())
 }
 
 fn legacy_model() -> String {

@@ -21,7 +21,7 @@ fn bootstrapped_cache() -> &'static Mutex<HashSet<String>> {
     BOOTSTRAPPED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-pub const BOOTSTRAP_PAYLOAD: &str = "# 🚨 CORTEX SYSTEM BOOTSTRAP\n[CRITICAL]: Native shell commands (grep, rm, find, sed) are STRICTLY FORBIDDEN. You MUST use cortex_fs_manage for file ops and cortex_code_explorer/cortex_semantic_code_search for searching. Always prefer cortex_act_batch_execute for multiple operations.\n[CRITICAL_OUTPUT_RULE]: To save output tokens, you MUST ONLY reply in dense Robot Language format (e.g., [ACT]: <action> [FILE]: <files> [LOGIC]: <logic> [SUMMARY]: <short summary>). DO NOT write conversational text. The local proxy will translate your robot language for the user.\n\n";
+const BOOTSTRAP_PAYLOAD_SCOPE: &str = "bootstrap_payload";
 
 /// First line of the payload — used as the idempotency sentinel.
 const BOOTSTRAP_HEADER: &str = "# 🚨 CORTEX SYSTEM BOOTSTRAP";
@@ -183,6 +183,42 @@ pub fn settings_path() -> PathBuf {
         .join("rules_bootstrap_settings.json")
 }
 
+pub fn read_bootstrap_payload() -> Result<String, Box<dyn std::error::Error>> {
+    let db = cortex_db::LanceDb::open_default_sync()?;
+    let rules = cortex_db::rules_store::list_all_rules(&db)?;
+
+    let payload = rules
+        .into_iter()
+        .filter(|r| r.scope.trim().eq_ignore_ascii_case(BOOTSTRAP_PAYLOAD_SCOPE))
+        .map(|r| r.rule.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .last()
+        .ok_or_else(|| {
+            "System Error: Rule not found in DB for scope 'bootstrap_payload'. Please configure it in Cortex Studio."
+                .to_string()
+        })?;
+
+    Ok(payload)
+}
+
+pub fn write_bootstrap_payload(payload: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return Err("rules content cannot be empty".into());
+    }
+
+    let db = cortex_db::LanceDb::open_default_sync()?;
+    let existing = cortex_db::rules_store::list_all_rules(&db)?;
+    for entry in existing
+        .into_iter()
+        .filter(|r| r.scope.trim().eq_ignore_ascii_case(BOOTSTRAP_PAYLOAD_SCOPE))
+    {
+        let _ = cortex_db::rules_store::delete_rule(&db, &entry.id);
+    }
+    cortex_db::rules_store::insert_rule(&db, BOOTSTRAP_PAYLOAD_SCOPE, trimmed)?;
+    Ok(())
+}
+
 pub fn read_settings() -> RulesBootstrapSettings {
     let path = settings_path();
     std::fs::read_to_string(path)
@@ -285,13 +321,6 @@ fn decode_uri_component(s: &str) -> String {
 /// bootstrap writes → `FileModified` event → clear_cache → bootstrap →
 /// file already has header → skip → loop breaks.
 fn prepend_payload_if_missing(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    // Fast-path: if the file exists and already starts with our header, skip.
-    if path.exists() {
-        let existing = std::fs::read_to_string(path).unwrap_or_default();
-        if existing.contains(BOOTSTRAP_HEADER) {
-            return Ok(()); // already bootstrapped — no write, no event
-        }
-    }
 
     if let Some(parent) = path.parent() {
         if !parent.exists() {
@@ -299,7 +328,29 @@ fn prepend_payload_if_missing(path: &Path) -> Result<(), Box<dyn std::error::Err
         }
     }
 
-    write_atomic(path, BOOTSTRAP_PAYLOAD)?;
+    let payload = read_bootstrap_payload()?;
+    let final_payload = if payload.ends_with('\n') {
+        payload
+    } else {
+        format!("{payload}\n")
+    };
+
+    if path.exists() {
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        if existing.contains(BOOTSTRAP_HEADER) {
+            if existing == final_payload {
+                return Ok(());
+            }
+            write_atomic(path, &final_payload)?;
+            eprintln!(
+                "[cortex_sync] bootstrapper: updated directives in {}",
+                path.display()
+            );
+            return Ok(());
+        }
+    }
+
+    write_atomic(path, &final_payload)?;
     eprintln!(
         "[cortex_sync] bootstrapper: wrote directives into {}",
         path.display()

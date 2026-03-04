@@ -9,35 +9,15 @@
 //!    (`.cortex_llm_config.json` → `~/.cortex/llm_config.json`)
 //! 2. Fallback: the active profile returned by `load_config()`.
 //!
-//! ## Output format (Robot Language / Telegraphic English)
-//! ```
-//! [FILE]: path/to/foo.rs
-//! [ACT]: rename fn bar → baz, keep signature
-//! [LOGIC]: update all call-sites; run cargo check after
-//! ```
+//! ## System prompt source
+//! Rules with `scope = "compressor"` are loaded live from the `agent_rules`
+//! LanceDB table (managed in cortex-studio UI via `cortex_learn_rule`).
+//! No Thai or English rules are hardcoded here.
 
 use serde_json::Value;
 
 use crate::config::llm_config::{load_config, load_profile};
-
-// ── Hard-coded system prompt ──────────────────────────────────────────────────
-
-const SYSTEM_PROMPT: &str = "\
-You are an aggressive prompt compressor for a developer AI agent. \
-Your ONLY job is to translate the user's request — which may be in Thai, \
-Japanese, Chinese, Spanish, or any other language — into minimal, \
-telegraphic developer shorthand. \
-\n\nOUTPUT FORMAT (strict):\n\
-[FILE]: <relative paths or 'N/A'>\n\
-[ACT]: <imperative verb phrase — what to do>\n\
-[LOGIC]: <constraints, edge-cases, acceptance criteria>\n\
-[CONTEXT]: <any extra facts needed>\n\
-\n\nRULES:\n\
-- Strip ALL politeness, pronouns, introductions, and filler words.\n\
-- Use English only in the output.\n\
-- Maximize technical density. Every word must carry information.\n\
-- If the input is already telegraphic English, return it unchanged.\n\
-- Output ONLY the compressed payload — no preamble, no explanation.";
+use super::db_rules;
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
@@ -80,12 +60,15 @@ pub fn run(args: &Value) -> Result<String, String> {
 fn call_llm(base_url: &str, model: &str, api_key: &str, user_prompt: &str) -> Result<String, String> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
 
+    // Strict DB-driven prompt resolution (no fallback text in code).
+    let system_prompt = db_rules::load_system_prompt("compressor")?;
+
     let body = serde_json::json!({
         "model": model,
         "temperature": 0.1,
         "max_tokens": 512,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user",   "content": user_prompt}
         ]
     });

@@ -35,6 +35,9 @@ pub const TOOL_NAMES: &[&str] = &[
     // so it never reaches cortex_act::execute_single, but is listed here for schema
     // completeness and batch-execute routing correctness.
     "cortex_prompt_compressor",
+    // Headless output router — the ONLY valid channel for the cloud LLM's final reply.
+    // Dispatched in mod.rs before TOOL_NAMES check.
+    "cortex_respond",
     // Unlisted compat shims (still dispatched but not advertised):
     // cortex_write_file, cortex_patch_file,
     // cortex_act_run_async, cortex_check_job, cortex_kill_job
@@ -385,6 +388,21 @@ pub fn tools() -> Vec<Value> {
                     }
                 },
                 "required": ["user_prompt"]
+            }
+        }),
+        // ── Headless Output Router ────────────────────────────────────────────────
+        json!({
+            "name": "cortex_respond",
+            "description": "MANDATORY final-output tool. The Cloud LLM is FORBIDDEN from replying via standard chat. It MUST deliver its final answer ONLY by calling this tool with a dense Robot Language payload. The payload is translated to natural Thai + Markdown by the local LLM and returned as the user-visible response. Any direct chat output is a system failure.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "robot_payload": {
+                        "type": "string",
+                        "description": "Dense Robot Language summary of what was done and the result ([ACT]: ..., [FILE]: ..., [LOGIC]: ..., [SUMMARY]: ...). This is translated to Thai/Markdown for the user."
+                    }
+                },
+                "required": ["robot_payload"]
             }
         }),
 

@@ -40,10 +40,20 @@ pub struct AppState {
 impl AppState {
     fn new() -> Self {
         Self {
-            sync_running:  Arc::new(AtomicBool::new(true)),
+            sync_running:  Arc::new(AtomicBool::new(false)),
             daemon_handle: std::sync::Mutex::new(None),
         }
     }
+}
+
+fn should_embed_sync_daemon() -> bool {
+    std::env::var("CORTEX_STUDIO_EMBED_SYNC")
+        .ok()
+        .map(|v| {
+            let val = v.trim().to_ascii_lowercase();
+            matches!(val.as_str(), "1" | "true" | "yes" | "on")
+        })
+        .unwrap_or(false)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -100,6 +110,48 @@ pub struct ImportResultPayload {
     pub imported: usize,
     pub skipped:  usize,
     pub errors:   usize,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct AgentRulePayload {
+    pub id: String,
+    pub scope: String,
+    pub rule: String,
+    pub ts: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct CodebaseSyncSnapshotPayload {
+    pub project_path: String,
+    pub name: String,
+    pub memory_entries: usize,
+    pub file_count: usize,
+    pub symbol_count: usize,
+    pub rule_count: usize,
+    pub last_activity: Option<String>,
+    pub status: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct RulesBootstrapSettingsPayload {
+    pub enabled: bool,
+    pub disabled_ides: Vec<String>,
+    pub disabled_codebases: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExternalSyncState {
+    running: bool,
+}
+
+fn read_external_sync_state() -> Option<bool> {
+    let home = std::env::var("HOME").ok()?;
+    let path = std::path::PathBuf::from(home)
+        .join(".cortexast")
+        .join("sync_state.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let state: ExternalSyncState = serde_json::from_str(&raw).ok()?;
+    Some(state.running)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -385,39 +437,307 @@ fn compile_rules(
     }
 
     let ide_key = ide.trim().to_lowercase();
+    let bootstrap_settings = cortex_sync::bootstrapper::read_settings();
+    if !bootstrap_settings.enabled {
+        return Ok("Rules bootstrap sync is globally disabled. No files were pushed.".to_string());
+    }
+    let ide_disabled = bootstrap_settings
+        .disabled_ides
+        .iter()
+        .any(|v| {
+            let x = v.trim().to_lowercase();
+            x == ide_key || (x == "vscode" && ide_key == "vscodecopilot") || (x == "vscodecopilot" && ide_key == "vscode")
+        });
+    if ide_disabled {
+        return Ok(format!("IDE '{ide_key}' has sync rules disabled. No files were pushed."));
+    }
+
     let use_bootloader = cortex_sync::rules_compiler::is_cortexast_installed(&ide_key) || mode == "bootloader";
+    let _ = (&super_global_rules, &ide_specific_rules, &codebase_tech_rules);
+    let content = "[CRITICAL] You are operating under Cortex-Works. BEFORE any code changes, you MUST read active DB rules via ONE of: 'cortex_memory_retriever' OR 'cortex_get_rules' OR resource read 'cortex://rules/active'. The rules in the DB are your ONLY source of truth.".to_string();
 
-    let content = if use_bootloader {
-        cortex_sync::rules_compiler::generate_bootloader(
-            &super_global_rules, 
-            &ide_specific_rules
-        )
+    let mut project_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let selected_path = project_path.trim().to_string();
+    if !selected_path.is_empty() {
+        project_paths.insert(selected_path);
+    }
+    if let Ok(pool) = cortex_db::LanceDb::open_default_sync() {
+        if let Ok(rows) = cortex_db::memory_store::load_all_json(&pool) {
+            for raw in rows {
+                let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(&raw) else {
+                    continue;
+                };
+                let p = entry.project_path.trim();
+                if !p.is_empty() {
+                    project_paths.insert(p.to_string());
+                }
+            }
+        }
+    }
+
+    let mut pushed = 0usize;
+    let mut skipped_disabled = 0usize;
+    let mut skipped_missing = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    for path_str in project_paths {
+        let disabled = bootstrap_settings.disabled_codebases.iter().any(|v| {
+            let val = v.trim();
+            !val.is_empty() && (val == path_str || std::path::Path::new(val) == std::path::Path::new(&path_str))
+        });
+        if disabled {
+            skipped_disabled += 1;
+            continue;
+        }
+
+        let path = std::path::Path::new(&path_str);
+        if !path.exists() {
+            skipped_missing += 1;
+            continue;
+        }
+
+        match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
+            Ok(_) => pushed += 1,
+            Err(e) => errors.push(format!("{}: {}", path_str, e)),
+        }
+    }
+
+    let mode_str = if use_bootloader { "Bootloader" } else { "Standalone" };
+    if errors.is_empty() {
+        Ok(format!(
+            "Pushed {} project(s) for {} in {} mode (disabled: {}, missing: {})",
+            pushed,
+            ide_key,
+            mode_str,
+            skipped_disabled,
+            skipped_missing
+        ))
     } else {
-        cortex_sync::rules_compiler::generate_standalone(
-            &super_global_rules, 
-            &ide_specific_rules, 
-            &codebase_tech_rules
-        )
+        Ok(format!(
+            "Pushed {} project(s) for {} in {} mode (disabled: {}, missing: {}, errors: {}). Sample: {}",
+            pushed,
+            ide_key,
+            mode_str,
+            skipped_disabled,
+            skipped_missing,
+            errors.len(),
+            errors.into_iter().take(2).collect::<Vec<_>>().join(" | ")
+        ))
+    }
+}
+
+#[tauri::command]
+fn get_rules_bootstrap_settings() -> RulesBootstrapSettingsPayload {
+    let settings = cortex_sync::bootstrapper::read_settings();
+    RulesBootstrapSettingsPayload {
+        enabled: settings.enabled,
+        disabled_ides: settings.disabled_ides,
+        disabled_codebases: settings.disabled_codebases,
+    }
+}
+
+#[tauri::command]
+fn set_rules_bootstrap_settings(payload: RulesBootstrapSettingsPayload) -> Result<(), String> {
+    let settings = cortex_sync::bootstrapper::RulesBootstrapSettings {
+        enabled: payload.enabled,
+        disabled_ides: payload
+            .disabled_ides
+            .into_iter()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect(),
+        disabled_codebases: payload
+            .disabled_codebases
+            .into_iter()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect(),
     };
-
-    let path = std::path::Path::new(&project_path);
-    if !path.exists() {
-        return Err("project_path does not exist on disk".to_string());
-    }
-
-    match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
-        Ok(_) => {
-            let mode_str = if use_bootloader { "Bootloader" } else { "Standalone" };
-            Ok(format!("Successfully compiled rules for {} in {} mode", ide_key, mode_str))
-        },
-        Err(e) => Err(format!("Failed to write rules: {}", e)),
-    }
+    cortex_sync::bootstrapper::write_settings(&settings).map_err(|e| e.to_string())
 }
 
 /// Whether the daemon is currently running (polled by the React sync badge).
 #[tauri::command]
 fn is_syncing(state: tauri::State<'_, AppState>) -> bool {
-    state.sync_running.load(Ordering::SeqCst)
+    if should_embed_sync_daemon() {
+        return state.sync_running.load(Ordering::SeqCst);
+    }
+    read_external_sync_state().unwrap_or(false)
+}
+
+#[tauri::command]
+fn list_agent_rules() -> Vec<AgentRulePayload> {
+    let Ok(pool) = cortex_db::LanceDb::open_default_sync() else {
+        return vec![];
+    };
+    cortex_db::rules_store::list_all_rules(&pool)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| AgentRulePayload {
+            id: r.id,
+            scope: r.scope,
+            rule: r.rule,
+            ts: r.ts,
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn create_agent_rule(scope: String, rule: String) -> Result<AgentRulePayload, String> {
+    let pool = cortex_db::LanceDb::open_default_sync().map_err(|e| e.to_string())?;
+    let id = cortex_db::rules_store::insert_rule(&pool, scope.trim(), rule.trim())
+        .map_err(|e| e.to_string())?;
+    Ok(AgentRulePayload {
+        id,
+        scope,
+        rule,
+        ts: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+#[tauri::command]
+fn delete_agent_rule(id: String) -> Result<(), String> {
+    let pool = cortex_db::LanceDb::open_default_sync().map_err(|e| e.to_string())?;
+    cortex_db::rules_store::delete_rule(&pool, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_codebase_sync_snapshot() -> Vec<CodebaseSyncSnapshotPayload> {
+    use std::collections::HashMap;
+
+    let Ok(pool) = cortex_db::LanceDb::open_default_sync() else {
+        return vec![];
+    };
+
+    let mut project_names: HashMap<String, String> = HashMap::new();
+    if let Ok(project_map) = cortex_db::project_store::list_all(&pool) {
+        if let Some(projects) = project_map.get("projects").and_then(|v| v.as_array()) {
+            for p in projects {
+                let path = p
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if path.is_empty() {
+                    continue;
+                }
+                let name = p
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| {
+                        std::path::Path::new(&path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("unknown")
+                    })
+                    .to_string();
+                project_names.entry(path).or_insert(name);
+            }
+        }
+    }
+
+    let mut memory_map: HashMap<String, (usize, Option<chrono::DateTime<chrono::Utc>>)> = HashMap::new();
+    if let Ok(rows) = cortex_db::memory_store::load_all_json(&pool) {
+        for json_str in rows {
+            let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(&json_str) else {
+                continue;
+            };
+            let e = memory_map
+                .entry(entry.project_path.clone())
+                .or_insert((0, None));
+            e.0 += 1;
+            match e.1 {
+                Some(prev) if entry.timestamp <= prev => {}
+                _ => e.1 = Some(entry.timestamp),
+            }
+        }
+    }
+
+    let mut code_stats_map: HashMap<String, (usize, usize)> = HashMap::new();
+    if let Ok(stats) = cortex_db::code_store::get_index_stats(&pool) {
+        for s in stats {
+            code_stats_map.insert(s.project_path, (s.file_count, s.symbol_count));
+        }
+    }
+
+    let mut rules_by_scope: HashMap<String, usize> = HashMap::new();
+    if let Ok(rules) = cortex_db::rules_store::list_all_rules(&pool) {
+        for r in rules {
+            *rules_by_scope.entry(r.scope).or_insert(0) += 1;
+        }
+    }
+
+    for path in memory_map.keys() {
+        project_names.entry(path.clone()).or_insert_with(|| {
+            std::path::Path::new(path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown")
+                .to_string()
+        });
+    }
+    for path in code_stats_map.keys() {
+        project_names.entry(path.clone()).or_insert_with(|| {
+            std::path::Path::new(path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown")
+                .to_string()
+        });
+    }
+
+    let stale_after = chrono::Duration::hours(24);
+    let now = chrono::Utc::now();
+
+    let mut out: Vec<CodebaseSyncSnapshotPayload> = project_names
+        .into_iter()
+        .map(|(project_path, name)| {
+            let (memory_entries, last_activity_dt) = memory_map
+                .get(&project_path)
+                .cloned()
+                .unwrap_or((0, None));
+            let (file_count, symbol_count) = code_stats_map
+                .get(&project_path)
+                .cloned()
+                .unwrap_or((0, 0));
+
+            let rule_count = rules_by_scope
+                .get(&project_path)
+                .copied()
+                .or_else(|| rules_by_scope.get(&name).copied())
+                .unwrap_or(0);
+
+            let status = if memory_entries == 0 && symbol_count == 0 {
+                "Local Only".to_string()
+            } else if last_activity_dt
+                .map(|ts| now.signed_duration_since(ts) > stale_after)
+                .unwrap_or(false)
+            {
+                "Stale".to_string()
+            } else {
+                "Synced".to_string()
+            };
+
+            CodebaseSyncSnapshotPayload {
+                project_path,
+                name,
+                memory_entries,
+                file_count,
+                symbol_count,
+                rule_count,
+                last_activity: last_activity_dt.map(|d| d.to_rfc3339()),
+                status,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        b.memory_entries
+            .cmp(&a.memory_entries)
+            .then_with(|| b.symbol_count.cmp(&a.symbol_count))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
 }
 
 /// AI Optimize to JSON mock endpoint
@@ -429,6 +749,32 @@ fn optimize_rule_to_json(text: String) -> Result<String, String> {
         "rules": text.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>()
     });
     Ok(serde_json::to_string(&json).unwrap_or_else(|_| "{}".to_string()))
+}
+
+#[tauri::command]
+fn get_default_sync_rules() -> String {
+    cortex_sync::bootstrapper::read_bootstrap_payload().unwrap_or_else(|e| {
+        format!(
+            "System Error: Rule not found in DB for scope 'bootstrap_payload'. Please configure it in Cortex Studio. ({e})"
+        )
+    })
+}
+
+#[tauri::command]
+fn set_default_sync_rules(content: String) -> Result<(), String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("rules content cannot be empty".to_string());
+    }
+
+    let final_content = if trimmed.contains("# 🚨 CORTEX SYSTEM BOOTSTRAP") {
+        trimmed.to_string()
+    } else {
+        format!("# 🚨 CORTEX SYSTEM BOOTSTRAP\n{trimmed}")
+    };
+
+    cortex_sync::bootstrapper::write_bootstrap_payload(&final_content)
+        .map_err(|e| e.to_string())
 }
 
 /// Perform a full historical scan of all IDE session files.
@@ -697,6 +1043,14 @@ fn main() {
             get_memory_timeline,
             get_code_index_stats,
             search_code_symbols,
+            list_agent_rules,
+            create_agent_rule,
+            delete_agent_rule,
+            get_codebase_sync_snapshot,
+            get_default_sync_rules,
+            set_default_sync_rules,
+            get_rules_bootstrap_settings,
+            set_rules_bootstrap_settings,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {
@@ -820,23 +1174,33 @@ fn main() {
                 })
                 .build(app)?;
 
-            // ── Spawn the embedded cortex-studio daemon ───────────────────────
-            // The daemon runs inside Tauri's async runtime.  `start_daemon`
-            // returns immediately — all heavy work is in spawned tasks.
-            // DaemonHandle is stored in AppState and dropped on quit.
-            let handle2  = app.handle().clone();
-            let sync_flag = app.state::<AppState>().sync_running.clone();
-            tauri::async_runtime::spawn(async move {
-                match cortex_sync::start_daemon(sync_flag, Arc::new(cortex_sync::ModuleFlags::default())).await {
-                    Ok(dh) => {
-                        let state = handle2.state::<AppState>();
-                        let mut g = state.daemon_handle.lock().unwrap();
-                        *g = Some(dh);
-                        eprintln!("[cortex-sync] Daemon embedded and running.");
+            // ── Optional embedded sync daemon (disabled by default) ───────────
+            // Set CORTEX_STUDIO_EMBED_SYNC=1 to enable embedded mode.
+            if should_embed_sync_daemon() {
+                let state = app.state::<AppState>();
+                state.sync_running.store(true, Ordering::SeqCst);
+
+                let handle2 = app.handle().clone();
+                let sync_flag = state.sync_running.clone();
+                tauri::async_runtime::spawn(async move {
+                    match cortex_sync::start_daemon(
+                        sync_flag,
+                        Arc::new(cortex_sync::ModuleFlags::default()),
+                    )
+                    .await
+                    {
+                        Ok(dh) => {
+                            let state = handle2.state::<AppState>();
+                            let mut g = state.daemon_handle.lock().unwrap();
+                            *g = Some(dh);
+                            eprintln!("[cortex-sync] Daemon embedded and running.");
+                        }
+                        Err(e) => eprintln!("[cortex-sync] Daemon failed to start: {e}"),
                     }
-                    Err(e) => eprintln!("[cortex-sync] Daemon failed to start: {e}"),
-                }
-            });
+                });
+            } else {
+                eprintln!("[cortex-studio] Embedded sync daemon disabled (set CORTEX_STUDIO_EMBED_SYNC=1 to enable).");
+            }
 
             Ok(())
         })

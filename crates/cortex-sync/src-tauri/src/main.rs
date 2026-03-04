@@ -5,6 +5,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
     AppHandle, Manager,
     menu::{MenuBuilder, SubmenuBuilder},
@@ -18,6 +19,7 @@ use tauri::{
 struct SyncRunning(Arc<AtomicBool>);
 struct Modules(Arc<ModuleFlags>);
 struct DaemonGuard(Arc<Mutex<Option<cortex_sync::DaemonHandle>>>);
+struct Exiting(Arc<AtomicBool>);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -37,6 +39,30 @@ fn toggle_label(label: &str, enabled: bool) -> String {
     } else {
         format!("{label}")
     }
+}
+
+fn sync_state_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".cortexast")
+        .join("sync_state.json")
+}
+
+fn write_sync_state(running: bool) {
+    let path = sync_state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let updated_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let payload = format!(
+        "{{\"running\":{},\"updated_at_ms\":{}}}",
+        if running { "true" } else { "false" },
+        updated_at_ms
+    );
+    let _ = std::fs::write(path, payload);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -271,9 +297,11 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     match id {
         "toggle" => {
             let was = app.state::<SyncRunning>().0.fetch_not(Ordering::AcqRel);
+            let now_running = !was;
+            write_sync_state(now_running);
             eprintln!(
                 "[cortex_sync_desktop] Global sync {}.",
-                if !was { "resumed" } else { "paused" }
+                if now_running { "resumed" } else { "paused" }
             );
         }
         "mod_sync_history" => {
@@ -332,9 +360,13 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             set_launch_on_login(!is_launch_on_login());
         }
         "quit" => {
+            if let Some(exiting) = app.try_state::<Exiting>() {
+                exiting.0.store(true, Ordering::SeqCst);
+            }
             if let Some(s) = app.try_state::<SyncRunning>() {
                 s.0.store(false, Ordering::SeqCst);
             }
+            write_sync_state(false);
             if let Some(g) = app.try_state::<DaemonGuard>() {
                 if let Ok(mut i) = g.0.lock() {
                     drop(i.take());
@@ -355,6 +387,8 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
 fn main() {
     let sync_running: Arc<AtomicBool> = Arc::new(AtomicBool::new(true));
+    let exiting_flag: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+    write_sync_state(true);
     let module_flags: Arc<ModuleFlags> = Arc::new(ModuleFlags::default());
     let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> = Arc::new(Mutex::new(None));
     let (flag_setup, mods_setup, storage_setup) = (
@@ -362,14 +396,22 @@ fn main() {
         module_flags.clone(),
         daemon_storage.clone(),
     );
+    let heartbeat_flag = sync_running.clone();
 
     tauri::Builder::default()
         .manage(SyncRunning(sync_running))
         .manage(Modules(module_flags))
         .manage(DaemonGuard(daemon_storage))
+        .manage(Exiting(exiting_flag))
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let hb_flag = heartbeat_flag.clone();
+            std::thread::spawn(move || loop {
+                write_sync_state(hb_flag.load(Ordering::Relaxed));
+                std::thread::sleep(Duration::from_secs(8));
+            });
 
             // ── Tray icon ──────────────────────────────────────────────────
             // Load the bundled tray icon.  Falls back to a plain white square
@@ -428,6 +470,7 @@ fn main() {
                 match cortex_sync::start_daemon(flag_setup, mods_setup).await {
                     Ok(h) => {
                         eprintln!("[cortex_sync_desktop] Daemon started.");
+                        write_sync_state(true);
                         if let Ok(mut g) = storage.lock() {
                             *g = Some(h);
                         }
@@ -439,9 +482,15 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Failed to build Tauri app")
-        .run(|_, ev| {
+        .run(|app, ev| {
             if let tauri::RunEvent::ExitRequested { api, .. } = ev {
-                api.prevent_exit();
+                let should_exit = app
+                    .try_state::<Exiting>()
+                    .map(|s| s.0.load(Ordering::SeqCst))
+                    .unwrap_or(false);
+                if !should_exit {
+                    api.prevent_exit();
+                }
             }
         });
 }

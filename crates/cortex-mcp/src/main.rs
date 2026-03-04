@@ -579,24 +579,23 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
 
                     let scopes: Vec<&str> = vec!["global", project_scope.as_str()];
 
-                    // Primary: load from LanceDB rules store.
-                    let content = cortex_db::LanceDb::open_default_sync()
+                    // Strict DB-only load. If DB fails, return explicit system error text.
+                    let mut loaded_from_db = false;
+                    let content = match cortex_db::LanceDb::open_default_sync()
                         .ok()
                         .and_then(|pool| {
                             cortex_db::rules_store::list_rules_for_scopes(&pool, &scopes).ok()
                         })
-                        .map(|rules| format_rules_markdown(&rules, &project_scope))
-                        .unwrap_or_else(|| {
-                            // Fallback: read `.cortex/rules.md` in workspace root.
-                            let fallback_path = std::env::current_dir()
-                                .map(|d| d.join(".cortex").join("rules.md"))
-                                .unwrap_or_else(|_| std::path::PathBuf::from(".cortex/rules.md"));
-                            std::fs::read_to_string(&fallback_path)
-                                .unwrap_or_else(|_| {
-                                    "*Agent rules store unavailable. Create `.cortex/rules.md` as a fallback.*"
-                                        .to_string()
-                                })
-                        });
+                    {
+                        Some(rules) => {
+                            loaded_from_db = true;
+                            format_rules_markdown(&rules, &project_scope)
+                        }
+                        None => "*System Error: Active rules not found in DB. Please configure them in Cortex Studio before proceeding.*".to_string(),
+                    };
+                    if loaded_from_db {
+                        tools::mark_rules_read();
+                    }
 
                     serde_json::json!({
                         "jsonrpc": "2.0",

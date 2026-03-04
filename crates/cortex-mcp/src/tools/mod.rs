@@ -7,10 +7,54 @@
 
 pub mod act;
 mod compressor;
+mod db_rules;
 pub mod mesh;
+mod responder;
 
 use cortexast::server::ServerState;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static HAS_READ_RULES: AtomicBool = AtomicBool::new(false);
+
+const RULES_GATE_ERROR: &str = "CRITICAL FAILURE: You attempted to modify the system without reading the rules first. You MUST read active DB rules first via ONE of: 'cortex_memory_retriever' OR 'cortex_get_rules' OR resource read 'cortex://rules/active'.";
+
+pub fn mark_rules_read() {
+    HAS_READ_RULES.store(true, Ordering::SeqCst);
+}
+
+fn is_rules_reader_tool(name: &str) -> bool {
+    name == "cortex_memory_retriever"
+}
+
+fn is_modification_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "cortex_act_edit_ast"
+            | "cortex_act_edit_data_graph"
+            | "cortex_act_edit_markup"
+            | "cortex_act_sql_surgery"
+            | "cortex_fs_manage"
+            | "cortex_act_shell_exec"
+            | "cortex_patch_file"
+            | "cortex_write_file"
+            | "cortex_job_manager"
+            | "cortex_act_run_async"
+    )
+}
+
+fn ensure_rules_gate(name: &str) -> Result<(), String> {
+    if is_modification_tool(name) && !HAS_READ_RULES.load(Ordering::SeqCst) {
+        return Err(RULES_GATE_ERROR.to_string());
+    }
+    Ok(())
+}
+
+fn mark_rules_if_success(name: &str, result: &Result<String, String>) {
+    if result.is_ok() && is_rules_reader_tool(name) {
+        mark_rules_read();
+    }
+}
 
 // ─── Combined tools/list ──────────────────────────────────────────────────────
 
@@ -51,10 +95,18 @@ pub fn execute_tool(
         return compressor::run(args).map_err(|e| e);
     }
 
+    // ── cortex_respond (headless output router) ───────────────────────────
+    if name == "cortex_respond" {
+        return responder::run(args).map_err(|e| e);
+    }
+
 
     // ── cortex-act tools ──────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
-        return cortex_act::act::dispatch::execute_single(name, args);
+        ensure_rules_gate(name)?;
+        let result = cortex_act::act::dispatch::execute_single(name, args);
+        mark_rules_if_success(name, &result);
+        return result;
     }
 
     // ── cortex-mesh tools ─────────────────────────────────────────────────
@@ -170,12 +222,28 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
         };
     }
 
+    // ── cortex_respond (headless output router) ──────────────────────────
+    if name == "cortex_respond" {
+        let id2 = id.clone();
+        let ok  = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
+        return match responder::run(&args) {
+            Ok(t)  => ok(t),
+            Err(e) => err(e),
+        };
+    }
+
     // ── cortex-act tools ─────────────────────────────────────────────────
     if act::TOOL_NAMES.contains(&name) {
         let id2 = id.clone();
         let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id, "result":{"content":[{"type":"text","text":t}],"isError":false} });
         let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2,"result":{"content":[{"type":"text","text":e}],"isError":true} });
-        return match cortex_act::act::dispatch::execute_single(name, &args) {
+        if let Err(e) = ensure_rules_gate(name) {
+            return err(e);
+        }
+        let result = cortex_act::act::dispatch::execute_single(name, &args);
+        mark_rules_if_success(name, &result);
+        return match result {
             Ok(t) => ok(t),
             Err(e) => err(e),
         };
@@ -201,6 +269,20 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
             Ok(t) => ok(t),
             Err(e) => err(format!("[scout] {e}")),
         };
+    }
+
+    // ── Rules reader via cortex-ast ───────────────────────────────────────
+    if name == "cortex_get_rules" {
+        let resp = ast_state.tool_call(id, params);
+        let is_error = resp
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !is_error {
+            mark_rules_read();
+        }
+        return resp;
     }
 
     // ── cortex-ast tools (default) ──────────────────────────────────────

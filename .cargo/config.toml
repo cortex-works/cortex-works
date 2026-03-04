@@ -9,8 +9,14 @@ ws-fast = "build --workspace --profile release-fast"
 ckws = "check --workspace"
 
 # App build helpers (root-only, no cd)
-# Build daemon + CortexSync Tauri desktop app
-tauri-sync = "build --manifest-path crates/cortex-sync/src-tauri/Cargo.toml"
+# Build CortexSync Tauri desktop app bundle (.app)
+tauri-sync = "tauri build -c crates/cortex-sync/src-tauri/tauri.conf.json -- --manifest-path Cargo.toml --package cortex_sync_desktop"
 
-# Build CortexStudio Tauri desktop app only
+# Compile-only CortexSync desktop binary (no bundle)
+tauri-sync-dev = "build --manifest-path crates/cortex-sync/src-tauri/Cargo.toml"
+
+# Build CortexStudio desktop binary (compile-only, no bundle)
 studio = "build --manifest-path apps/cortex-studio/src-tauri/Cargo.toml"
+
+# Alias kept for symmetry with sync naming
+studio-dev = "build --manifest-path apps/cortex-studio/src-tauri/Cargo.toml"

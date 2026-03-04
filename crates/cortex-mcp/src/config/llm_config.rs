@@ -41,9 +41,6 @@
 //! env vars are used so existing setups are never broken.
 
 pub use cortex_scout::core::llm_config::{
-    LlmConfig,
-    LlmProfile,
-    ResolvedProfile,
     load_config,
     load_profile,
 };

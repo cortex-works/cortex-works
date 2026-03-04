@@ -46,39 +46,15 @@ use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 use tracing::{info, warn};
 
 mod engine;
+mod db_rules;
 
 use cortex_scout::core::llm_config::{
     load_config, load_profile, load_proxy_config, ProxyConfig, ResolvedProfile,
 };
 use engine::EmbeddedEngine;
 
-// ── System prompt (mirrors compressor.rs) ────────────────────────────────────
-
-const SYSTEM_PROMPT: &str = "\
-You are an aggressive prompt compressor for a developer AI agent. \
-Your ONLY job is to translate the user's request — which may be in Thai, \
-Japanese, Chinese, Spanish, or any other language — into minimal, \
-telegraphic developer shorthand. \
-\n\nOUTPUT FORMAT (strict):\n\
-[FILE]: <relative paths or 'N/A'>\n\
-[ACT]: <imperative verb phrase — what to do>\n\
-[LOGIC]: <constraints, edge-cases, acceptance criteria>\n\
-[CONTEXT]: <any extra facts needed>\n\
-\n\nRULES:\n\
-- Strip ALL politeness, pronouns, introductions, and filler words.\n\
-- Use English only in the output.\n\
-- Maximize technical density. Every word must carry information.\n\
-- If the input is already telegraphic English, return it unchanged.\n\
-- Output ONLY the compressed payload — no preamble, no explanation.";
-
-const DECOMPRESSION_SYSTEM_PROMPT: &str = "\
-You are a technical translator. Translate the dense developer shorthand \
-(Robot Language) into natural, easy-to-understand conversational Thai \
-summarizing the work done. Do not add technical details not present in \
-the prompt. Be concise and professional.";
-
-const CLOUD_ENFORCE_ROBOT_PROMPT: &str =
-    "You are a robotic code generator. You are FORBIDDEN from using conversational language. You MUST format your entire response starting strictly with '[ACT]:'. If you write 'Here is the code', 'Sure', or any other human text, you will be terminated.";
+// ── System prompt fallbacks ───────────────────────────────────────────────────
+// Strict DB-driven prompt policy: no fallback rule strings in code.
 
 const FORWARD_FALLBACK_NOTICE: &str =
     "> ⚠️ **Cortex Proxy Notice:** Local Robot Language engine timed out/failed. Falling back to raw prompt.\n\n";
@@ -99,14 +75,15 @@ fn compose_stream_text(
     out
 }
 
-fn enforce_cloud_robot_message(body: &mut Value) {
+fn enforce_cloud_robot_message(body: &mut Value) -> Result<(), String> {
     let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else {
-        return;
+        return Ok(());
     };
 
+    let prompt_text = db_rules::load_system_prompt("cloud_enforce")?;
     let inject = json!({
         "role": "system",
-        "content": CLOUD_ENFORCE_ROBOT_PROMPT,
+        "content": prompt_text,
     });
 
     if let Some(pos) = messages
@@ -117,6 +94,7 @@ fn enforce_cloud_robot_message(body: &mut Value) {
     } else {
         messages.push(inject);
     }
+    Ok(())
 }
 
 // ── Bound-port registry ─────────────────────────────────────────────────────
@@ -413,7 +391,13 @@ async fn handle_completion(
 
     // ── Forward mutated body to primary LLM ───────────────────────────────
     let primary = &state.primary;
-    enforce_cloud_robot_message(&mut body);
+    if let Err(e) = enforce_cloud_robot_message(&mut body) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response();
+    }
     body["model"] = Value::String(primary.model.clone());
     let url = format!("{}/chat/completions", primary.base_url.trim_end_matches('/'));
 
@@ -593,14 +577,14 @@ async fn handle_completion(
 // ── Compression helper ────────────────────────────────────────────────────────
 
 /// Calls the local LLM to compress `text` into telegraphic developer shorthand.
-/// Returns `Err` on network failure or unexpected response shape.
 async fn compress_message(
     engine: &EmbeddedEngine,
     cache: &LocalTransformCache,
     text: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    call_local_transform(engine, cache, SYSTEM_PROMPT, text, max_tokens).await
+    let prompt = db_rules::load_system_prompt("compressor")?;
+    call_local_transform(engine, cache, &prompt, text, max_tokens).await
 }
 
 async fn decompress_message(
@@ -609,14 +593,8 @@ async fn decompress_message(
     text: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    call_local_transform(
-        engine,
-        cache,
-        DECOMPRESSION_SYSTEM_PROMPT,
-        text,
-        max_tokens,
-    )
-    .await
+    let prompt = db_rules::load_system_prompt("responder")?;
+    call_local_transform(engine, cache, &prompt, text, max_tokens).await
 }
 
 async fn call_local_transform(

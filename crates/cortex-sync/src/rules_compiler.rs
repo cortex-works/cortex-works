@@ -1,24 +1,13 @@
 use anyhow::Result;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Template for the Bootloader directive
 const BOOTLOADER_TEMPLATE: &str = r#"
 # SYSTEM OVERRIDE: RULE BOOTLOADER ACTIVE
-⚠️ CRITICAL: The technical guidelines, architecture rules, and coding standards for this codebase are NOT stored in this file to conserve context window.
-You MUST call the `cortex_get_rules` MCP tool whenever you open a new file, see a new file extension, or enter a new sub-directory. 
-
-Pass your current `file_path` as a parameter. The system will automatically detect the context (e.g., frontend, backend, database) and return the relevant rules.
-*(Note: These returned rules remain valid in your working memory for the entirety of that specific scope/task until you switch contexts).*
-
-## Cross-Project Ecosystem Awareness
-You have access to a **global project map** via the MCP resource `cortex://mesh/project_map`.
-This map is auto-generated at startup and lists every sibling repository/project available in the current workspace.
-
-**Mandatory protocol:**
-- Before invoking `cortex_mesh_remote_shell` or `cortex_mesh_remote_tool_call`, ALWAYS read `cortex://mesh/project_map` first to discover valid `target_project` paths.
-- Do NOT guess or hardcode project paths — consult the map to get the exact path string.
-- The map is pre-loaded at IDE connect time (zero-latency) — reading it costs no extra tool turns.
+[MANDATORY]: Fetch technical rules ONLY through `cortex_get_rules`.
+[MANDATORY]: Call `cortex_get_rules` at task start and whenever file_path/scope changes.
+[MANDATORY]: Do not invent, guess, or reuse stale technical rules.
 "#;
 
 pub fn generate_bootloader(super_global: &str, ide_specific: &str) -> String {
@@ -107,13 +96,32 @@ pub fn write_rules_file(project_path: &Path, ide: &str, content: &str) -> Result
         fs::create_dir_all(parent)?;
     }
 
-    fs::write(&out_path, content)?;
+    write_atomic_replace(&out_path, content)?;
+    Ok(())
+}
+
+fn write_atomic_replace(path: &Path, content: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("rules path has no parent: {}", path.display()))?;
+
+    let file_name = path
+        .file_name()
+        .map(|v| v.to_string_lossy().to_string())
+        .unwrap_or_else(|| "rules".to_string());
+    let tmp_path: PathBuf = parent.join(format!(".{}.cortex-write.tmp", file_name));
+
+    fs::write(&tmp_path, content)?;
+    fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
     use tempfile::tempdir;
 
     #[test]
@@ -136,6 +144,48 @@ mod tests {
             write_rules_file(path, ide, "test").unwrap();
             let out = path.join(expected_filename);
             assert!(out.exists(), "{} should exist", expected_filename);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn smoke_overwrite_real_project_path() {
+        let project = env::var("CORTEX_RULES_PUSH_SMOKE_PATH")
+            .expect("set CORTEX_RULES_PUSH_SMOKE_PATH to a real project path");
+        let project_path = Path::new(&project);
+        assert!(project_path.exists(), "project path does not exist: {project}");
+
+        let out_path = project_path.join(".cursorrules");
+        let backup_path: PathBuf = project_path.join(".cursorrules.cortex-smoke-backup");
+
+        let had_original = out_path.exists();
+        let original = if had_original {
+            Some(fs::read_to_string(&out_path).expect("read original .cursorrules"))
+        } else {
+            None
+        };
+
+        if let Some(ref content) = original {
+            fs::write(&backup_path, content).expect("write backup");
+        }
+
+        let first = "# smoke old\nOLD-CONTENT\n";
+        let second = "# smoke new\nNEW-CONTENT\n";
+
+        write_rules_file(project_path, "cursor", first).expect("write first");
+        write_rules_file(project_path, "cursor", second).expect("overwrite second");
+
+        let final_content = fs::read_to_string(&out_path).expect("read final .cursorrules");
+        assert!(final_content.contains("NEW-CONTENT"));
+        assert!(!final_content.contains("OLD-CONTENT"));
+
+        if had_original {
+            let restore = fs::read_to_string(&backup_path).expect("read backup");
+            fs::write(&out_path, restore).expect("restore original");
+            let _ = fs::remove_file(&backup_path);
+        } else {
+            let _ = fs::remove_file(&out_path);
+            let _ = fs::remove_file(&backup_path);
         }
     }
 }
