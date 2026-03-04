@@ -73,6 +73,40 @@ fn write_sync_state(running: bool) {
 // Helpers — proxy
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Locate the `cortex-mcp` binary (which embeds the proxy server).
+/// Search order:
+///   1. `~/.cortex/bin/cortex-mcp`   (canonical install location)
+///   2. Next to this process's own executable (works inside .app bundle)
+///   3. PATH via `which cortex-mcp`
+fn find_cortex_mcp() -> Option<std::path::PathBuf> {
+    // 1. ~/.cortex/bin/
+    if let Some(home) = dirs::home_dir() {
+        let p = home.join(".cortex").join("bin").join("cortex-mcp");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    // 2. Sibling of this executable (e.g. inside .app bundle MacOS dir)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join("cortex-mcp");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    // 3. PATH
+    if let Ok(output) = std::process::Command::new("which").arg("cortex-mcp").output() {
+        if output.status.success() {
+            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(std::path::PathBuf::from(s));
+            }
+        }
+    }
+    None
+}
+
 /// Fast TCP probe — returns the first port in 8080–8089 that has a listener.
 /// Returns None if no proxy is reachable within 50 ms per port.
 fn probe_proxy_port() -> Option<u16> {
@@ -391,16 +425,24 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 *lock = None;
                 eprintln!("[cortex_daemon] cortex-proxy stopped.");
             } else {
-                // Start cortex-proxy binary as a child process
-                match std::process::Command::new("cortex-proxy").spawn() {
-                    Ok(child) => {
-                        let mut lock = proxy_guard.lock().unwrap_or_else(|e| e.into_inner());
-                        *lock = Some(child);
-                        eprintln!("[cortex_daemon] cortex-proxy started.");
+                // Start cortex-mcp (which embeds the proxy server)
+                match find_cortex_mcp() {
+                    Some(bin) => {
+                        match std::process::Command::new(&bin).spawn() {
+                            Ok(child) => {
+                                let mut lock = proxy_guard.lock().unwrap_or_else(|e| e.into_inner());
+                                *lock = Some(child);
+                                eprintln!("[cortex_daemon] cortex-mcp started (proxy embedded): {}", bin.display());
+                            }
+                            Err(e) => {
+                                eprintln!("[cortex_daemon] Failed to start cortex-mcp: {e}");
+                            }
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("[cortex_daemon] Failed to start cortex-proxy: {e}");
-                        eprintln!("[cortex_daemon] Hint: ensure 'cortex-proxy' binary is in PATH.");
+                    None => {
+                        eprintln!("[cortex_daemon] cortex-mcp not found.");
+                        eprintln!("[cortex_daemon] Install it to ~/.cortex/bin/cortex-mcp:");
+                        eprintln!("[cortex_daemon]   mkdir -p ~/.cortex/bin && cp target/release/cortex-mcp ~/.cortex/bin/");
                     }
                 }
             }
