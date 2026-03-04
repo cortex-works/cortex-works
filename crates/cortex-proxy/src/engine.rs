@@ -245,6 +245,19 @@ fn resolve_model_path(model_dir: &Path, model_hint: Option<&str>) -> PathBuf {
 }
 
 async fn download_model(url: &str, destination: &Path) -> Result<(), String> {
+    let tmp_path = destination.with_extension("gguf.part");
+
+    // ── Attempt 1: reqwest (async, streaming) ────────────────────────────
+    if let Ok(()) = download_via_reqwest(url, &tmp_path, destination).await {
+        return Ok(());
+    }
+
+    // ── Attempt 2: curl fallback (system TLS, follows redirects) ────────
+    warn!("reqwest download failed; retrying via curl system binary");
+    download_via_curl(url, destination).await
+}
+
+async fn download_via_reqwest(url: &str, tmp_path: &Path, destination: &Path) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(0))
         .build()
@@ -252,9 +265,10 @@ async fn download_model(url: &str, destination: &Path) -> Result<(), String> {
 
     let response = client
         .get(url)
+        .header("User-Agent", "cortex-proxy/2.0 (GGUF model downloader)")
         .send()
         .await
-        .map_err(|e| format!("download request failed: {e}"))?;
+        .map_err(|e| format!("reqwest download failed: {e}"))?;
 
     if !response.status().is_success() {
         return Err(format!(
@@ -264,8 +278,7 @@ async fn download_model(url: &str, destination: &Path) -> Result<(), String> {
         ));
     }
 
-    let tmp_path = destination.with_extension("gguf.part");
-    let mut file = tokio::fs::File::create(&tmp_path)
+    let mut file = tokio::fs::File::create(tmp_path)
         .await
         .map_err(|e| format!("failed creating temp file {}: {e}", tmp_path.display()))?;
 
@@ -274,15 +287,13 @@ async fn download_model(url: &str, destination: &Path) -> Result<(), String> {
         let chunk = chunk.map_err(|e| format!("download stream error: {e}"))?;
         file.write_all(&chunk)
             .await
-            .map_err(|e| format!("failed writing temp model {}: {e}", tmp_path.display()))?;
+            .map_err(|e| format!("failed writing temp model: {e}"))?;
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("failed flushing temp model {}: {e}", tmp_path.display()))?;
+    file.flush().await.map_err(|e| format!("failed flushing temp model: {e}"))?;
     drop(file);
 
-    tokio::fs::rename(&tmp_path, destination).await.map_err(|e| {
+    tokio::fs::rename(tmp_path, destination).await.map_err(|e| {
         format!(
             "failed moving temp model {} -> {}: {e}",
             tmp_path.display(),
@@ -291,5 +302,40 @@ async fn download_model(url: &str, destination: &Path) -> Result<(), String> {
     })?;
 
     warn!("embedded model downloaded to {}", destination.display());
+    Ok(())
+}
+
+async fn download_via_curl(url: &str, destination: &Path) -> Result<(), String> {
+    let tmp_path = destination.with_extension("gguf.part");
+
+    let output = tokio::process::Command::new("curl")
+        .args([
+            "-L",            // follow redirects
+            "--silent",      // no progress bar
+            "--show-error",  // but do show errors
+            "--fail",        // exit non-zero on HTTP errors
+            "-A", "cortex-proxy/2.0",
+            "-o", tmp_path.to_str().unwrap_or("/tmp/model.part"),
+            url,
+        ])
+        .output()
+        .await
+        .map_err(|e| format!("failed to spawn curl: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(format!("curl download failed: {stderr}"));
+    }
+
+    tokio::fs::rename(&tmp_path, destination).await.map_err(|e| {
+        format!(
+            "failed moving curl temp model {} -> {}: {e}",
+            tmp_path.display(),
+            destination.display()
+        )
+    })?;
+
+    warn!("embedded model downloaded via curl to {}", destination.display());
     Ok(())
 }
