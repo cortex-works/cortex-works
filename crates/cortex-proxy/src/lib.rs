@@ -111,15 +111,16 @@ pub fn bound_port() -> Option<u16> {
 // ── Application state (shared across handlers via Arc) ───────────────────────
 
 struct AppState {
-    /// In-process local model for prompt transforms. `None` when GGUF init failed.
+    /// Single embedded llama-cpp-2 engine for all prompt transforms.
+    /// `None` only during the window between startup and first successful model init,
+    /// or when the GGUF download failed — in that case compression is skipped and
+    /// the original prompt is forwarded unchanged (fail-safe) until next restart.
     engine: Option<EmbeddedEngine>,
-    /// Reuse deterministic local-transform output for repeated prompt bodies.
+    /// Deterministic output cache so identical prompts skip re-inference.
     local_cache: LocalTransformCache,
     /// Primary / cloud LLM that receives the (possibly compressed) request.
     primary: ResolvedProfile,
-    /// Local OpenAI-compatible endpoint (HTTP fallback when embedded engine offline).
-    local: ResolvedProfile,
-    /// Shared HTTP client (connection-pooled).
+    /// Shared HTTP client (connection-pooled, used only for primary/cloud forwarding).
     client: Client,
     /// Proxy middleware runtime limits/timeouts.
     proxy: ProxyConfig,
@@ -265,8 +266,8 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         Err(e) => {
             warn!(
                 "cortex-proxy | embedded engine offline ({e}) — compression disabled. \
-                 Proxy will forward prompts unchanged unless HTTP local LLM is configured \
-                 (set 'local' profile in llm_config.json to an OpenAI-compatible endpoint)."
+                 Proxy will forward user prompts to cloud LLM unchanged until restarted \
+                 with a valid GGUF model at ~/.cortex/models/."
             );
             None
         }
@@ -277,7 +278,6 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         engine,
         local_cache,
         primary,
-        local,
         client,
         proxy,
         metrics: ProxyMetrics::default(),
@@ -378,27 +378,24 @@ async fn handle_local_completion(
     }
 
     let max_tokens = body["max_tokens"].as_u64().unwrap_or(512) as u32;
-    let timeout_secs = state.proxy.proxy_timeout_secs;
 
-    let result = if let Some(engine) = &state.engine {
-        engine.infer(&system_prompt, &user_text, max_tokens).await
-    } else {
-        // HTTP fallback: call the configured 'local' profile endpoint.
-        call_http_transform_raw(
-            &state.client,
-            &state.local,
-            &system_prompt,
-            &user_text,
-            max_tokens,
-            timeout_secs,
+    let Some(engine) = &state.engine else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": {
+                    "message": "embedded engine not ready — GGUF model still downloading or failed. Retry after restart.",
+                    "type": "engine_unavailable"
+                }
+            })),
         )
-        .await
+            .into_response();
     };
 
-    match result {
+    match engine.infer(&system_prompt, &user_text, max_tokens).await {
         Ok(content) => Json(json!({
             "object": "chat.completion",
-            "model": if state.engine.is_some() { "embedded" } else { "http-local" },
+            "model": "embedded",
             "choices": [{
                 "index": 0,
                 "message": { "role": "assistant", "content": content },
@@ -409,7 +406,7 @@ async fn handle_local_completion(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
-                "error": { "message": e, "type": "local_engine_error" }
+                "error": { "message": e, "type": "engine_error" }
             })),
         )
             .into_response(),
@@ -449,11 +446,8 @@ async fn handle_completion(
                     compress_message(
                         state.engine.as_ref(),
                         &state.local_cache,
-                        &state.client,
-                        &state.local,
                         &original,
                         max_local_tokens,
-                        state.proxy.proxy_timeout_secs,
                     ),
                 )
                 .await;
@@ -615,11 +609,8 @@ async fn handle_completion(
                 decompress_message(
                     state.engine.as_ref(),
                     &state.local_cache,
-                    &state.client,
-                    &state.local,
                     &robot_text,
                     max_local_tokens,
-                    state.proxy.proxy_timeout_secs,
                 ),
             )
             .await;
@@ -680,41 +671,32 @@ async fn handle_completion(
 }
 
 // ── Compression helpers ───────────────────────────────────────────────────────
+//
+// All transforms run through the single shared llama-cpp-2 engine embedded in
+// the proxy process.  There is intentionally NO secondary/HTTP fallback —
+// if the engine is unavailable the caller receives Err() and the upstream
+// handler forwards the original text unchanged (fail-safe).
 
-/// Calls the local LLM to compress `text` into telegraphic developer shorthand.
-/// Uses embedded engine when available; falls back to HTTP local profile.
 async fn compress_message(
     engine: Option<&EmbeddedEngine>,
     cache: &LocalTransformCache,
-    client: &Client,
-    local: &ResolvedProfile,
     text: &str,
     max_tokens: u32,
-    timeout_secs: u64,
 ) -> Result<String, String> {
+    let eng = engine.ok_or_else(|| "embedded engine unavailable".to_string())?;
     let prompt = db_rules::load_system_prompt("compressor")?;
-    if let Some(eng) = engine {
-        call_local_transform(eng, cache, &prompt, text, max_tokens).await
-    } else {
-        call_http_transform_raw(client, local, &prompt, text, max_tokens, timeout_secs).await
-    }
+    call_local_transform(eng, cache, &prompt, text, max_tokens).await
 }
 
 async fn decompress_message(
     engine: Option<&EmbeddedEngine>,
     cache: &LocalTransformCache,
-    client: &Client,
-    local: &ResolvedProfile,
     text: &str,
     max_tokens: u32,
-    timeout_secs: u64,
 ) -> Result<String, String> {
+    let eng = engine.ok_or_else(|| "embedded engine unavailable".to_string())?;
     let prompt = db_rules::load_system_prompt("responder")?;
-    if let Some(eng) = engine {
-        call_local_transform(eng, cache, &prompt, text, max_tokens).await
-    } else {
-        call_http_transform_raw(client, local, &prompt, text, max_tokens, timeout_secs).await
-    }
+    call_local_transform(eng, cache, &prompt, text, max_tokens).await
 }
 
 async fn call_local_transform(
@@ -734,58 +716,6 @@ async fn call_local_transform(
     Ok(result)
 }
 
-/// HTTP fallback: calls an OpenAI-compatible local endpoint (e.g. Ollama, LM Studio)
-/// when the embedded GGUF engine is not available.
-async fn call_http_transform_raw(
-    client: &Client,
-    local: &ResolvedProfile,
-    system_prompt: &str,
-    user_text: &str,
-    max_tokens: u32,
-    timeout_secs: u64,
-) -> Result<String, String> {
-    let url = format!("{}/chat/completions", local.base_url.trim_end_matches('/'));
-    let mut messages = vec![];
-    if !system_prompt.is_empty() {
-        messages.push(json!({"role": "system", "content": system_prompt}));
-    }
-    messages.push(json!({"role": "user", "content": user_text}));
-
-    let body = json!({
-        "model": local.model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "stream": false,
-        "temperature": 0.1,
-    });
-
-    let mut req = client.post(&url).json(&body);
-    if let Some(key) = local.api_key.as_deref().filter(|k| !k.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {key}"));
-    }
-
-    let resp = tokio::time::timeout(
-        Duration::from_secs(timeout_secs.max(10)),
-        req.send(),
-    )
-    .await
-    .map_err(|_| format!("HTTP local transform timeout after {timeout_secs}s"))?
-    .map_err(|e| format!("HTTP local transform request failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("HTTP local transform: status {}", resp.status()));
-    }
-
-    let val: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("HTTP local transform parse error: {e}"))?;
-
-    val["choices"][0]["message"]["content"]
-        .as_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| "HTTP local transform: no content in response".to_string())
-}
 
 fn extract_text_from_openai_json(raw: &str) -> Option<String> {
     let v: Value = serde_json::from_str(raw).ok()?;
