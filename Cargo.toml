@@ -145,7 +145,6 @@ cortex-scout = { path = "crates/cortex-scout" }
 
 # ── Unified release profile ─────────────────────────────────────────────────
 [profile.release]
-panic         = "abort"
 lto           = "thin"
 codegen-units = 1
 strip         = true
