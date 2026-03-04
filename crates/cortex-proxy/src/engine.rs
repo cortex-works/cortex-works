@@ -123,8 +123,12 @@ impl EngineCore {
         user_text: &str,
         max_tokens: u32,
     ) -> Result<String, String> {
+        // Qwen3 supports "thinking mode" which wraps all reasoning in <think>…</think>.
+        // For compression / decompression tasks we want a direct answer without CoT overhead.
+        // Prefilling the assistant turn with an empty <think> block tells the model to skip
+        // reasoning and output the response immediately.
         let prompt = format!(
-            "<|im_start|>system\n{}\n<|im_end|>\n<|im_start|>user\n{}\n<|im_end|>\n<|im_start|>assistant\n",
+            "<|im_start|>system\n{}\n<|im_end|>\n<|im_start|>user\n{}\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n",
             system_prompt, user_text
         );
 
