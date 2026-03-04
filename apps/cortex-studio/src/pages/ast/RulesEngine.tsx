@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 // ── Icons ─────────────────────────────────────────────────────────────────
@@ -13,6 +13,8 @@ const IconSparkles = () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0
 // ── Mock Data ─────────────────────────────────────────────────────────────
 type RuleBlock = { id: string; category: string; content: string; contentJson?: string; isDualView?: boolean };
 type Codebase = { id: string; name: string; path: string; status: string; template: string; ruleBlocks: RuleBlock[] };
+type SnapshotCodebase = { project_path: string; name: string; status: string };
+type RulesBootstrapSettings = { enabled: boolean; disabled_ides: string[]; disabled_codebases: string[] };
 
 const DualEditor = ({
     content,
@@ -59,7 +61,7 @@ const DualEditor = ({
     </div>
 );
 
-const CODEBASES: Codebase[] = [
+const INITIAL_CODEBASES: Codebase[] = [
     {
         id: "1", name: "cortex-studio", path: "/Users/hero/Documents/GitHub/cortex-studio", status: "active", template: "Rust + Tauri",
         ruleBlocks: [
@@ -81,20 +83,136 @@ const CODEBASES: Codebase[] = [
 
 const TEMPLATES = ["None", "Rust + Tauri", "Next.js + TS", "Flutter", "Python Data Science"];
 const IDE_PROFILES = ["Antigravity", "Claude Code", "Codex", "Cursor", "Droid", "Gemini", "VS Code Copilot", "Windsurf"];
+const RULES_ENGINE_STORAGE_KEY = "cortex_studio_rules_engine_state_v1";
+
+function loadRulesEngineState(): Partial<{
+    superGlobalEnabled: boolean;
+    superGlobalContent: string;
+    superGlobalDual: boolean;
+    ideData: Record<string, { content: string; contentJson: string; isDualView: boolean }>;
+    codebases: Codebase[];
+}> {
+    try {
+        const raw = localStorage.getItem(RULES_ENGINE_STORAGE_KEY);
+        if (!raw) return {};
+        return JSON.parse(raw);
+    } catch {
+        return {};
+    }
+}
 
 export default function RulesEnginePage() {
+    const persisted = loadRulesEngineState();
     const [rulesEngineEnabled, setRulesEngineEnabled] = useState(true);
-    const [activeTab, setActiveTab] = useState<"super" | "ide" | "codebase">("super");
-    const [superGlobalEnabled, setSuperGlobalEnabled] = useState(true);
-    const [superGlobalContent, setSuperGlobalContent] = useState("# SUPER GLOBAL RULES\n\n1. Always respond in Thai unless explicitly specified otherwise.\n2. Never delete files without explicit user confirmation.\n3. Always read `NOTIFY.md` before starting any task.\n4. Keep code refactoring isolated (don't format untouched lines).");
+    const [activeTab, setActiveTab] = useState<"super" | "ide" | "codebase" | "sync-default">("super");
+    const [superGlobalEnabled, setSuperGlobalEnabled] = useState(persisted.superGlobalEnabled ?? true);
+    const [superGlobalContent, setSuperGlobalContent] = useState(persisted.superGlobalContent ?? "# SUPER GLOBAL RULES\n[FORMAT]: Robot-only.\n[FIRST]: memory_retriever -> cortex_get_rules -> code_explorer(map_overview).\n[ROUTE]: symbol=>act_edit_ast ; data=>act_edit_data_graph ; markup=>act_edit_markup ; env/docs=>patch_file.\n[SAFE]: blast_radius+chronos before destructive refactor.\n[VERIFY]: run_diagnostics after edits.\n[END]: cortex_remember.");
     const [superGlobalJson, setSuperGlobalJson] = useState("");
-    const [superGlobalDual, setSuperGlobalDual] = useState(false);
+    const [superGlobalDual, setSuperGlobalDual] = useState(persisted.superGlobalDual ?? false);
 
     const [activeIde, setActiveIde] = useState(IDE_PROFILES[0]);
-    const [ideData, setIdeData] = useState<Record<string, { content: string, contentJson: string, isDualView: boolean }>>({});
+    const [ideData, setIdeData] = useState<Record<string, { content: string, contentJson: string, isDualView: boolean }>>(persisted.ideData ?? {});
+    const [defaultSyncRules, setDefaultSyncRules] = useState("# 🚨 CORTEX SYSTEM BOOTSTRAP\n[FORMAT]: Robot-only.\n[SYNC-RULES]: technical rules source = cortex_get_rules ONLY.\n[SYNC-RULES]: re-fetch when file_path/scope changes; no stale cache.\n");
+    const [syncRulesSaving, setSyncRulesSaving] = useState(false);
+    const [syncRulesNotice, setSyncRulesNotice] = useState<string>("");
+    const [superSaveNotice, setSuperSaveNotice] = useState<string>("");
+    const [ideSaveNotice, setIdeSaveNotice] = useState<string>("");
+    const [codebaseSaveNotice, setCodebaseSaveNotice] = useState<string>("");
+    const [bootstrapSettings, setBootstrapSettings] = useState<RulesBootstrapSettings>({
+        enabled: true,
+        disabled_ides: [],
+        disabled_codebases: [],
+    });
+
+    useEffect(() => {
+        invoke<string>("get_default_sync_rules")
+            .then((rules) => {
+                if (rules && rules.trim().length > 0) {
+                    setDefaultSyncRules(rules);
+                }
+            })
+            .catch(() => {
+                // keep local fallback
+            });
+
+        invoke<RulesBootstrapSettings>("get_rules_bootstrap_settings")
+            .then((settings) => setBootstrapSettings(settings))
+            .catch(() => {
+                // keep fallback
+            });
+
+        invoke<SnapshotCodebase[]>("get_codebase_sync_snapshot")
+            .then((rows) => {
+                if (!rows || rows.length === 0) return;
+                const mapped: Codebase[] = rows.map((row, index) => ({
+                    id: `${index + 1}`,
+                    name: row.name,
+                    path: row.project_path,
+                    status: row.status === "Synced" ? "active" : row.status === "Stale" ? "needs_sync" : "no_rules",
+                    template: "None",
+                    ruleBlocks: [],
+                }));
+                setCodebases(prev => {
+                    const prevByPath = new Map(prev.map(p => [p.path, p]));
+                    const merged = mapped.map(next => {
+                        const old = prevByPath.get(next.path);
+                        if (!old) return next;
+                        return {
+                            ...next,
+                            template: old.template,
+                            ruleBlocks: old.ruleBlocks,
+                        };
+                    });
+                    if (merged.length > 0) {
+                        setSelectedCodebaseId(merged[0].id);
+                    }
+                    return merged;
+                });
+            })
+            .catch(() => {
+                // keep fallback
+            });
+    }, []);
+
+    const persistBootstrapSettings = async (next: RulesBootstrapSettings) => {
+        setBootstrapSettings(next);
+        try {
+            await invoke("set_rules_bootstrap_settings", { payload: next });
+        } catch {
+            // optimistic UI
+        }
+    };
+
+    const ideKey = (ide: string) => ide.toLowerCase().replace(/ /g, "");
+    const isIdeDisabled = (ide: string) => bootstrapSettings.disabled_ides.includes(ideKey(ide));
+    const toggleIdeDisabled = (ide: string) => {
+        const key = ideKey(ide);
+        const next = new Set(bootstrapSettings.disabled_ides);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        void persistBootstrapSettings({
+            ...bootstrapSettings,
+            disabled_ides: Array.from(next),
+        });
+    };
+
+    const disabledCodebaseSet = useMemo(
+        () => new Set(bootstrapSettings.disabled_codebases),
+        [bootstrapSettings.disabled_codebases]
+    );
+
+    const toggleCodebaseDisabled = (path: string) => {
+        const next = new Set(bootstrapSettings.disabled_codebases);
+        if (next.has(path)) next.delete(path);
+        else next.add(path);
+        void persistBootstrapSettings({
+            ...bootstrapSettings,
+            disabled_codebases: Array.from(next),
+        });
+    };
 
     const currentIde = ideData[activeIde] || {
-        content: `# ${activeIde.toUpperCase()} RULES\n\n- Prefer shell commands over manual file edits where applicable.\n- Use minimal diff modifications.`,
+        content: defaultSyncRules,
         contentJson: "",
         isDualView: false,
     };
@@ -107,9 +225,31 @@ export default function RulesEnginePage() {
     };
 
     // Manage dynamic codebase state
-    const [codebases, setCodebases] = useState<Codebase[]>(CODEBASES);
-    const [selectedCodebaseId, setSelectedCodebaseId] = useState(CODEBASES[0].id);
+    const [codebases, setCodebases] = useState<Codebase[]>(persisted.codebases?.length ? persisted.codebases : INITIAL_CODEBASES);
+    const [selectedCodebaseId, setSelectedCodebaseId] = useState((persisted.codebases?.[0]?.id) ?? INITIAL_CODEBASES[0].id);
     const selectedCodebase = codebases.find(c => c.id === selectedCodebaseId);
+
+    const persistRulesEngineState = () => {
+        try {
+            localStorage.setItem(
+                RULES_ENGINE_STORAGE_KEY,
+                JSON.stringify({
+                    superGlobalEnabled,
+                    superGlobalContent,
+                    superGlobalDual,
+                    ideData,
+                    codebases,
+                })
+            );
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    useEffect(() => {
+        persistRulesEngineState();
+    }, [superGlobalEnabled, superGlobalContent, superGlobalDual, ideData, codebases]);
 
     // Preview Modal State
     const [showPreview, setShowPreview] = useState(false);
@@ -197,7 +337,8 @@ export default function RulesEnginePage() {
                 {[
                     { id: "super", label: "Super Global Rules" },
                     { id: "ide", label: "IDE Profiles" },
-                    { id: "codebase", label: "Codebase Rules" }
+                    { id: "codebase", label: "Codebase Rules" },
+                    { id: "sync-default", label: "Default Rules Sync" }
                 ].map((tab) => (
                     <button
                         key={tab.id}
@@ -221,9 +362,19 @@ export default function RulesEnginePage() {
                             <div>
                                 <h2 className="text-[14px] font-semibold text-zinc-100">Super Global Override</h2>
                                 <p className="text-[12px] text-zinc-500 mt-0.5 mb-3">Applies unconditionally to all AI requests across every IDE and project.</p>
+                                <p className="text-[11px] text-zinc-500 mb-3">{superSaveNotice || ""}</p>
                                 <button onClick={() => setSuperGlobalDual(!superGlobalDual)} className={`text-[11px] px-2.5 py-1.5 rounded transition-colors border ${superGlobalDual ? "bg-accent/20 border-accent/30 text-accent-light" : "bg-surface-3 border-transparent text-zinc-400 hover:text-zinc-200"}`}>Dual View: {superGlobalDual ? "ON" : "OFF"}</button>
                             </div>
                             <div className="flex items-center gap-4">
+                                <button
+                                    onClick={() => {
+                                        const ok = persistRulesEngineState();
+                                        setSuperSaveNotice(ok ? "Saved Super Global rules." : "Save failed.");
+                                    }}
+                                    className="px-3 py-1.5 rounded-md text-[12px] font-medium bg-accent hover:bg-accent-light text-white"
+                                >
+                                    Save Rules
+                                </button>
                                 <label className="flex items-center cursor-pointer select-none">
                                     <div className="relative">
                                         <input type="checkbox" className="sr-only" checked={superGlobalEnabled} onChange={() => setSuperGlobalEnabled(!superGlobalEnabled)} />
@@ -267,7 +418,21 @@ export default function RulesEnginePage() {
                                         : "bg-surface-2 border-border text-zinc-400 hover:bg-surface-3"
                                         }`}
                                 >
-                                    {ide}
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span>{ide}</span>
+                                        <button
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                toggleIdeDisabled(ide);
+                                            }}
+                                            className={`text-[10px] px-2 py-0.5 rounded border ${isIdeDisabled(ide)
+                                                ? "bg-red-500/15 text-red-400 border-red-500/25"
+                                                : "bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+                                            }`}
+                                        >
+                                            {isIdeDisabled(ide) ? "Sync OFF" : "Sync ON"}
+                                        </button>
+                                    </div>
                                 </button>
                             ))}
                         </div>
@@ -276,8 +441,18 @@ export default function RulesEnginePage() {
                                 <div>
                                     <h2 className="text-[14px] font-semibold text-zinc-100">{activeIde} Behavior Rules</h2>
                                     <p className="text-[12px] text-zinc-500 mt-0.5 mb-3">Rules specific to how {activeIde} operates and interacts with your environment.</p>
+                                    <p className="text-[11px] text-zinc-500 mb-3">{ideSaveNotice || ""}</p>
                                     <button onClick={() => updateIde("isDualView", !currentIde.isDualView)} className={`text-[11px] px-2.5 py-1.5 rounded transition-colors border ${currentIde.isDualView ? "bg-accent/20 border-accent/30 text-accent-light" : "bg-surface-3 border-transparent text-zinc-400 hover:text-zinc-200"}`}>Dual View: {currentIde.isDualView ? "ON" : "OFF"}</button>
                                 </div>
+                                <button
+                                    onClick={() => {
+                                        const ok = persistRulesEngineState();
+                                        setIdeSaveNotice(ok ? `Saved ${activeIde} rules.` : "Save failed.");
+                                    }}
+                                    className="px-3 py-1.5 rounded-md text-[12px] font-medium bg-accent hover:bg-accent-light text-white"
+                                >
+                                    Save Rules
+                                </button>
                             </div>
                             <DualEditor
                                 content={currentIde.content}
@@ -295,6 +470,50 @@ export default function RulesEnginePage() {
                                 }}
                                 className="flex-1"
                             />
+                        </div>
+                    </div>
+                )}
+
+                {/* DEFAULT RULES SYNC */}
+                {activeTab === "sync-default" && (
+                    <div className="flex flex-col h-full bg-surface-2 border border-border rounded-xl p-0 shadow-sm overflow-hidden">
+                        <div className="flex items-start justify-between p-5 border-b border-border bg-surface-2">
+                            <div>
+                                <h2 className="text-[14px] font-semibold text-zinc-100">Default Rules Sync</h2>
+                                <p className="text-[12px] text-zinc-500 mt-0.5">
+                                    This template replaces default IDE sync rules and is used by bootstrap sync.
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    onClick={async () => {
+                                        setSyncRulesSaving(true);
+                                        setSyncRulesNotice("");
+                                        try {
+                                            await invoke("set_default_sync_rules", { content: defaultSyncRules });
+                                            setSyncRulesNotice("Saved");
+                                        } catch (e) {
+                                            setSyncRulesNotice(`Save failed: ${e}`);
+                                        } finally {
+                                            setSyncRulesSaving(false);
+                                        }
+                                    }}
+                                    disabled={syncRulesSaving}
+                                    className={`px-4 py-2 rounded-md text-[12px] font-medium transition-colors ${syncRulesSaving ? "bg-surface-3 text-zinc-500" : "bg-accent hover:bg-accent-light text-white"}`}
+                                >
+                                    {syncRulesSaving ? "Saving..." : "Save Rules"}
+                                </button>
+                            </div>
+                        </div>
+
+                        <textarea
+                            className="flex-1 w-full bg-surface-1 p-4 text-[13px] text-zinc-300 font-mono resize-none focus:outline-none focus:bg-surface-1/50 transition-colors"
+                            value={defaultSyncRules}
+                            onChange={(e) => setDefaultSyncRules(e.target.value)}
+                        />
+
+                        <div className="px-5 py-3 border-t border-border text-[11px] text-zinc-500">
+                            {syncRulesNotice || "MANDATORY: keep instructions concise and strict for cortex_get_rules workflow."}
                         </div>
                     </div>
                 )}
@@ -319,10 +538,22 @@ export default function RulesEnginePage() {
                                             <div className="text-[13px] font-medium text-zinc-100 truncate">{cb.name}</div>
                                             <div className="text-[10px] text-zinc-500 truncate mt-1" title={cb.path}>{cb.path}</div>
                                         </div>
-                                        <div className="shrink-0 flex items-center justify-center">
+                                        <div className="shrink-0 flex items-center gap-2 justify-center">
                                             {cb.status === "active" && <IconCheckCircle />}
                                             {cb.status === "needs_sync" && <IconWarn />}
                                             {cb.status === "no_rules" && <IconXCircle />}
+                                            <button
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    toggleCodebaseDisabled(cb.path);
+                                                }}
+                                                className={`text-[10px] px-2 py-0.5 rounded border ${disabledCodebaseSet.has(cb.path)
+                                                    ? "bg-red-500/15 text-red-400 border-red-500/25"
+                                                    : "bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+                                                }`}
+                                            >
+                                                {disabledCodebaseSet.has(cb.path) ? "OFF" : "ON"}
+                                            </button>
                                         </div>
                                     </button>
                                 ))}
@@ -335,6 +566,7 @@ export default function RulesEnginePage() {
                                 <div className="flex items-start justify-between mb-5">
                                     <div className="min-w-0 pr-4">
                                         <h2 className="text-[15px] font-semibold text-zinc-100 truncate">{selectedCodebase.name} Rules</h2>
+                                        <p className="text-[11px] text-zinc-500 mt-1">{codebaseSaveNotice || ""}</p>
                                         <div className="flex items-center gap-3 mt-2 flex-wrap">
                                             <span className={`shrink-0 text-[10px] font-medium px-2 py-0.5 rounded border ${selectedCodebase.status === "active" ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/25" :
                                                 selectedCodebase.status === "needs_sync" ? "bg-amber-500/15 text-amber-400 border-amber-500/25" :
@@ -343,9 +575,27 @@ export default function RulesEnginePage() {
                                                 {selectedCodebase.status.replace("_", " ").toUpperCase()}
                                             </span>
                                             <span className="text-[11px] text-zinc-500 font-mono truncate">{selectedCodebase.path}</span>
+                                            <button
+                                                onClick={() => toggleCodebaseDisabled(selectedCodebase.path)}
+                                                className={`text-[10px] px-2 py-0.5 rounded border ${disabledCodebaseSet.has(selectedCodebase.path)
+                                                    ? "bg-red-500/15 text-red-400 border-red-500/25"
+                                                    : "bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+                                                }`}
+                                            >
+                                                {disabledCodebaseSet.has(selectedCodebase.path) ? "Sync OFF" : "Sync ON"}
+                                            </button>
                                         </div>
                                     </div>
                                     <div className="shrink-0 flex items-center gap-2">
+                                        <button
+                                            onClick={() => {
+                                                const ok = persistRulesEngineState();
+                                                setCodebaseSaveNotice(ok ? `Saved ${selectedCodebase.name} rules.` : "Save failed.");
+                                            }}
+                                            className="px-3 py-2 rounded-md text-[12px] font-medium bg-accent hover:bg-accent-light text-white"
+                                        >
+                                            Save Rules
+                                        </button>
                                         <select
                                             className="bg-surface-1 border border-border text-zinc-300 text-[12px] font-medium rounded-md px-3 py-2 cursor-pointer focus:outline-none focus:border-accent/50"
                                             defaultValue={selectedCodebase.template}

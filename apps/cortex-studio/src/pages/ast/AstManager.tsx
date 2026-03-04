@@ -1,6 +1,7 @@
 // ── AST Manager — CRUD interface for architecture rules ───────────────────────
 
 import { useMemo, useRef, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -8,7 +9,7 @@ type Category = "Architecture" | "Error Handling" | "Coding Standard" | "DB Sche
 type Actor    = "User" | "Agent";
 
 interface Rule {
-  id:        number;
+  id:        string;
   codebase:  string;
   category:  Category;
   title:     string;
@@ -18,22 +19,66 @@ interface Rule {
   updatedAt: string;
 }
 
+interface AgentRuleRow {
+  id: string;
+  scope: string;
+  rule: string;
+  ts: string;
+}
+
+function scopeToCodebase(scope: string): string {
+  if (!scope) return "All";
+  if (scope.includes("/")) {
+    const parts = scope.split("/").filter(Boolean);
+    return parts[parts.length - 1] ?? "All";
+  }
+  return scope;
+}
+
+function detectCategory(scope: string, text: string): Category {
+  const src = `${scope} ${text}`.toLowerCase();
+  if (src.includes("error") || src.includes("panic")) return "Error Handling";
+  if (src.includes("test")) return "Testing";
+  if (src.includes("schema") || src.includes("table") || src.includes("db")) return "DB Schema";
+  if (src.includes("api") || src.includes("endpoint")) return "API Design";
+  if (src.includes("security") || src.includes("auth") || src.includes("sanitize")) return "Security";
+  if (src.includes("style") || src.includes("lint") || src.includes("standard")) return "Coding Standard";
+  return "Architecture";
+}
+
+function toRelative(ts: string): string {
+  const parsed = Date.parse(ts);
+  if (Number.isNaN(parsed)) return "unknown";
+  const diff = Date.now() - parsed;
+  if (diff < 60_000) return "just now";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} min ago`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} hr ago`;
+  return `${Math.floor(diff / 86_400_000)} day ago`;
+}
+
+function mapAgentRule(row: AgentRuleRow): Rule {
+  const lines = row.rule
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const title = lines[0] ?? "Untitled rule";
+  const content = lines.length > 1 ? lines.slice(1).join(" ") : row.rule;
+  return {
+    id: row.id,
+    codebase: scopeToCodebase(row.scope),
+    category: detectCategory(row.scope, row.rule),
+    title,
+    content,
+    actor: "User",
+    model: null,
+    updatedAt: toRelative(row.ts),
+  };
+}
+
 // ── Mock data ─────────────────────────────────────────────────────────────────
 
-const INITIAL_RULES: Rule[] = [
-  { id: 1,  codebase: "CortexAST",   category: "Error Handling",  actor: "Agent",  model: "claude-opus-4",   updatedAt: "4 min ago",   title: "Propagate anyhow errors as structured JSON",               content: "All MCP tool handlers must return errors as `{\"error\": \"<message>\"}` JSON rather than Rust panics. Use `anyhow::Result` and convert with `.map_err(|e| e.to_string())` before serialising." },
-  { id: 2,  codebase: "CortexAST",   category: "Architecture",    actor: "Agent",  model: "claude-opus-4",   updatedAt: "31 min ago",  title: "Keep tool handlers stateless — inject deps via AppState", content: "MCP tool handlers must not hold mutable state themselves. All shared resources (DB pool, config, caches) should be injected through an `AppState` Arc passed via axum extension or tauri State<T>." },
-  { id: 3,  codebase: "cortex-studio",  category: "Architecture",    actor: "Agent",  model: "gemini-2.5-pro",  updatedAt: "1 hr ago",    title: "Adapter trait must expose health_check() → bool",          content: "Every adapter implementing the `SyncAdapter` trait is required to provide a `health_check() -> bool` method. This is called on daemon start-up and exposed to the dashboard status footer." },
-  { id: 4,  codebase: "cortex-studio",  category: "Coding Standard", actor: "User",   model: null,              updatedAt: "2 hrs ago",   title: "All public Rust functions require #[inline] unless async",  content: "To avoid monomorphisation overhead in the daemon hot path, annotate every public free function with `#[inline]`. Async functions are exempt because the future object itself controls inlining." },
-  { id: 5,  codebase: "MyDashboard", category: "DB Schema",       actor: "Agent",  model: "claude-opus-4",   updatedAt: "3 hrs ago",   title: "Events table indexed on (project_path, captured_at DESC)", content: "The primary query pattern is `WHERE project_path = ? ORDER BY captured_at DESC LIMIT n`. A composite index on `(project_path, captured_at DESC)` is mandatory and must be created in the first migration." },
-  { id: 6,  codebase: "MyDashboard", category: "API Design",      actor: "Agent",  model: "claude-opus-4",   updatedAt: "5 hrs ago",   title: "Paginate all list endpoints with cursor, not offset",       content: "Offset pagination causes row-skip anomalies under concurrent inserts. Use opaque cursor pagination: return `next_cursor` (base64 encoded last-row id + timestamp) with every paginated response." },
-  { id: 7,  codebase: "cortex-studio",  category: "Testing",         actor: "Agent",  model: "claude-opus-4",   updatedAt: "6 hrs ago",   title: "Unit tests must cover happy path and one error branch",     content: "Every public function must have at least two tests: one for the success case and one for the primary failure mode. Use `tempfile::TempDir` for file-system tests; never write to home directory." },
-  { id: 8,  codebase: "All",         category: "Architecture",    actor: "User",   model: null,              updatedAt: "1 day ago",   title: "Prefer zero-copy slices over String clones in hot paths",   content: "In loops or frequently called code, accept `&str` and `&[u8]` instead of `String`/`Vec<u8>`. Measure with `cargo bench` before and after any change that introduces `.to_string()` or `.clone()` in a critical section." },
-  { id: 9,  codebase: "CortexAST",   category: "Security",        actor: "User",   model: null,              updatedAt: "2 days ago",  title: "Sanitise all user-supplied path inputs before fs access",   content: "Call `Path::new(input).canonicalize()` and assert the result is inside the allowed root before any file read/write. Reject inputs containing `..` traversal segments with a 400-level error." },
-  { id: 10, codebase: "MyDashboard", category: "Coding Standard", actor: "Agent",  model: "gemini-2.5-pro",  updatedAt: "3 days ago",  title: "React components must export a named + default export",     content: "Always provide both `export function MyPage` and `export default MyPage` in page files. This keeps tree-shaking effective while allowing named imports in tests and lazy-loaded route bundles." },
-];
+const INITIAL_RULES: Rule[] = [];
 
-const CODEBASES  = ["All Codebases", "CortexAST", "cortex-studio", "MyDashboard", "All"];
 const CATEGORIES: Category[] = ["Architecture", "Error Handling", "Coding Standard", "DB Schema", "Testing", "API Design", "Security"];
 
 // ── Styles ────────────────────────────────────────────────────────────────────
@@ -154,7 +199,7 @@ function RuleCard({
   onEdit,
 }: {
   rule:     Rule;
-  onDelete: (id: number) => void;
+  onDelete: (id: string) => void;
   onEdit:   (rule: Rule) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -236,10 +281,12 @@ function RuleCard({
 
 function RuleModal({
   initial,
+  codebases,
   onClose,
   onSave,
 }: {
   initial: Partial<Rule> | null;
+  codebases: string[];
   onClose: () => void;
   onSave:  (data: Omit<Rule, "id" | "actor" | "model" | "updatedAt">) => void;
 }) {
@@ -249,8 +296,6 @@ function RuleModal({
   const [title,     setTitle]     = useState(initial?.title     ?? "");
   const [content,   setContent]   = useState(initial?.content   ?? "");
   const [error,     setError]     = useState<string | null>(null);
-
-  const codebases = CODEBASES.filter(c => c !== "All Codebases");
 
   const submit = () => {
     if (!title.trim())    { setError("Title is required."); return; }
@@ -360,13 +405,39 @@ export default function AstManagerPage() {
   const [modalRule,     setModalRule]     = useState<Partial<Rule> | null | false>(false);
   // false = closed, null = new rule, Rule = editing
 
+  useEffect(() => {
+    let mounted = true;
+    invoke<AgentRuleRow[]>("list_agent_rules")
+      .then((rows) => {
+        if (!mounted) return;
+        setRules((rows ?? []).map(mapAgentRule).reverse());
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setRules([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const codebaseOptions = useMemo(
+    () => ["All Codebases", ...Array.from(new Set(rules.map((r) => r.codebase))).sort()],
+    [rules]
+  );
+
   const filtered = useMemo(() => rules.filter(r => {
     const cbMatch  = filterCB  === "All Codebases"  || r.codebase === filterCB;
     const catMatch = filterCat === "All Categories" || r.category === filterCat;
     return cbMatch && catMatch;
   }), [rules, filterCB, filterCat]);
 
-  const deleteRule = (id: number) => setRules(rs => rs.filter(r => r.id !== id));
+  const deleteRule = (id: string) => {
+    setRules(rs => rs.filter(r => r.id !== id));
+    invoke("delete_agent_rule", { id }).catch(() => {
+      // no-op: UI remains responsive even if backend delete fails
+    });
+  };
 
   const saveRule = (data: Omit<Rule, "id" | "actor" | "model" | "updatedAt">) => {
     if (modalRule && (modalRule as Rule).id) {
@@ -378,13 +449,25 @@ export default function AstManagerPage() {
       ));
     } else {
       // add
+      const tempId = `tmp-${Date.now()}`;
       setRules(rs => [{
-        id:        Date.now(),
+        id:        tempId,
         actor:     "User",
         model:     null,
         updatedAt: "just now",
         ...data,
       }, ...rs]);
+      invoke<AgentRuleRow>("create_agent_rule", {
+        scope: data.codebase,
+        rule: `${data.title}\n${data.content}`,
+      }).then((created) => {
+        setRules(rs => {
+          const filtered = rs.filter(r => r.id !== tempId);
+          return [mapAgentRule(created), ...filtered];
+        });
+      }).catch(() => {
+        // no-op: optimistic local row is kept
+      });
     }
   };
 
@@ -402,7 +485,7 @@ export default function AstManagerPage() {
           {/* codebase filter */}
           <Dropdown
             value={filterCB === "All Codebases" ? "" : filterCB}
-            options={CODEBASES}
+              options={codebaseOptions}
             onChange={setFilterCB}
             placeholder="All Codebases"
           />
@@ -461,6 +544,7 @@ export default function AstManagerPage() {
       {modalRule !== false && (
         <RuleModal
           initial={modalRule}
+          codebases={codebaseOptions.filter(c => c !== "All Codebases")}
           onClose={() => setModalRule(false)}
           onSave={saveRule}
         />

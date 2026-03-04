@@ -31,6 +31,12 @@ interface ProxyMetricsBridgeResponse {
   metrics: ProxyMetricsSnapshot;
 }
 
+interface RulesBootstrapSettings {
+  enabled: boolean;
+  disabled_ides: string[];
+  disabled_codebases: string[];
+}
+
 // ── Icons ──────────────────────────────────────────────────────────────────
 
 const IconSync = ({ spin = false }: { spin?: boolean }) => (
@@ -298,11 +304,19 @@ export default function SettingsPage() {
   const [proxyMetricsPort,    setProxyMetricsPort]    = useState<number | null>(null);
   const [proxyMetrics,        setProxyMetrics]        = useState<ProxyMetricsSnapshot | null>(null);
   const [proxyMetricsLoading, setProxyMetricsLoading] = useState(false);
+  const [bootstrapSettings,   setBootstrapSettings]   = useState<RulesBootstrapSettings>({
+    enabled: true,
+    disabled_ides: [],
+    disabled_codebases: [],
+  });
 
   // Mock toggles (UI only until backend support landing)
   const [offlineMode,     setOfflineMode]     = useState(false);
   const [anonymizePaths,  setAnonymizePaths]  = useState(false);
   const [autoCleanup,     setAutoCleanup]     = useState(false);
+  const [debounceSeconds, setDebounceSeconds] = useState(3);
+  const [excludePattern,  setExcludePattern]  = useState("");
+  const [teamCloudSync,   setTeamCloudSync]   = useState(false);
 
   // ── Load status ────────────────────────────────────────────────────────────
 
@@ -354,6 +368,30 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const fetchBootstrapSettings = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/api/rules/bootstrap/settings`);
+      if (!res.ok) return;
+      const data = await res.json() as RulesBootstrapSettings;
+      setBootstrapSettings(data);
+    } catch {
+      // keep fallback
+    }
+  }, []);
+
+  const saveBootstrapSettings = useCallback(async (next: RulesBootstrapSettings) => {
+    setBootstrapSettings(next);
+    try {
+      await fetch(`${API}/api/rules/bootstrap/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      });
+    } catch {
+      // optimistic update only
+    }
+  }, []);
+
   const saveLlmConfig = async () => {
     setLlmConfigSaving(true);
     setLlmConfigSaved(false);
@@ -380,7 +418,8 @@ export default function SettingsPage() {
     fetchStatus();
     fetchLlmConfig();
     fetchProxyMetrics();
-  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics]);
+    fetchBootstrapSettings();
+  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings]);
 
   // ── Toggle pause ───────────────────────────────────────────────────────────
 
@@ -416,6 +455,16 @@ export default function SettingsPage() {
   // ── Render ─────────────────────────────────────────────────────────────────
 
   const paused = status?.paused ?? false;
+  const ideEnabled = (key: string) => !bootstrapSettings.disabled_ides.includes(key);
+  const toggleIde = (key: string, enabled: boolean) => {
+    const next = new Set(bootstrapSettings.disabled_ides);
+    if (enabled) next.delete(key);
+    else next.add(key);
+    void saveBootstrapSettings({
+      ...bootstrapSettings,
+      disabled_ides: Array.from(next),
+    });
+  };
 
   return (
     <div className="flex-1 overflow-y-auto px-8 py-7 min-h-0 max-w-2xl mx-auto w-full">
@@ -445,37 +494,39 @@ export default function SettingsPage() {
           <SettingRow
             label="Auto-sync on startup"
             description="Re-run full sync for all tracked codebases when the daemon starts."
-            control={<Toggle checked onChange={() => {}} disabled />}
-            mock
+            control={<Toggle checked={bootstrapSettings.enabled} onChange={(v) => void saveBootstrapSettings({ ...bootstrapSettings, enabled: v })} />}
           />
           <SettingRow
             label="Debounce interval"
             description="Minimum seconds of silence before committing a session to memory (default: 3s)."
             control={
-              <span className="px-2.5 py-1 bg-surface-3 border border-border rounded text-[11px] font-mono text-zinc-400">
-                3s
-              </span>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={debounceSeconds}
+                onChange={(e) => setDebounceSeconds(Math.max(1, Math.min(30, Number(e.target.value) || 3)))}
+                className="w-16 px-2.5 py-1 bg-surface-3 border border-border rounded text-[11px] font-mono text-zinc-300"
+              />
             }
-            mock
           />
         </Section>
 
         {/* ── Adapters ─────────────────────────────────────────────────────── */}
         <Section icon={<IconCog />} title="Adapters">
           {[
-            { label: "Antigravity",      on: true  },
-            { label: "VS Code Copilot",  on: true  },
-            { label: "Cursor",           on: true  },
-            { label: "Claude Code",      on: true  },
-            { label: "Windsurf",         on: true  },
-            { label: "Gemini CLI",       on: true  },
-            { label: "Codex CLI",        on: true  },
-          ].map(({ label, on }) => (
+            { label: "Antigravity", key: "antigravity" },
+            { label: "VS Code Copilot", key: "vscodecopilot" },
+            { label: "Cursor", key: "cursor" },
+            { label: "Claude Code", key: "claudecode" },
+            { label: "Windsurf", key: "windsurf" },
+            { label: "Gemini CLI", key: "gemini" },
+            { label: "Codex CLI", key: "codex" },
+          ].map(({ label, key }) => (
             <SettingRow
               key={label}
               label={label}
-              control={<Toggle checked={on} onChange={() => {}} disabled />}
-              mock
+              control={<Toggle checked={ideEnabled(key)} onChange={(v) => toggleIde(key, v)} />}
             />
           ))}
         </Section>
@@ -489,16 +540,13 @@ export default function SettingsPage() {
               <Toggle
                 checked={offlineMode}
                 onChange={setOfflineMode}
-                disabled
               />
             }
-            mock
           />
           <SettingRow
             label="Team Cloud sync"
             description="Sync memories to a shared team vault. Requires cortex-studio Cloud (coming soon)."
-            control={<Toggle checked={false} onChange={() => {}} disabled />}
-            mock
+            control={<Toggle checked={teamCloudSync} onChange={setTeamCloudSync} />}
           />
 
           <div className="py-3.5 border-b border-border">
@@ -588,18 +636,20 @@ export default function SettingsPage() {
               <Toggle
                 checked={anonymizePaths}
                 onChange={setAnonymizePaths}
-                disabled
               />
             }
-            mock
           />
           <SettingRow
             label="Exclude pattern"
             description="Glob patterns for files or directories to never capture (e.g. **/secrets/**)."
             control={
-              <span className="text-[11px] text-zinc-600 italic">Not set</span>
+              <input
+                value={excludePattern}
+                onChange={(e) => setExcludePattern(e.target.value)}
+                placeholder="**/secrets/**"
+                className="w-44 px-2.5 py-1 bg-surface-3 border border-border rounded text-[11px] text-zinc-300"
+              />
             }
-            mock
           />
           <SettingRow
             label="Auto-cleanup old entries"
@@ -608,10 +658,8 @@ export default function SettingsPage() {
               <Toggle
                 checked={autoCleanup}
                 onChange={setAutoCleanup}
-                disabled
               />
             }
-            mock
           />
         </Section>
 
@@ -700,15 +748,12 @@ export default function SettingsPage() {
             description="Clear all persisted session hashes and sticky values. Adapters will re-emit all known sessions on next startup."
             control={
               <button
-                onClick={() => {}}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-surface-3 hover:bg-zinc-700 border border-border text-zinc-400 hover:text-zinc-200 transition-colors opacity-50 cursor-not-allowed"
-                disabled
-                title="Coming soon"
+                onClick={() => void saveBootstrapSettings({ enabled: true, disabled_ides: [], disabled_codebases: [] })}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-surface-3 hover:bg-zinc-700 border border-border text-zinc-300 hover:text-zinc-100 transition-colors"
               >
                 Reset
               </button>
             }
-            mock
           />
         </Section>
 

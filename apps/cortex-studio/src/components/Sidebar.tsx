@@ -159,8 +159,8 @@ function NavItem({ to, icon, label, isPhase2 }: { to: string; icon: React.ReactN
 // Section — collapsible group
 // ─────────────────────────────────────────────────────────────────────────────
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(true);
+function Section({ label, children, defaultOpen = true }: { label: string; children: React.ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="mb-2">
       <button
@@ -264,11 +264,31 @@ function ModeSwitcher() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function StatusFooter() {
+  const [syncing, setSyncing] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    const probe = async () => {
+      try {
+        const val = await invoke<boolean>("is_syncing");
+        if (mounted) setSyncing(val);
+      } catch {
+        // ignore (browser/dev mode)
+      }
+    };
+    probe();
+    const id = setInterval(probe, 4000);
+    return () => {
+      mounted = false;
+      clearInterval(id);
+    };
+  }, []);
+
   return (
     <div className="px-4 py-3 border-t border-border flex items-center justify-between">
       <div className="flex items-center gap-1.5">
-        <span className="w-1.5 h-1.5 rounded-full bg-syncing animate-pulse-slow" />
-        <span className="text-[11px] text-zinc-500">Syncing · 3 IDEs</span>
+        <span className={`w-1.5 h-1.5 rounded-full ${syncing ? "bg-syncing animate-pulse-slow" : "bg-paused"}`} />
+        <span className="text-[11px] text-zinc-500">{syncing ? "Syncing" : "Paused"}</span>
       </div>
       <span className="text-[10px] text-zinc-700 font-mono">v0.1.0-alpha</span>
     </div>
@@ -305,7 +325,7 @@ function ProjectsPanel() {
   if (error || projects.length === 0) return null;
 
   return (
-    <Section label={`Projects (${projects.length})`}>
+    <Section label={`Projects (${projects.length})`} defaultOpen={false}>
       {projects.map((p) => (
         <div
           key={p.path}
@@ -390,9 +410,9 @@ export default function Sidebar() {
         </Section>
 
         <Section label="AST Orchestration">
-          <NavItem to="/ast/overview" icon={<IconAstOverview />} label="Overview" isPhase2 />
-          <NavItem to="/ast/manager" icon={<IconAstManager />} label="AST Manager" isPhase2 />
-          <NavItem to="/ast/codebase-sync" icon={<IconCodebaseSync />} label="Codebase Sync" isPhase2 />
+          <NavItem to="/ast/overview" icon={<IconAstOverview />} label="Overview" />
+          <NavItem to="/ast/manager" icon={<IconAstManager />} label="AST Manager" />
+          <NavItem to="/ast/codebase-sync" icon={<IconCodebaseSync />} label="Codebase Sync" />
           <NavItem to="/ast/rules" icon={<IconRules />} label="Rules Engine" />
           <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" isPhase2 />
           <NavItem to="/code-index" icon={<IconCodeIndex />} label="Code Index" isPhase2 />
