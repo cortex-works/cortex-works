@@ -118,7 +118,44 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
             }
         }
 
-        // ── Async Background Job ───────────────────────────────────────────
+        // ── Unified Job Manager (combines run_async / check / kill) ──────
+        // Accepts: { action: "start"|"poll"|"kill", command?, cwd?, timeout_secs?, job_id? }
+        "cortex_job_manager" => {
+            let action = req_str!("action");
+            match action {
+                "start" => {
+                    let command = req_str!("command").to_string();
+                    let cwd = args
+                        .get("cwd")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let timeout_secs = args
+                        .get("timeout_secs")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(300);
+                    crate::act::job_manager::spawn_job(command, cwd, timeout_secs)
+                        .map(|r| serde_json::to_string(&r).unwrap_or_default())
+                        .map_err(|e| format!("cortex_job_manager(start) failed: {}", e))
+                }
+                "poll" => {
+                    let job_id = req_str!("job_id");
+                    crate::act::job_manager::check_job(job_id)
+                        .map(|r| serde_json::to_string(&r).unwrap_or_default())
+                        .map_err(|e| format!("cortex_job_manager(poll) failed: {}", e))
+                }
+                "kill" => {
+                    let job_id = req_str!("job_id");
+                    crate::act::job_manager::kill_job(job_id)
+                        .map_err(|e| format!("cortex_job_manager(kill) failed: {}", e))
+                }
+                other => Err(format!(
+                    "cortex_job_manager: unknown action '{}'. Use: start | poll | kill",
+                    other
+                )),
+            }
+        }
+
+        // ── Async Background Job (legacy alias) ───────────────────────────
         "cortex_act_run_async" => {
             let command = req_str!("command").to_string();
             let cwd = args

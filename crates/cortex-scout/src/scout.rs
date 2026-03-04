@@ -80,7 +80,7 @@ pub fn tools() -> Vec<Value> {
         // ── 1. cortex_scout_fetch ─────────────────────────────────────────────
         json!({
             "name": "cortex_scout_fetch",
-            "description": "PRIMARY page fetch for agents. Clean token-efficient text + key links; auto-escalates to native CDP rendering when needed. Prefer over IDE fetch. Use hitl_web_fetch only for heavy challenges (CAPTCHA/login). ✅ BEST PRACTICE — documentation / article pages: set output_format: clean_json + strict_relevance: true + a query string for maximum noise reduction and minimum token usage. ⚠️ PROXY RULE: if this tool returns a 403, 429, or any rate-limit / IP-block error, IMMEDIATELY call proxy_control with action: grab to rotate the IP, then retry this call with use_proxy: true. 🔒 AUTH-RISK FIELD: every response includes `auth_risk_score` (0.0–1.0). If score >= 0.4, STOP reading content and call `visual_scout` for visual confirmation before escalating to `human_auth_session`.",
+            "description": "Fetch a URL and return clean text/JSON. Use output_format=clean_json + strict_relevance=true + query for max token savings. Retry with use_proxy=true on 403/429.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -106,7 +106,7 @@ pub fn tools() -> Vec<Value> {
         // ── 2. cortex_scout_web_search ───────────────────────────────────────
         json!({
             "name": "cortex_scout_web_search",
-            "description": "Multi-engine web search (Google/Bing/DuckDuckGo/Brave) with automatic deduplication and reranking. Expands query into sub-queries for better coverage. Use `output_format: \"json_summary\"` for structured results with scraped content.",
+            "description": "Multi-engine web search (Google/Bing/DDG/Brave). Use output_format=json_summary for structured results with scraped content.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -127,7 +127,7 @@ pub fn tools() -> Vec<Value> {
         // ── 3. cortex_scout_visual ───────────────────────────────────────────
         json!({
             "name": "cortex_scout_visual",
-            "description": "Take a headless screenshot of a URL and return a visual analysis. Use to confirm login forms/CAPTCHAs.",
+            "description": "Screenshot a URL and return visual analysis. Use to confirm login forms/CAPTCHAs before calling cortex_scout_human_auth.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -144,7 +144,7 @@ pub fn tools() -> Vec<Value> {
         // ── 4. cortex_scout_human_auth ───────────────────────────────────────
         json!({
             "name": "cortex_scout_human_auth",
-            "description": "Opens a real browser for the human user to manually solve CAPTCHAs or log in. Use ONLY after visual_scout confirms an auth wall.",
+            "description": "Open a real browser for the user to solve CAPTCHA or log in. Call only after cortex_scout_visual confirms an auth wall.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -166,7 +166,7 @@ pub fn tools() -> Vec<Value> {
         // ── 5. cortex_scout_proxy ────────────────────────────────────────────
         json!({
             "name": "cortex_scout_proxy",
-            "description": "Manage proxies (grab/list/status/switch/test). Use when a site rate-limits or blocks your IP. ⚠️ TRIGGER RULE: when web_fetch or web_search returns a 403, 429, or rate-limit error, call this tool with action: grab to rotate your IP, then immediately retry the failed call with use_proxy: true. Do NOT wait for further failures — rotate on first block signal.",
+            "description": "Manage proxies (grab/list/switch/test). Call with action=grab immediately when fetch/search returns 403 or 429, then retry with use_proxy=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -189,7 +189,7 @@ pub fn tools() -> Vec<Value> {
         // ── 6. cortex_scout_crawl ────────────────────────────────────────────
         json!({
             "name": "cortex_scout_crawl",
-            "description": "Crawl a website's link structure to discover sub-pages. Useful for documentation sites where a single fetch may not suffice. Returns a map of found URLs with their content.",
+            "description": "Crawl a site's link structure to discover sub-pages. Returns found URLs with content. For multi-page documentation sites.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -211,7 +211,7 @@ pub fn tools() -> Vec<Value> {
         // ── 7. cortex_scout_deep_research ────────────────────────────────────
         json!({
             "name": "cortex_scout_deep_research",
-            "description": "Multi-hop search + scrape + semantic-filter research pipeline. Expands your query into sub-queries, searches multiple engines, reranks results by relevance, batch-scrapes the top sources, applies semantic filtering to keep only relevant content, then optionally follows links from those pages for deeper coverage. Results are logged to research_history for later recall. Use proxy: true to avoid IP rate-limiting during large research runs.\n🧠 LLM Synthesis: Automatically enabled when OPENAI_API_KEY is set. For fully LOCAL / offline synthesis set OPENAI_BASE_URL to an OpenAI-compatible endpoint (e.g. Ollama: http://localhost:11434/v1  |  LM Studio: http://localhost:1234/v1) and set OPENAI_API_KEY=local (any non-empty value). Set DEEP_RESEARCH_LLM_MODEL to choose the model (default: gpt-4o-mini). On/Off: set DEEP_RESEARCH_ENABLED=0 to hide this tool from the catalog at runtime. Strip from binary entirely: cargo build --no-default-features.",
+            "description": "Multi-hop search+scrape+summarize pipeline (depth 1-3). LLM synthesis enabled when OPENAI_API_KEY is set (set =local for Ollama/LM Studio).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

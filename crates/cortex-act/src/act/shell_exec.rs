@@ -160,11 +160,15 @@ pub fn run_sync_with_problem_matcher(
     let result = run_sync(command, cwd, timeout_secs)?;
     let failed = result.timed_out || result.exit_code.unwrap_or(1) > 0;
 
-    if !failed {
-        return Ok("Execution successful.".to_string());
-    }
-
     let stripped = combine_output_stripped(&result.stdout, &result.stderr);
+
+    if !failed {
+        return Ok(if stripped.trim().is_empty() {
+            "Execution successful. (no output)".to_string()
+        } else {
+            stripped
+        });
+    }
 
     if let Some(name) = problem_matcher
         && let Some(matcher) = get_matcher(name)
@@ -177,11 +181,13 @@ pub fn run_sync_with_problem_matcher(
 
     let tail = tail_lines(&stripped, 15);
     if tail.is_empty() {
-        Ok("Execution failed.".to_string())
+        Ok("Execution failed. (no output)".to_string())
     } else {
         Ok(tail)
     }
 }
+
+
 
 /// Run `command` synchronously via `sh -c`. Blocks until done or `timeout_secs` elapsed.
 ///

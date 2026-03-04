@@ -300,7 +300,7 @@ impl ServerState {
                 "tools": [
                     {
                         "name": "cortex_code_explorer",
-                        "description": "Codebase explorer. Use INSTEAD of ls/tree/find/cat. Modes: `map_overview` (fast symbol map), `deep_slice` (token-budgeted XML with function bodies), and `skeleton` (ultra-compressed YAML with signatures only).",
+                        "description": "Map, slice, or skeleton a codebase. Modes: map_overview (symbol tree), deep_slice (bodies+context), skeleton (signatures only).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -331,7 +331,7 @@ impl ServerState {
                     },
                     {
                         "name": "cortex_symbol_analyzer",
-                        "description": "AST symbol analysis. Use INSTEAD of grep/rg. Actions: read_source, find_usages, find_implementations, blast_radius, propagation_checklist.",
+                        "description": "Analyze symbols: read_source, find_usages, find_implementations, blast_radius, propagation_checklist. Use instead of grep/rg.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -360,7 +360,7 @@ impl ServerState {
                     },
                     {
                         "name": "cortex_chronos",
-                        "description": "AST snapshot tool for safe refactors. Workflow: save_checkpoint (before edit) → edit → compare_checkpoint (verify). Use instead of git diff — AST-level, ignores formatting noise. Actions: save_checkpoint, list_checkpoints, compare_checkpoint, delete_checkpoint.",
+                        "description": "AST-level snapshot and diff for safe refactors. save_checkpoint before edit; compare_checkpoint after. AST-aware, ignores formatting noise.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -388,7 +388,7 @@ impl ServerState {
 
                     {
                         "name": "cortex_remember",
-                        "description": "Save task outcome to permanent global memory. Call at END of every task. intent+decision must be ≤200 chars each. For long artifacts write a file first and pass path via heavy_artifacts.",
+                        "description": "Save completed task outcome to permanent global memory (intent + decision ≤200 chars each). Call at the end of every task.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -416,7 +416,7 @@ impl ServerState {
 
                     {
                         "name": "cortex_manage_ast_languages",
-                        "description": "Manage Wasm grammar parsers for non-core languages. Core (always active): rust, typescript, python. Call status to see active/available languages. Call add with languages[] to download and hot-reload parsers from GitHub tree-sitter releases. Available: go, php, cpp, c, c_sharp, java, ruby, dart.",
+                        "description": "Install Wasm Tree-sitter grammar parsers for extra languages. Core (always active): rust, ts, python. Available: go, php, cpp, c_sharp, java, ruby, dart.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -432,6 +432,24 @@ impl ServerState {
                                 }
                             },
                             "required": ["action"]
+                        }
+                    },
+
+                    {
+                        "name": "cortex_get_rules",
+                        "description": "Load and merge project rules from 3 YAML tiers (global→team→project). Unlocks the mutation gate — equivalent to reading cortex://rules/active.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "project_path": {
+                                    "type": "string",
+                                    "description": "Absolute path to the project root. Defaults to cwd if omitted."
+                                },
+                                "file_path_context": {
+                                    "type": "string",
+                                    "description": "Optional: path of the file currently being edited. Used to filter rules to the relevant domain (frontend/backend/db) and inject a context-cache directive so you don't re-read rules for the same scope."
+                                }
+                            }
                         }
                     },
                 ]  // ← end of tools array
@@ -1415,6 +1433,35 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 }
             }
 
+
+            // ── cortex_get_rules ─────────────────────────────────────────────
+            // Reads YAML rule tiers (global → team → project).
+            // Returning Ok here causes cortex-mcp's execute_tool() fallthrough
+            // to call mark_rules_read(), unlocking the mutation gate.
+            "cortex_get_rules" => {
+                let project_path = args
+                    .get("project_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        std::env::current_dir()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    });
+                let file_path_context = args
+                    .get("file_path_context")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+
+                match crate::rules::get_merged_rules(&project_path, file_path_context.as_deref()) {
+                    Ok(rules) => {
+                        let text = serde_json::to_string_pretty(&rules)
+                            .unwrap_or_else(|_| rules.to_string());
+                        ok(format!("# Active Rules\n\n```json\n{text}\n```"))
+                    }
+                    Err(e) => err(format!("cortex_get_rules failed: {e}")),
+                }
+            }
 
             _ => err(format!("Tool not found: {name}")),
         }
