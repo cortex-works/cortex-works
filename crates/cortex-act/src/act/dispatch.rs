@@ -148,8 +148,22 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                     crate::act::job_manager::kill_job(job_id)
                         .map_err(|e| format!("cortex_job_manager(kill) failed: {}", e))
                 }
+                "list" => {
+                    let jobs = crate::act::job_manager::list_jobs();
+                    serde_json::to_string(&jobs)
+                        .map_err(|e| format!("cortex_job_manager(list) serialization failed: {}", e))
+                }
+                "logs" => {
+                    let job_id = req_str!("job_id");
+                    let tail_n = args
+                        .get("tail_n")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(50) as usize;
+                    crate::act::job_manager::read_job_log(job_id, tail_n)
+                        .map_err(|e| format!("cortex_job_manager(logs) failed: {}", e))
+                }
                 other => Err(format!(
-                    "cortex_job_manager: unknown action '{}'. Use: start | poll | kill",
+                    "cortex_job_manager: unknown action '{}'. Use: start | poll | kill | list | logs",
                     other
                 )),
             }
@@ -338,7 +352,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 let cmd = args.get("command").and_then(|v| v.as_str())
                     .ok_or_else(|| "'command' required (or set run_diagnostics: true)".to_string())?
                     .to_string();
-                let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(10);
+                let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(30);
                 (cmd, cwd_opt, timeout)
             };
 

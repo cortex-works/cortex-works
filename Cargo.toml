@@ -153,8 +153,9 @@ opt-level     = 3
 # Fast local iteration profile (use with: --profile release-fast)
 # Keeps release-like behavior but drastically reduces compile/link time.
 [profile.release-fast]
-inherits      = "release"
-opt-level     = 2
-lto           = "off"
-codegen-units = 64
-incremental   = true
+inherits        = "release"
+opt-level       = 2
+lto             = "off"
+codegen-units   = 64
+incremental     = true
+split-debuginfo = "unpacked"  # skips dsymutil merging step — major speedup on macOS

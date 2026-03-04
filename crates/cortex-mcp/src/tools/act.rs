@@ -75,15 +75,16 @@ fn act_schemas() -> Vec<Value> {
         // ── Async Job Manager ─────────────────────────────────────────────
         json!({
             "name": "cortex_job_manager",
-            "description": "Start/poll/kill background shell jobs. action=start returns job_id immediately; poll checks output; kill sends SIGTERM.",
+            "description": "Start/poll/kill/list background shell jobs. action=start returns job_id immediately; poll checks output + log tail; list shows all jobs; logs reads full log; kill sends SIGTERM.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action":       { "type": "string",  "enum": ["start", "poll", "kill"], "description": "start: launch command. poll: check status. kill: terminate." },
+                    "action":       { "type": "string",  "enum": ["start", "poll", "kill", "list", "logs"], "description": "start: launch command. poll: check status + tail. kill: terminate. list: enumerate all jobs. logs: read log file." },
                     "command":      { "type": "string",  "description": "Shell command to execute (required for start)." },
-                    "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill)." },
+                    "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill/logs)." },
                     "cwd":          { "type": "string",  "description": "Working directory (start only). Default: cwd." },
-                    "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 }
+                    "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 },
+                    "tail_n":       { "type": "integer", "description": "Lines to return from log end for action=logs (0 = full log). Default 50.", "default": 50 }
                 },
                 "required": ["action"]
             }
@@ -91,7 +92,7 @@ fn act_schemas() -> Vec<Value> {
         // ── Data Graph Editor ─────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_data_graph",
-            "description": "Surgical JSON/YAML/TOML edits via JSONPath. Comment-preserving Tree-sitter parser. Target: '$.key[0].nested'.",
+            "description": "Surgical JSON/YAML/TOML edits via JSONPath. Comment-preserving Tree-sitter parser. Target: '$.key[0].nested'. Note: TOML support is limited to simple scalar edits; use cortex_fs_manage(write) for complex TOML restructuring.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -168,14 +169,15 @@ fn act_schemas() -> Vec<Value> {
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run shell command synchronously (10s timeout). Set run_diagnostics=true to auto-run cargo/tsc/go build check from manifest.",
+            "description": "Run shell command synchronously (30s default timeout). Set run_diagnostics=true to auto-run cargo/tsc/go build check from manifest.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
                     "cwd":             { "type": "string",  "description": "Working directory (optional)." },
-                    "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 10 (60 when run_diagnostics=true).", "default": 10 },
-                    "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false }
+                    "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 30 (60 when run_diagnostics=true).", "default": 30 },
+                    "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false },
+                    "problem_matcher": { "type": "string",  "description": "Named error extractor for failed output (e.g. 'cargo', 'tsc', 'eslint'). When set, failures return structured JSON errors instead of raw tail." }
                 }
             }
         }),
@@ -242,9 +244,11 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "regex_pattern":  { "type": "string", "description": "Regex pattern to search for (Rust `regex` crate syntax, e.g. 'fn handle_auth' or 'TODO|FIXME')." },
-                    "project_path":   { "type": "string", "description": "Absolute path to the workspace root to search. Omit to use the current working directory." },
-                    "file_extension": { "type": "string", "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'. Omit to search all files." }
+                    "regex_pattern":   { "type": "string",  "description": "Regex pattern to search for (Rust `regex` crate syntax, e.g. 'fn handle_auth' or 'TODO|FIXME')." },
+                    "project_path":    { "type": "string",  "description": "Absolute path to the workspace root to search. Omit to use the current working directory." },
+                    "file_extension":  { "type": "string",  "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'. Omit to search all files." },
+                    "include_pattern": { "type": "string",  "description": "Glob pattern to restrict which file paths are searched (e.g. 'crates/cortex-act/**' or '*/src/*.rs'). Matched against the full path string." },
+                    "max_results":     { "type": "integer", "description": "Max matched lines to return (default 50, hard cap 500). Increase when searching large codebases.", "default": 50 }
                 },
                 "required": ["regex_pattern"]
             }

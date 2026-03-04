@@ -47,9 +47,28 @@ pub fn run(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_start_matches('.').to_lowercase());
 
+    // Optional glob pattern to restrict which file paths are searched.
+    // Matched against the full path string (e.g. "crates/cortex-act/**" or "src/*.rs").
+    let include_pattern: Option<glob::Pattern> = args
+        .get("include_pattern")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| glob::Pattern::new(s).ok());
+
+    // Configurable result cap (overrides the hard MAX_RESULTS const).
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(MAX_RESULTS)
+        .min(500); // hard ceiling to prevent runaway output
+
     // ── Compile regex ─────────────────────────────────────────────────────
     let re = Regex::new(pattern)
         .map_err(|e| format!("Invalid regex `{pattern}`: {e}"))?;
+
+    // Derive effective caps.
+    let max_files = (max_results / 5).max(5).min(MAX_FILES * 5);
 
     // ── Walk ──────────────────────────────────────────────────────────────
     let walker = WalkBuilder::new(project_path)
@@ -77,9 +96,17 @@ pub fn run(args: &Value) -> Result<String, String> {
         }
 
         // Safety: stop walk once caps are reached.
-        if files_with_matches >= MAX_FILES || match_lines.len() >= MAX_RESULTS {
+        if files_with_matches >= max_files || match_lines.len() >= max_results {
             capped = true;
             break 'walk;
+        }
+
+        // ── Include-pattern filter (glob match on full path string) ───────
+        if let Some(ref pat) = include_pattern {
+            let path_str = path.to_string_lossy();
+            if !pat.matches(&path_str) {
+                continue;
+            }
         }
 
         // ── Extension filter ──────────────────────────────────────────────
@@ -101,7 +128,7 @@ pub fn run(args: &Value) -> Result<String, String> {
         let mut file_had_match = false;
 
         for (line_idx, line_text) in content.lines().enumerate() {
-            if match_lines.len() >= MAX_RESULTS {
+            if match_lines.len() >= max_results {
                 capped = true;
                 break;
             }
@@ -134,7 +161,7 @@ pub fn run(args: &Value) -> Result<String, String> {
 
     let cap_note = if capped {
         format!(
-            " ⚠️ Results capped at {MAX_RESULTS} lines / {MAX_FILES} files. Narrow your pattern."
+            " ⚠️ Results capped at {max_results} lines / {max_files} files. Increase max_results or narrow your pattern."
         )
     } else {
         String::new()

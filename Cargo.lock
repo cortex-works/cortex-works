@@ -1959,6 +1959,7 @@ dependencies = [
  "cortex-db",
  "cortexast",
  "dirs 6.0.0",
+ "glob",
  "ignore",
  "regex",
  "serde",

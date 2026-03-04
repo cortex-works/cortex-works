@@ -1,6 +1,13 @@
 [build]
 rustc-wrapper = "/opt/homebrew/bin/sccache"
 
+# Use lld (LLVM linker) on macOS — ld64.lld is 2-5x faster than Apple ld for large Rust workspaces.
+# Requires: brew install lld@20
+# macOS Developer Tools tip: add Terminal to System Settings → Privacy & Security → Developer Tools
+# to prevent XProtect from scanning each new binary (fixes the 10-min final link step).
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-fuse-ld=/opt/homebrew/opt/lld@20/bin/ld64.lld"]
+
 [alias]
 # Fast local build helpers
 bfast = "build --profile release-fast"

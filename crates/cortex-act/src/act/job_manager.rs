@@ -548,3 +548,80 @@ fn libc_kill(pid: i32, sig: i32) {
 pub fn cleanup_jobs(max_age_secs: u64) {
     cleanup_old_jobs(max_age_secs);
 }
+
+/// Summary row returned by `list_jobs`.
+#[derive(Debug, Serialize)]
+pub struct JobSummary {
+    pub job_id: String,
+    pub status: String,
+    pub pid: Option<u32>,
+    /// First 80 characters of the command.
+    pub command_preview: String,
+    pub started_at: String,
+    pub duration_secs: u64,
+    pub log_path: String,
+}
+
+/// Return a summary of every job in the registry, newest first.
+pub fn list_jobs() -> Vec<JobSummary> {
+    let now = now_unix();
+    let reg = registry().lock().unwrap();
+    let mut jobs: Vec<JobSummary> = reg
+        .values()
+        .map(|job| {
+            let duration = job
+                .finished_at
+                .unwrap_or(now)
+                .saturating_sub(job.started_at);
+            let preview: String = job.command.chars().take(80).collect();
+            JobSummary {
+                job_id: job.job_id.clone(),
+                status: job.state.label().to_string(),
+                pid: job.pid,
+                command_preview: preview,
+                started_at: format_unix_as_local(job.started_at),
+                duration_secs: duration,
+                log_path: job.log_path.display().to_string(),
+            }
+        })
+        .collect();
+    // Newest first.
+    jobs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    jobs
+}
+
+/// Read the log file for a job.
+///
+/// * `tail_n = 0` → return the entire log.
+/// * `tail_n > 0` → return the last `tail_n` lines only.
+pub fn read_job_log(job_id: &str, tail_n: usize) -> Result<String> {
+    let log_path = {
+        let reg = registry().lock().unwrap();
+        let job = reg
+            .get(job_id)
+            .with_context(|| format!("Job '{}' not found.", job_id))?;
+        job.log_path.clone()
+    };
+
+    let Ok(f) = std::fs::File::open(&log_path) else {
+        return Ok(format!("Log file not found: {}", log_path.display()));
+    };
+
+    let all_lines: Vec<String> = BufReader::new(f)
+        .lines()
+        .filter_map(|l| l.ok())
+        .collect();
+
+    if all_lines.is_empty() {
+        return Ok("(log file is empty — process has not produced output yet)".to_string());
+    }
+
+    let lines = if tail_n > 0 && tail_n < all_lines.len() {
+        &all_lines[all_lines.len() - tail_n..]
+    } else {
+        &all_lines[..]
+    };
+
+    Ok(lines.join("\n"))
+}
+
