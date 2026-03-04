@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Build CortexDaemon.app (Tauri macOS bundle) from the workspace root.
+# Build CortexDaemon.app (Tauri macOS bundle).
 #
 # Usage:
 #   ./scripts/build_cortexdaemon_macos.sh           # build only
 #   ./scripts/build_cortexdaemon_macos.sh --install  # build + install to /Applications + launch
 #
 # Notes:
-#   - Use `cargo tauri-daemon` alias (same thing) for a one-liner.
-#   - Do NOT use `cargo build --release -p cortex_daemon` — that only produces a raw
-#     binary, NOT the .app bundle. You need Tauri CLI for bundling.
-#   - Build time ~8-15 min on first run (cold cache). Subsequent incremental builds
-#     are ~1 min with sccache warm. Ensure lld@20 is installed:
-#       brew install lld@20
-#   - Speed tip: add Terminal.app to System Settings → Privacy & Security →
-#     Developer Tools to skip XProtect binary scanning (saves ~1-4 min per build).
+#   - Do NOT use `cargo build --release -p cortex_daemon` — that produces only a raw
+#     binary, NOT a .app bundle. You need Tauri CLI for bundling.
+#   - Build time ~8-15 min cold, ~1-2 min warm (sccache).
+#   - Speed tip: add Terminal.app to System Settings → Privacy & Security → Developer Tools
+#     to skip XProtect binary scanning (~1-4 min saved per build on macOS).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,8 +18,9 @@ INSTALL=false
 for arg in "$@"; do [[ "$arg" == "--install" ]] && INSTALL=true; done
 
 echo "==> Building CortexDaemon macOS bundle..."
-cd "$ROOT_DIR"
-cargo tauri-daemon
+pushd "$ROOT_DIR/apps/cortex-daemon" >/dev/null
+cargo tauri build
+popd >/dev/null
 
 APP_PATH="$ROOT_DIR/target/release/bundle/macos/CortexDaemon.app"
 if [[ ! -d "$APP_PATH" ]]; then
