@@ -57,54 +57,52 @@ A single ARM64 binary — `cortex-mcp` — exposing a live MCP tool catalog cove
 
 ## Quick Start
 
-### 1. Build
+### 1. Build the MCP gateway
 
 ```bash
 # Clone
 git clone https://github.com/DevsHero/cortex-works
 cd cortex-works
 
-# Build the unified binary (requires Rust 1.85+)
+# Build the unified MCP binary (requires Rust 1.85+)
 cargo build --release -p cortex-mcp
 
 # Binary will be at:
 ./target/release/cortex-mcp
 ```
 
-### 1.1 Build Apps From Root (No `cd`)
+### 1.1 Build & Install macOS Apps (No `cd`)
+
+> **Important:** `cargo build --release -p cortex_daemon` only produces a raw CLI binary,
+> **not** a `.app` bundle. Always use `cargo tauri-daemon` to produce the installable bundle.
 
 ```bash
-# Build CortexSync Tauri desktop app bundle (.app)
-cargo tauri-sync
+# Build CortexDaemon .app bundle (system tray, manages cortex-sync + cortex-proxy)
+cargo tauri-daemon           # or the backward-compat alias: cargo tauri-sync
 
-# Install CortexSync.app to /Applications and launch it
-./scripts/install_cortexsync_macos.sh
+# Install CortexDaemon.app to /Applications and launch it
+./scripts/install_cortexdaemon_macos.sh
 
-# (Optional) Compile-only (no .app bundle)
-cargo tauri-sync-dev
+# Build + install in one step
+./scripts/build_cortexdaemon_macos.sh --install
 
 # Build CortexStudio Tauri desktop app
 cargo studio
 
-# Build CortexStudio macOS bundle (.app)
-./scripts/build_cortexstudio_macos.sh
-
 # Install cortex-studio.app to /Applications and launch it
 ./scripts/install_cortexstudio_macos.sh
-
-# (Optional) Compile-only CortexStudio desktop binary
-cargo studio-dev
 
 # One-command release setup (build + install both apps)
 ./scripts/setup_macos_apps.sh
 ```
 
-`cargo tauri-daemon` (or `cargo tauri-sync`) outputs the macOS bundle at:
+`cargo tauri-daemon` outputs the macOS bundle at:
 
 - `target/release/bundle/macos/CortexDaemon.app`
 
-> Note: Cargo does not support `cargo build tauri-daemon` or `cargo build studio`.
-> Use the root aliases above: `cargo tauri-daemon` and `cargo studio`.
+> **Build time:** ~8-15 min cold (first build), ~1-2 min warm (sccache).
+> **Speed tip:** Add Terminal.app to **System Settings → Privacy & Security → Developer Tools**
+> to disable XProtect scanning of new binaries — saves ~1-4 min per build on macOS.
 
 Runtime separation note:
 
@@ -275,16 +273,18 @@ Edit DDL (`CREATE TABLE` etc.) in massive SQL dump files without loading the ful
 Run SQL against CSV/JSONL/Parquet files on disk via DuckDB. Fast discovery and mutations at low token cost.
 
 #### `cortex_act_shell_exec`
-Run a shell command synchronously and return stdout/stderr. Hard 10-second timeout. For long-running processes use `cortex_act_run_async` instead.
+Run a shell command synchronously and return stdout/stderr. Default 30-second timeout; set `timeout_secs` for longer commands. Use `cortex_job_manager(action=start)` for anything that may take more than 30 seconds.
 
-#### `cortex_act_run_async`
-Run a shell command as a background job. Returns immediately with a `job_id`. Poll with `cortex_check_job`. Use for builds, servers, or any command that may exceed 10 seconds.
+#### `cortex_job_manager`
+Manage background shell jobs (builds, servers, long scripts).
 
-#### `cortex_check_job`
-Poll a background job (from `cortex_act_run_async`). Returns status (`running`/`done`/`failed`), exit code, duration, and last 20 lines of output.
-
-#### `cortex_kill_job`
-Terminate a background job by ID (SIGTERM). No-op if the job already finished.
+| Action | Purpose |
+|---|---|
+| `start` | Launch command in background; returns `job_id` immediately |
+| `poll` | Check status, exit code, last N log lines |
+| `logs` | Read full or tail of job log (`tail_n=0` for all) |
+| `list` | List all tracked jobs (newest first) |
+| `kill` | Send SIGTERM to a running job |
 
 #### `cortex_act_batch_execute`
 Execute an array of ANY Cortex tool calls in a single round-trip. Mix AST, Act, and Mesh operations freely. More efficient than sequential calls.
@@ -328,8 +328,8 @@ Dispatch any Cortex MCP tool call into another project's context. Runs in-proces
 | Edit JSON / YAML / TOML config | `cortex_act_edit_data_graph` |
 | Edit `.env` key | `cortex_patch_file` (env) |
 | Edit Markdown section | `cortex_patch_file` (docs) or `cortex_act_edit_markup` |
-| Run a quick shell command | `cortex_act_shell_exec` |
-| Run a long build / server | `cortex_act_run_async` + `cortex_check_job` |
+| Run a quick shell command (≤30s) | `cortex_act_shell_exec` |
+| Run a long build / server | `cortex_job_manager(action=start)` → `poll`/`logs` |
 | SQL over CSV/Parquet | `cortex_act_duckdb_query` |
 | Batch multiple edits | `cortex_act_batch_execute` |
 | Check compiler errors | `run_diagnostics` |
@@ -385,14 +385,14 @@ cargo fix --workspace
 ### App Builds (Root Aliases)
 
 ```bash
-# CortexSync Tauri desktop app bundle (.app)
-cargo tauri-sync
+# CortexDaemon Tauri .app bundle (DO NOT use cargo build -p cortex_daemon for bundling)
+cargo tauri-daemon           # or: cargo tauri-sync (backward-compat alias)
 
-# Install app to /Applications
-./scripts/install_cortexsync_macos.sh
+# Install CortexDaemon.app to /Applications and launch
+./scripts/install_cortexdaemon_macos.sh
 
-# Compile-only CortexSync desktop binary
-cargo tauri-sync-dev
+# Build + install CortexDaemon in one shot
+./scripts/build_cortexdaemon_macos.sh --install
 
 # CortexStudio Tauri desktop app
 cargo studio
@@ -403,8 +403,9 @@ cargo studio
 # Install CortexStudio app to /Applications
 ./scripts/install_cortexstudio_macos.sh
 
-# Compile-only CortexStudio desktop binary
-cargo studio-dev
+# Compile-only (no bundle) — for fast iteration
+cargo tauri-daemon-dev       # CortexDaemon
+cargo studio-dev             # CortexStudio
 
 # Build + install both apps on macOS
 ./scripts/setup_macos_apps.sh
