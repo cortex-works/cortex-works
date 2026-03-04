@@ -270,6 +270,9 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
     // ── Router ────────────────────────────────────────────────────────────
     let app = Router::new()
         .route("/v1/chat/completions", post(handle_completion))
+        // Direct local inference — no cloud forwarding.  Used by cortex_prompt_compressor
+        // and cortex_respond MCP tools so they can run without an external LLM.
+        .route("/v1/local/chat/completions", post(handle_local_completion))
         .route("/v1/proxy/metrics", get(handle_proxy_metrics))
         .with_state(state);
 
@@ -317,7 +320,75 @@ async fn handle_proxy_metrics(State(state): State<Arc<AppState>>) -> impl IntoRe
     Json(snapshot_metrics(&state.metrics))
 }
 
-// ── POST /v1/chat/completions ─────────────────────────────────────────────────
+// ── POST /v1/local/chat/completions ──────────────────────────────────────────
+
+/// Direct local inference via the embedded llama-cpp model.
+/// Accepts OpenAI-format messages (system + user), runs the embedded model,
+/// and returns a standard (non-streaming) completions response.
+///
+/// **No cloud forwarding.** Intended for `cortex_prompt_compressor` and
+/// `cortex_respond` MCP tools which need local inference without a cloud hop.
+async fn handle_local_completion(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+
+    let system_prompt: String = messages
+        .iter()
+        .filter(|m| m["role"].as_str() == Some("system"))
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let user_text = messages
+        .iter()
+        .rfind(|m| m["role"].as_str() == Some("user"))
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or("")
+        .to_string();
+
+    if user_text.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": {
+                    "message": "no user message found in messages array",
+                    "type": "invalid_request_error"
+                }
+            })),
+        )
+            .into_response();
+    }
+
+    let max_tokens = body["max_tokens"].as_u64().unwrap_or(512) as u32;
+
+    match state
+        .engine
+        .infer(&system_prompt, &user_text, max_tokens)
+        .await
+    {
+        Ok(content) => Json(json!({
+            "object": "chat.completion",
+            "model": "embedded",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": content },
+                "finish_reason": "stop"
+            }]
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": { "message": e, "type": "local_engine_error" }
+            })),
+        )
+            .into_response(),
+    }
+}
+
+
 
 async fn handle_completion(
     State(state): State<Arc<AppState>>,
