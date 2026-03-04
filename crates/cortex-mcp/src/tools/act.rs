@@ -1,56 +1,54 @@
-//! cortex-act tool schemas and name registry.
+//! cortex-act tool schemas for the unified tool registry.
 //!
-//! Schemas are kept here (not in the library crate) so the library stays
-//! focused on dispatch logic. `cortex-mcp` is the single source of truth
-//! for the public MCP tool surface.
+//! Schemas and handlers are co-located in [`register_tools`] — no separate
+//! `TOOL_NAMES` const array.  `cortex-mcp` remains the single source of
+//! truth for the public MCP tool surface.
 
 use serde_json::{Value, json};
+use super::registry::{CortexTool, ToolHandler};
 
-/// Every cortex-act tool name, used to route incoming `tools/call` requests.
-pub const TOOL_NAMES: &[&str] = &[
-    "cortex_act_edit_ast",
-    // FS god — replaces cortex_write_file + cortex_patch_file (compat shims kept in dispatch)
-    "cortex_fs_manage",
-    // Job manager — replaces cortex_act_run_async / cortex_check_job / cortex_kill_job
-    "cortex_job_manager",
-    "cortex_act_edit_data_graph",
-    "cortex_act_edit_markup",
-    "cortex_act_sql_surgery",
-    "cortex_act_shell_exec",
-    "cortex_act_batch_execute",
-    "cortex_memory_retriever",
-    "cortex_semantic_code_search",
-    "cortex_search_exact",
-    "cortex_learn_rule",
-    "cortex_mcp_hot_reload",
-    "cortex_lsp_hover",
-    "cortex_lsp_goto_def",
-    "cortex_test_runner",
-    // Self-review mechanism
-    "cortex_review_diff",
-    // Second Brain — upsert-capable vector checkpoint system
-    "cortex_save_checkpoint",
-    "cortex_search_checkpoint",
-    // Pre-flight prompt compressor — dispatched in mod.rs before TOOL_NAMES check
-    // so it never reaches cortex_act::execute_single, but is listed here for schema
-    // completeness and batch-execute routing correctness.
-    "cortex_prompt_compressor",
-    // Headless output router — the ONLY valid channel for the cloud LLM's final reply.
-    // Dispatched in mod.rs before TOOL_NAMES check.
-    "cortex_respond",
-    // Unlisted compat shims (still dispatched but not advertised):
-    // cortex_write_file, cortex_patch_file,
-    // cortex_act_run_async, cortex_check_job, cortex_kill_job
-    // cortex_mcp_hot_reload (deprecated alias handled by cortex-act dispatch)
-];
+/// Synchronous handler shared by all cortex-act tools.
+fn act_handler(name: &str, args: &Value) -> Result<String, String> {
+    cortex_act::act::dispatch::execute_single(name, args)
+}
 
-/// Full MCP tool schema for all cortex-act tools.
-pub fn tools() -> Vec<Value> {
+/// Return all cortex-act tool registry entries (schema + handler + gate flags).
+///
+/// Replaces the old fragmented `pub const TOOL_NAMES` + `pub fn tools()` split.
+pub fn register_tools() -> Vec<CortexTool> {
+    /// Tools that require the mutation gate to be unlocked before executing.
+    const MUTATION_TOOLS: &[&str] = &[
+        "cortex_act_edit_ast",
+        "cortex_act_edit_data_graph",
+        "cortex_act_edit_markup",
+        "cortex_act_sql_surgery",
+        "cortex_fs_manage",
+        "cortex_act_shell_exec",
+        "cortex_job_manager",
+    ];
+
+    act_schemas()
+        .into_iter()
+        .map(|schema| {
+            let name = schema["name"].as_str().unwrap_or("").to_string();
+            CortexTool {
+                is_rules_reader: name == "cortex_memory_retriever",
+                is_mutation: MUTATION_TOOLS.contains(&name.as_str()),
+                handler: ToolHandler::Sync(act_handler),
+                schema,
+                name,
+            }
+        })
+        .collect()
+}
+
+/// Full MCP tool schema for all cortex-act tools (private; consumed by [`register_tools`]).
+fn act_schemas() -> Vec<Value> {
     vec![
         // ── AST Semantic Patcher ──────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_ast",
-            "description": "Replace or delete a named symbol (function/class/struct) in any source file. Targets by name, not line number — never by line number. Use cortex_code_explorer map_overview to discover symbol names first. Warning: 'target: Name' may match only the struct and leave the impl block behind. To avoid ambiguity when replacing or deleting, use explicit kinds like 'struct:Name' or 'impl:Name'.",
+            "description": "Edit Rust/TS/Python by symbol name — never by line number. Target format: 'kind:Name' e.g. 'struct:Foo', 'function:login'. Discover names first with cortex_code_explorer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -77,7 +75,7 @@ pub fn tools() -> Vec<Value> {
         // ── Async Job Manager ─────────────────────────────────────────────
         json!({
             "name": "cortex_job_manager",
-            "description": "Manage long-running background jobs. action=start: run a shell command asynchronously and return job_id immediately. action=poll: check status/output of a running job (returns status, exit_code, log_tail). action=kill: send SIGTERM to terminate a job.",
+            "description": "Start/poll/kill background shell jobs. action=start returns job_id immediately; poll checks output; kill sends SIGTERM.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -93,7 +91,7 @@ pub fn tools() -> Vec<Value> {
         // ── Data Graph Editor ─────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_data_graph",
-            "description": "Surgical, comment-preserving edits for JSON, YAML, and TOML using Tree-sitter and JSONPath. This is the EXCLUSIVE tool for structural config edits — use it for any .json, .yaml, or .toml file instead of cortex_patch_file.",
+            "description": "Surgical JSON/YAML/TOML edits via JSONPath. Comment-preserving Tree-sitter parser. Target: '$.key[0].nested'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -117,7 +115,7 @@ pub fn tools() -> Vec<Value> {
         // ── Markup Editor ─────────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_markup",
-            "description": "Surgical, structural edits for Markdown, HTML, and XML. Targeted by heading name, element index, or tag/id. Actions: replace (swap entire section/node), delete (remove section/node), insert_before (inject content immediately before the target node without disturbing it), insert_after (inject content immediately after the heading line — preserves the section body).",
+            "description": "Surgical Markdown/HTML/XML edits by heading/tag/id. Target: 'heading:Setup', 'tag:div', 'id:app'. Actions: replace, delete, insert_before, insert_after.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -145,7 +143,7 @@ pub fn tools() -> Vec<Value> {
         // ── SQL Surgery ───────────────────────────────────────────────────
         json!({
             "name": "cortex_act_sql_surgery",
-            "description": "Edit DDL (CREATE TABLE etc.) in massive SQL dumps without loading the full file. Targeted by statement type and name.",
+            "description": "Edit DDL in SQL files by statement type+name. Target: 'create_table:users'. Works on massive dumps without full load.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -170,7 +168,7 @@ pub fn tools() -> Vec<Value> {
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run a shell command synchronously and return stdout/stderr. Hard timeout default 10 s. Set run_diagnostics=true to auto-run compiler checks (cargo/tsc/go/mvn) based on manifest. For long-running builds use cortex_job_manager instead.",
+            "description": "Run shell command synchronously (10s timeout). Set run_diagnostics=true to auto-run cargo/tsc/go build check from manifest.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -184,7 +182,7 @@ pub fn tools() -> Vec<Value> {
         // ── Batch Execute (Meta-Tool) ─────────────────────────────────────
         json!({
             "name": "cortex_act_batch_execute",
-            "description": "Execute an array of ANY Cortex tool calls in a single round-trip — mix AST, Act, and Mesh tools freely. Each operation specifies a tool_name and its parameters. Results are collected per-operation — one failure does not abort the rest.",
+            "description": "Execute multiple Cortex tools in one round-trip. Mix any tool types freely. Failures are isolated per-operation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -207,7 +205,7 @@ pub fn tools() -> Vec<Value> {
         // ── Memory Retriever ───────────────────────────────────────────
         json!({
             "name": "cortex_memory_retriever",
-            "description": "Search past agent decisions in global memory (semantic + keyword hybrid). Call BEFORE any research or exploration — the answer may already be cached. Returns ranked entries: intent, decision, tags, files_touched.",
+            "description": "Semantic+keyword search over past task decisions. Returns intent, decision, tags, files_touched. Also unlocks the mutation gate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -224,7 +222,7 @@ pub fn tools() -> Vec<Value> {
         // ── Semantic Code Search ───────────────────────────────────────
         json!({
             "name": "cortex_semantic_code_search",
-            "description": "Find the most relevant indexed source-code symbols (functions, structs, classes, etc.) using vector ANN search over the `code_nodes` LanceDB table built by the cortex-sync background indexer. Use this INSTEAD of grep when you need to locate code by concept rather than exact name. cortex-sync must be running for results to appear.",
+            "description": "Vector search for functions/structs/classes by concept (e.g. 'auth middleware'). Requires cortex-sync running. Use for meaning-based lookup; use cortex_search_exact for literal strings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -240,7 +238,7 @@ pub fn tools() -> Vec<Value> {
         // ── Exact / Ripgrep-style Search ──────────────────────────────
         json!({
             "name": "cortex_search_exact",
-            "description": "Deterministic regex search over source files using the same ignore-aware walker as ripgrep. Use for exact variable names, import paths, error codes, or any literal string that vector search would miss. Returns file paths and 1-based line numbers for every match.",
+            "description": "Regex search over source files (ripgrep-style, ignore-aware). Returns file paths and 1-based line numbers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -254,7 +252,7 @@ pub fn tools() -> Vec<Value> {
         // ── Self-Evolution: Learn Rule ─────────────────────────────────────
         json!({
             "name": "cortex_learn_rule",
-            "description": "Persist a newly discovered constraint or best-practice rule into the agent_rules LanceDB table. Rules are injected at every session start via cortex://rules/active, making them permanent without manual file edits. Use this when you discover a project-specific pattern, forbidden approach, or hard architectural constraint.",
+            "description": "Save a project constraint or best-practice to agent_rules DB. Injected at every session start via cortex://rules/active.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -268,7 +266,7 @@ pub fn tools() -> Vec<Value> {
         // ── Seamless Rebirth: MCP Worker Hot Reload ───────────────────────
         json!({
             "name": "cortex_mcp_hot_reload",
-            "description": "Trigger the Seamless Rebirth protocol: (1) writes success response, (2) exits worker with code 42 so the supervisor restarts it, (3) new binary auto-emits notifications/tools/list_changed on boot so the IDE refreshes its tool cache. Call this after `cargo build --release -p cortex-mcp` finishes.",
+            "description": "Restart the MCP worker to load a newly built binary. Worker exits 42 → supervisor respawns → IDE refreshes tool cache.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -279,7 +277,7 @@ pub fn tools() -> Vec<Value> {
         // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Safe FS operations (write, patch, mkdir, delete, rename, move, copy). ALWAYS use this instead of shell commands. For operations like delete/mkdir/copy/move, you MUST provide an array of 'paths' to process multiple items in a single turn. For write/patch, provide the primary file in paths[0]. Auto-fires Vector DB tombstones to keep code_nodes index in sync.",
+            "description": "Write, delete, rename, move, or copy files/directories. Use 'paths' array for bulk ops. Auto-updates vector DB index.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -298,7 +296,7 @@ pub fn tools() -> Vec<Value> {
         // ── LSP Hover ─────────────────────────────────────────────────────
         json!({
             "name": "cortex_lsp_hover",
-            "description": "Query the Language Server for hover information (inferred type, doc-comment, signature) at a specific source position. Bridges the AST structural view with live LSP type inference — use this when you need to know what type a variable is, or what methods are available on it.\n\nRequires the appropriate LSP server to be installed and in $PATH:\n- Rust → `rust-analyzer`\n- Python → `pyright-langserver`\n- TypeScript/JavaScript → `typescript-language-server`\n- Go → `gopls`\n\nTIP: Use `cortex_symbol_analyzer action=read_source` first to find the exact line/character of the symbol you want to inspect.",
+            "description": "LSP hover: get inferred type, doc-comment, or signature at a file position. Requires rust-analyzer / pyright / tsserver / gopls in PATH.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -312,7 +310,7 @@ pub fn tools() -> Vec<Value> {
         // ── LSP Go-To-Definition ──────────────────────────────────────────
         json!({
             "name": "cortex_lsp_goto_def",
-            "description": "Ask the Language Server where a symbol at a given position is defined. Returns `file:line:col` (1-based display). Useful for tracing call chains across crate boundaries without guessing import paths.\n\nSame LSP server requirements as `cortex_lsp_hover`.",
+            "description": "LSP go-to-definition: returns file:line:col of the symbol at the given position. Same LSP server requirements as cortex_lsp_hover.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -326,7 +324,7 @@ pub fn tools() -> Vec<Value> {
         // ── TDD Test Runner ────────────────────────────────────
         json!({
             "name": "cortex_test_runner",
-            "description": "Run a test command (e.g. 'cargo test', 'jest'). Strips ANSI noise and returns clean JSON with ONLY the assertion failures. Ideal for TDD.",
+            "description": "Run tests and return only assertion failures as clean JSON. Strips ANSI noise.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -340,7 +338,7 @@ pub fn tools() -> Vec<Value> {
         // ── Self-Review Diff ──────────────────────────────────────
         json!({
             "name": "cortex_review_diff",
-            "description": "Run `git diff` and parse the output into a compact, AI-readable JSON structure. Context lines are stripped — only added (+), removed (-), and hunk (@@ ) lines are kept. This saves ~70% of tokens vs raw diff. Use BEFORE every `git commit` to catch unintended changes, debug logs, or formatting noise.\n\nReturns: { truncated, total_diff_lines, files: [{ file, changes: [{ type, line, content }] }] }",
+            "description": "Run git diff, return token-efficient JSON (only +/-/@@ lines, ~70% fewer tokens than raw diff). Use before committing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -352,7 +350,7 @@ pub fn tools() -> Vec<Value> {
         // ── Second Brain — Vector Checkpoint System ───────────────
         json!({
             "name": "cortex_save_checkpoint",
-            "description": "Upsert a named logic blueprint into the isolated `agent_checkpoints` vector table. If a checkpoint with the same `concept_key` exists it is deleted before insertion (no stale blueprints). Use to crystallise complex logic flows, configs, or architecture so they can be recalled instantly.",
+            "description": "Save a logic blueprint (architecture, flow, config) to the checkpoints vector table by concept_key for instant recall.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -365,7 +363,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "cortex_search_checkpoint",
-            "description": "Vector ANN search over the isolated `agent_checkpoints` table. Returns matching blueprints with `concept_key`, `core_logic`, and `tags`. Falls back to keyword LIKE search when the embedding model is unavailable.",
+            "description": "Find a saved logic blueprint by natural-language description. Returns concept_key + core_logic + tags.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -378,7 +376,7 @@ pub fn tools() -> Vec<Value> {
         // ── Local Brain Gateway — Pre-flight Prompt Compressor ────────────────────
         json!({
             "name": "cortex_prompt_compressor",
-            "description": "Send a verbose or non-English user prompt to the configured LOCAL/fast LLM and get back a dense 'Robot Language' (telegraphic developer shorthand) payload. Resolves the 'local' profile first, then falls back to the active profile.\n\nOutput lines:\n[FILE]: paths or N/A\n[ACT]: imperative action\n[LOGIC]: constraints / acceptance criteria\n[CONTEXT]: extra facts",
+            "description": "Compress verbose or non-English prompts to dense Robot Language via the local LLM. Output: [FILE]/[ACT]/[LOGIC]/[CONTEXT].",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -393,7 +391,7 @@ pub fn tools() -> Vec<Value> {
         // ── Headless Output Router ────────────────────────────────────────────────
         json!({
             "name": "cortex_respond",
-            "description": "MANDATORY final-output tool. The Cloud LLM is FORBIDDEN from replying via standard chat. It MUST deliver its final answer ONLY by calling this tool with a dense Robot Language payload. The payload is translated to natural Thai + Markdown by the local LLM and returned as the user-visible response. Any direct chat output is a system failure.",
+            "description": "Deliver final answer to user via local LLM translation. Payload format: [ACT]/[FILE]/[LOGIC]/[SUMMARY]. Direct chat output bypasses this and is a system failure.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

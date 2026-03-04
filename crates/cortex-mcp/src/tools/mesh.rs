@@ -1,20 +1,41 @@
-//! cortex-mesh tool schemas and name registry.
+//! cortex-mesh tool schemas for the unified tool registry.
+//!
+//! Schemas and handlers co-located in [`register_tools`] — no separate
+//! `TOOL_NAMES` const array.
 
 use serde_json::{Value, json};
+use super::registry::{CortexTool, ToolHandler};
 
-/// Every cortex-mesh tool name.
-pub const TOOL_NAMES: &[&str] = &[
-    "cortex_mesh_manage_map",
-    "cortex_mesh_cross_read_interface",
-    "cortex_mesh_remote_tool_call",
-];
+/// Synchronous handler shared by all cortex-mesh tools.
+fn mesh_handler(name: &str, args: &Value) -> Result<String, String> {
+    cortex_mesh::dispatch(name, args)
+}
 
-/// Full MCP tool schema for all cortex-mesh tools.
-pub fn tools() -> Vec<Value> {
+/// Return all cortex-mesh tool registry entries (schema + handler + gate flags).
+///
+/// Replaces the old `pub const TOOL_NAMES` + `pub fn tools()` split.
+pub fn register_tools() -> Vec<CortexTool> {
+    mesh_schemas()
+        .into_iter()
+        .map(|schema| {
+            let name = schema["name"].as_str().unwrap_or("").to_string();
+            CortexTool {
+                is_rules_reader: false,
+                is_mutation: false,
+                handler: ToolHandler::Sync(mesh_handler),
+                schema,
+                name,
+            }
+        })
+        .collect()
+}
+
+/// Full MCP tool schema for all cortex-mesh tools (private; consumed by [`register_tools`]).
+fn mesh_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "cortex_mesh_manage_map",
-            "description": "Manage the Cortex Mesh project map with one tool. Actions: discover (scan projects), track (manually register one project), refresh (prune + re-scan).",
+            "description": "Discover, register, or refresh the multi-repo project map. action=discover scans a dir; track adds single path; refresh prunes+rescans.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -42,7 +63,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "cortex_mesh_cross_read_interface",
-            "description": "Peek into another project's public API without opening it in the IDE. Extracts public signatures from Rust (`pub` items) and Go (exported symbols) source files, stripping internal logic to save tokens.",
+            "description": "Read public API signatures (Rust pub / Go exported) from a file in another project without opening it in the IDE.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -60,7 +81,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "cortex_mesh_remote_tool_call",
-            "description": "Execute ANY Cortex tool natively against a remote project by injecting its workspace root. Zero IPC overhead — runs in-process with the target project's context. Use for cross-project exploration, diagnostics, or memory retrieval without switching workspaces.",
+            "description": "Execute any Cortex tool against a different project by injecting its repoPath. Cross-project reads, edits, and diagnostics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
