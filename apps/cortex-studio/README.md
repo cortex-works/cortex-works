@@ -27,6 +27,15 @@ bun run tauri dev
 
 ```
 
+## Runtime Rule Contract (Mar 2026)
+
+`Cortex Studio` Rules Engine now follows strict runtime enforcement:
+
+* **DB-only active rules:** runtime rules are sourced from Cortex DB (`agent_rules`) and are no longer read from fallback local files.
+* **Mutation gate:** tools that modify code/files are blocked until at least one rules-read path succeeds (`cortex_memory_retriever`, `cortex_get_rules`, or resource `cortex://rules/active`).
+* **Pointer-only compile output:** compile action writes lightweight bootloader/pointer instructions, not full expanded rule payloads.
+* **Headless responder path:** standardized output flow is available via `cortex_respond` for strict non-chat execution contexts.
+
 ## Currently Available Features
 
 *   **Memory Timeline View:** Visualizes tracked AI Agent interactions, parsed tool calls, and architecture decisions across all active workspaces.

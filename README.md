@@ -1,13 +1,14 @@
 # cortex-works
 
 **The unified AI-native code intelligence monorepo.**  
-A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** covering code analysis, surgical editing, shell execution, and cross-project mesh operations. Connect it once to any MCP-compatible IDE and your AI agent gains a full engineering tool-suite over your entire codebase.
+A single ARM64 binary — `cortex-mcp` — exposing a live MCP tool catalog covering code analysis, surgical editing, shell execution, and cross-project mesh operations. Connect it once to any MCP-compatible IDE and your AI agent gains a full engineering tool-suite over your entire codebase.
 
 ---
 
 ## Features
 
-- Single 54 MB ARM64 binary exposing 26 MCP tools over STDIO
+- Single ARM64 binary exposing a live MCP tool catalog over STDIO
+- End-to-end agent toolchain that can reduce token usage from typical IDE-native tool flows by ~50–80% (workload-dependent)
 - AST-level code intelligence (map, slice, symbol analysis, blast-radius)
 - Surgical editing by symbol name — immune to line-number drift
 - Cross-project Mesh routing for multi-repo agent workflows
@@ -22,7 +23,7 @@ A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** c
 ```
 ┌─────────────────────────────────────────────────────────┐
 │                    cortex-mcp  (Gateway)                │
-│             Single binary · 26 MCP tools · STDIO        │
+│           Single binary · MCP tools/list · STDIO        │
 └───────┬──────────────────┬─────────────────┬────────────┘
         │                  │                 │
    ┌────▼────┐        ┌────▼────┐      ┌────▼────┐
@@ -45,7 +46,7 @@ A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** c
 
 | Crate | Role | Key Capability |
 |---|---|---|
-| `cortex-mcp` | Gateway | Unified STDIO MCP server — all 26 tools |
+| `cortex-mcp` | Gateway | Unified STDIO MCP server — live tool catalog |
 | `cortex-ast` | Eyes | AST parsing, symbol analysis, semantic search, memory |
 | `cortex-act` | Hands | File editing, shell execution, DuckDB queries |
 | `cortex-mesh` | Router | Cross-project exploration and remote tool dispatch |
@@ -55,12 +56,6 @@ A single 54 MB ARM64 binary — `cortex-mcp` — that exposes **26 MCP tools** c
 ---
 
 ## Quick Start
-
-QA Auto-Insert Test Passed.
-
-
-QA Auto-Insert Test Passed.
-
 
 ### 1. Build
 
@@ -75,6 +70,47 @@ cargo build --release -p cortex-mcp
 # Binary will be at:
 ./target/release/cortex-mcp
 ```
+
+### 1.1 Build Apps From Root (No `cd`)
+
+```bash
+# Build CortexSync Tauri desktop app bundle (.app)
+cargo tauri-sync
+
+# Install CortexSync.app to /Applications and launch it
+./scripts/install_cortexsync_macos.sh
+
+# (Optional) Compile-only (no .app bundle)
+cargo tauri-sync-dev
+
+# Build CortexStudio Tauri desktop app
+cargo studio
+
+# Build CortexStudio macOS bundle (.app)
+./scripts/build_cortexstudio_macos.sh
+
+# Install cortex-studio.app to /Applications and launch it
+./scripts/install_cortexstudio_macos.sh
+
+# (Optional) Compile-only CortexStudio desktop binary
+cargo studio-dev
+
+# One-command release setup (build + install both apps)
+./scripts/setup_macos_apps.sh
+```
+
+`cargo tauri-sync` outputs the macOS bundle at one of these locations:
+
+- `target/release/bundle/macos/CortexSync.app`
+- `crates/cortex-sync/src-tauri/target/release/bundle/macos/CortexSync.app`
+
+> Note: Cargo does not support `cargo build tauri-sync` or `cargo build studio`.
+> Use the root aliases above: `cargo tauri-sync` and `cargo studio`.
+
+Runtime separation note:
+
+- `cortex-studio` does **not** auto-start embedded `cortex-sync` daemon by default.
+- Enable embedded mode only when explicitly needed: `CORTEX_STUDIO_EMBED_SYNC=1 cargo studio`.
 
 ### 2. Connect to your IDE
 
@@ -131,7 +167,21 @@ Add a `proxy` block in `.cortex_llm_config.json` (project-local) or `~/.cortex/l
 
 ---
 
-## All 26 MCP Tools
+## MCP Tools (Live Catalog)
+
+Tool availability evolves by release. Use `tools/list` from your MCP client for the authoritative runtime catalog.
+
+---
+
+## Strict Rule Gate (Current Runtime)
+
+- **DB-only rule authority:** active rules are read from Cortex DB.
+- **Modification gate:** mutation tools are blocked until rules are read at least once in the session.
+- **Gate unlock (OR):** any one successful action unlocks mutation tools:
+  1. `cortex_memory_retriever`
+  2. `cortex_get_rules`
+  3. resource read `cortex://rules/active`
+- **Pointer-only rule files:** generated IDE rule files contain strict DB pointer directives, not embedded long rule payloads.
 
 ### 🧠 AST — Code Intelligence (11 tools)
 
@@ -333,6 +383,34 @@ cargo check --workspace
 cargo fix --workspace
 ```
 
+### App Builds (Root Aliases)
+
+```bash
+# CortexSync Tauri desktop app bundle (.app)
+cargo tauri-sync
+
+# Install app to /Applications
+./scripts/install_cortexsync_macos.sh
+
+# Compile-only CortexSync desktop binary
+cargo tauri-sync-dev
+
+# CortexStudio Tauri desktop app
+cargo studio
+
+# Build CortexStudio macOS bundle
+./scripts/build_cortexstudio_macos.sh
+
+# Install CortexStudio app to /Applications
+./scripts/install_cortexstudio_macos.sh
+
+# Compile-only CortexStudio desktop binary
+cargo studio-dev
+
+# Build + install both apps on macOS
+./scripts/setup_macos_apps.sh
+```
+
 ### Workspace Structure
 
 ```
@@ -357,6 +435,14 @@ cortex-works/
 - **Rust** 1.85+ (`rustup update stable`)
 - **macOS** ARM64 (primary) / Linux x86_64 (supported)
 - No external runtime dependencies — SQLite and DuckDB are statically linked
+
+---
+
+## Full Project Documentation
+
+For full project-level documentation (architecture, crate map, binaries, configs, ports, data paths, build/run matrix, and operational workflows), see:
+
+- [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md)
 
 ---
 

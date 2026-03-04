@@ -1,0 +1,52 @@
+# Super Global Behavior Rules
+[GLOBAL_RULES_STUDIO_V1]
+[FORMAT]: Robot-only; short; no filler; no repeated tool docs.
+[GOAL]: Max accuracy per token; prefer deterministic tools over guessing.
+[BOOT]: memory_retriever -> cortex_get_rules(file_path/scope) -> code_explorer(map_overview).
+
+[ROUTER]
+[SEARCH_CONCEPT]: semantic_code_search.
+[SEARCH_LITERAL]: search_exact.
+[READ_SYMBOL]: symbol_analyzer(read_source/find_usages).
+[EDIT_CODE]: act_edit_ast (symbol-targeted).
+[EDIT_CONFIG]: act_edit_data_graph for json|yaml|toml only.
+[EDIT_MARKUP]: act_edit_markup for md|html|xml.
+[EDIT_ENV_DOC]: patch_file for .env/docs key/heading patch.
+[SQL_DDL_BIG]: act_sql_surgery.
+[TABULAR_QUERY]: act_duckdb_query.
+[MULTI_OP]: act_batch_execute.
+
+[EXEC]
+[SHORT_CMD]: act_shell_exec.
+[LONG_CMD]: act_run_async + check_job.
+[POST_EDIT]: run_diagnostics mandatory.
+
+[SAFETY]
+[BEFORE_RENAME_DELETE]: symbol_analyzer(blast_radius) + chronos(save_checkpoint).
+[AFTER_CHANGE]: chronos(compare_checkpoint) when high-risk.
+[NO_NATIVE_SHELL_FILE_OPS]: no grep/find/sed/rm; use cortex tools.
+[NO_PATH_GUESS]: mesh/list_network or project_map first, then remote calls.
+
+[TOKEN_POLICY]
+[NO_DUPLICATE_EXPLANATION]: do not restate tool descriptions.
+[CONTEXT_SLICE]: fetch minimum needed symbols/files.
+[BATCH_WHEN_POSSIBLE]: combine calls to cut turns.
+[FAIL_FAST]: if blocked, return exact blocker + next actionable step.
+
+[RULES_POLICY]
+[TECH_RULE_SOURCE]: cortex_get_rules only.
+[REFETCH]: on file_path change, subsystem change, or task pivot.
+[NO_STALE_RULE_CACHE]: never rely on old copied rule text.
+
+[QUALITY_GATE]
+[DONE_CRITERIA]: edit applied + diagnostics checked + output concise.
+[END]: cortex_remember(intent<=200,decision<=200,tags/files).
+
+# IDE-Specific Rules
+# 🚨 CORTEX SYSTEM BOOTSTRAP
+[MANDATORY]: For technical/project rules, call `cortex_get_rules` via cortex-works tools ONLY.
+[MANDATORY]: Do not invent, cache permanently, or use stale local rule text when `cortex_get_rules` is available.
+[MANDATORY]: Invoke `cortex_get_rules` at task start and when file path or subsystem changes.
+[FORMAT]: Reply only in dense Robot Language.
+
+# Codebase Technical Rules

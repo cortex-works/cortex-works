@@ -66,6 +66,13 @@ Together they eliminate the need for massive static `.cursorrules` files by prov
              +- cortex_remember          (writes back to /api/remember)
 ```
 
+### Rule Runtime Contract (Mar 2026)
+
+* **DB-only active rules:** runtime rule payloads are resolved from Cortex DB (`agent_rules`) instead of local fallback files.
+* **Bootstrap payload from DB:** bootloader/bootstrap text is loaded from DB scope (`bootstrap_payload`) and managed as data, not hardcoded constants.
+* **Pointer-only compile strategy:** generated rule files keep compact fetch pointers/bootloader instructions rather than embedding large rule bodies.
+* **Mutation safety gate:** write/mutation tool paths are blocked until a valid rules-read action succeeds at runtime.
+
 ---
 
 ## Features
