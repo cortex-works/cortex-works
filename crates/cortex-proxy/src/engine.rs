@@ -19,8 +19,8 @@ use llama_cpp_2::{
 use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
-const DEFAULT_MODEL_FILE: &str = "qwen3.5-2b-q4_k_m.gguf";
-const DEFAULT_MODEL_URL: &str = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/qwen3.5-2b-q4_k_m.gguf";
+const DEFAULT_MODEL_FILE: &str = "Qwen3-1.7B-Q4_K_M.gguf";
+const DEFAULT_MODEL_URL: &str = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf";
 
 pub struct EmbeddedEngine {
     inner: Arc<Mutex<EngineCore>>,
