@@ -18,10 +18,10 @@ members = [
     "crates/cortex-proxy",        # 🔀 Proxy  — True Middleware: compress + forward LLM calls
     # ── Web Research & Scraping ────────────────────────────────────────────
     "crates/cortex-scout",         # 🌐 Scout  — web fetch / search / deep-research
-    # Tauri shell embedded inside cortex-sync (desktop daemon wrapper)
-    "crates/cortex-sync/src-tauri",
+    # Tauri daemon manager — controls cortex-sync + cortex-proxy from the system tray
+    "apps/cortex-daemon",
     # Cortex-Studio desktop dashboard (Tauri v2 + React)
-    "apps/cortex-studio/src-tauri",
+    "apps/cortex-studio/src-tauri", "todo_cli",
 ]
 
 # ── Shared package metadata ─────────────────────────────────────────────────
@@ -145,6 +145,7 @@ cortex-scout = { path = "crates/cortex-scout" }
 
 # ── Unified release profile ─────────────────────────────────────────────────
 [profile.release]
+panic         = "abort"
 lto           = "thin"
 codegen-units = 1
 strip         = true

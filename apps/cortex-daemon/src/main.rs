@@ -21,8 +21,12 @@ struct Modules(Arc<ModuleFlags>);
 struct DaemonGuard(Arc<Mutex<Option<cortex_sync::DaemonHandle>>>);
 struct Exiting(Arc<AtomicBool>);
 
+/// Tracks a cortex-proxy child process spawned by this tray app.
+/// None = proxy not managed here (may still be running embedded in cortex-mcp).
+struct ProxyChild(Arc<Mutex<Option<std::process::Child>>>);
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Helpers
+// Helpers — sync
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn check_label(label: &str, enabled: bool) -> String {
@@ -66,6 +70,47 @@ fn write_sync_state(running: bool) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Helpers — proxy
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Fast TCP probe — returns the first port in 8080–8089 that has a listener.
+/// Returns None if no proxy is reachable within 50 ms per port.
+fn probe_proxy_port() -> Option<u16> {
+    for port in 8080_u16..8090 {
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            Duration::from_millis(50),
+        )
+        .is_ok()
+        {
+            return Some(port);
+        }
+    }
+    None
+}
+
+/// Returns true if the child process we spawned is still alive.
+/// Cleans up the slot if the child has already exited.
+fn proxy_child_alive(guard: &Arc<Mutex<Option<std::process::Child>>>) -> bool {
+    let mut lock = guard.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = lock.as_mut() {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                *lock = None;
+                false
+            }
+            Ok(None) => true,
+            Err(_) => {
+                *lock = None;
+                false
+            }
+        }
+    } else {
+        false
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // LaunchAgent helpers (macOS only)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -75,7 +120,7 @@ fn launch_agent_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("Library")
         .join("LaunchAgents")
-        .join("com.cortexsync.desktop.plist")
+        .join("com.cortexworks.daemon.plist")
 }
 
 #[cfg(target_os = "macos")]
@@ -86,9 +131,9 @@ fn is_launch_on_login() -> bool {
 #[cfg(target_os = "macos")]
 fn set_launch_on_login(enable: bool) {
     let path = launch_agent_path();
-
     if enable {
-        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/cortex-sync".into());
+        let exe = std::env::current_exe()
+            .unwrap_or_else(|_| "/usr/local/bin/cortex-daemon".into());
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -96,7 +141,7 @@ fn set_launch_on_login(enable: bool) {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.cortexsync.desktop</string>
+    <string>com.cortexworks.daemon</string>
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
@@ -106,9 +151,9 @@ fn set_launch_on_login(enable: bool) {
     <key>KeepAlive</key>
     <false/>
     <key>StandardOutPath</key>
-    <string>/tmp/cortex-sync.log</string>
+    <string>/tmp/cortex-daemon.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/cortex-sync.err</string>
+    <string>/tmp/cortex-daemon.err</string>
 </dict>
 </plist>
 "#,
@@ -118,26 +163,24 @@ fn set_launch_on_login(enable: bool) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Err(e) = std::fs::write(&path, plist) {
-            eprintln!("[cortex_sync_desktop] Failed to write LaunchAgent: {e}");
+            eprintln!("[cortex_daemon] Failed to write LaunchAgent: {e}");
         } else {
-            // Tell launchd to load it immediately.
             let _ = std::process::Command::new("launchctl")
                 .args(["load", "-w", &path.to_string_lossy()])
                 .status();
         }
-    } else {
-        if path.exists() {
-            // Unload first, then delete.
-            let _ = std::process::Command::new("launchctl")
-                .args(["unload", "-w", &path.to_string_lossy()])
-                .status();
-            let _ = std::fs::remove_file(&path);
-        }
+    } else if path.exists() {
+        let _ = std::process::Command::new("launchctl")
+            .args(["unload", "-w", &path.to_string_lossy()])
+            .status();
+        let _ = std::fs::remove_file(&path);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn is_launch_on_login() -> bool { false }
+fn is_launch_on_login() -> bool {
+    false
+}
 #[cfg(not(target_os = "macos"))]
 fn set_launch_on_login(_enable: bool) {}
 
@@ -149,9 +192,30 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let running = app.state::<SyncRunning>().0.load(Ordering::Relaxed);
     let flags = app.state::<Modules>().0.clone();
 
-    let status = if running { "🟢  Running" } else { "🔴  Paused" };
-    let toggle = if running { "Pause Sync" } else { "Resume Sync" };
+    let sync_status = if running { "🟢  Sync Running" } else { "🔴  Sync Paused" };
+    let sync_toggle = if running { "Pause Sync" } else { "Resume Sync" };
     let login_on = is_launch_on_login();
+
+    // ── Proxy status ───────────────────────────────────────────────────────
+    let proxy_child = app.state::<ProxyChild>().0.clone();
+    let our_proxy_running = proxy_child_alive(&proxy_child);
+    let external_proxy_port = probe_proxy_port();
+    let any_proxy_up = our_proxy_running || external_proxy_port.is_some();
+
+    let proxy_status = if any_proxy_up {
+        if let Some(port) = external_proxy_port {
+            format!("🔀  Proxy → http://127.0.0.1:{port}/v1")
+        } else {
+            "🔀  Proxy: Running".into()
+        }
+    } else {
+        "🔀  Proxy: Off".into()
+    };
+    let proxy_toggle_label = if our_proxy_running {
+        "Stop Proxy"
+    } else {
+        "Start Proxy"
+    };
 
     // ── IDE sub-menu ───────────────────────────────────────────────────────
     let ide_sub = SubmenuBuilder::new(app, "IDE Sources")
@@ -228,18 +292,14 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
 
     let menu = MenuBuilder::new(app)
-        // ── Status ──────────────────────────────────────────────────────────
+        // ── Sync status ──────────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
-            app,
-            "status",
-            status,
-            false, // not interactive
-            None::<&str>,
+            app, "sync_status", sync_status, false, None::<&str>,
         )?)
         .separator()
-        // ── Global pause / resume ────────────────────────────────────────────
+        // ── Sync toggle ──────────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
-            app, "toggle", toggle, true, None::<&str>,
+            app, "toggle", sync_toggle, true, None::<&str>,
         )?)
         .separator()
         // ── Memory History ───────────────────────────────────────────────────
@@ -261,6 +321,14 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
             None::<&str>,
         )?)
         .separator()
+        // ── Proxy section ────────────────────────────────────────────────────
+        .item(&tauri::menu::MenuItem::with_id(
+            app, "proxy_status", &proxy_status, false, None::<&str>,
+        )?)
+        .item(&tauri::menu::MenuItem::with_id(
+            app, "proxy_toggle", proxy_toggle_label, true, None::<&str>,
+        )?)
+        .separator()
         // ── Settings / Login ─────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
             app, "settings", "⚙  Open Config Folder…", true, None::<&str>,
@@ -274,17 +342,23 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
         )?)
         .separator()
         .item(&tauri::menu::MenuItem::with_id(
-            app, "quit", "Quit CortexSync", true, None::<&str>,
+            app, "quit", "Quit CortexDaemon", true, None::<&str>,
         )?)
         .build()?;
 
     let tray = app.tray_by_id("main").expect("tray 'main' must exist");
     tray.set_menu(Some(menu))?;
-    tray.set_tooltip(Some(if running {
-        "CortexSync — Running"
+
+    let tooltip = if running && any_proxy_up {
+        "CortexDaemon — Sync + Proxy Running"
+    } else if running {
+        "CortexDaemon — Sync Running"
+    } else if any_proxy_up {
+        "CortexDaemon — Proxy Running"
     } else {
-        "CortexSync — Paused"
-    }))?;
+        "CortexDaemon — Idle"
+    };
+    tray.set_tooltip(Some(tooltip))?;
     Ok(())
 }
 
@@ -300,25 +374,51 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             let now_running = !was;
             write_sync_state(now_running);
             eprintln!(
-                "[cortex_sync_desktop] Global sync {}.",
+                "[cortex_daemon] Sync {}.",
                 if now_running { "resumed" } else { "paused" }
             );
+        }
+        "proxy_toggle" => {
+            let proxy_guard = app.state::<ProxyChild>().0.clone();
+            let is_alive = proxy_child_alive(&proxy_guard);
+            if is_alive {
+                // Stop our managed child
+                let mut lock = proxy_guard.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut child) = lock.as_mut() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                *lock = None;
+                eprintln!("[cortex_daemon] cortex-proxy stopped.");
+            } else {
+                // Start cortex-proxy binary as a child process
+                match std::process::Command::new("cortex-proxy").spawn() {
+                    Ok(child) => {
+                        let mut lock = proxy_guard.lock().unwrap_or_else(|e| e.into_inner());
+                        *lock = Some(child);
+                        eprintln!("[cortex_daemon] cortex-proxy started.");
+                    }
+                    Err(e) => {
+                        eprintln!("[cortex_daemon] Failed to start cortex-proxy: {e}");
+                        eprintln!("[cortex_daemon] Hint: ensure 'cortex-proxy' binary is in PATH.");
+                    }
+                }
+            }
         }
         "mod_sync_history" => {
             let flags = &app.state::<Modules>().0;
             let now = !flags.sync_history.fetch_not(Ordering::AcqRel);
             eprintln!(
-                "[cortex_sync_desktop] Memory history → {}.",
+                "[cortex_daemon] Memory history → {}.",
                 if now { "on" } else { "off" }
             );
         }
         "mod_sync_rules" => {
             let flags = &app.state::<Modules>().0;
             let now = !flags.sync_rules.fetch_not(Ordering::AcqRel);
-            // Mirror into the bootstrapper global so adapters see the change.
             cortex_sync::bootstrapper::RULES_SYNC_ENABLED.store(now, Ordering::Relaxed);
             eprintln!(
-                "[cortex_sync_desktop] Rules bootstrap → {}.",
+                "[cortex_daemon] Rules bootstrap → {}.",
                 if now { "on" } else { "off" }
             );
         }
@@ -339,14 +439,14 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             };
             let now = !flag.fetch_not(Ordering::AcqRel);
             eprintln!(
-                "[cortex_sync_desktop] Module '{id}' → {}.",
+                "[cortex_daemon] Module '{id}' → {}.",
                 if now { "on" } else { "off" }
             );
         }
         "settings" => {
             let dir = cortex_sync::config::cortexast_dir();
             if let Err(e) = std::fs::create_dir_all(&dir) {
-                eprintln!("[cortex_sync_desktop] Cannot create config dir: {e}");
+                eprintln!("[cortex_daemon] Cannot create config dir: {e}");
                 return;
             }
             #[cfg(target_os = "macos")]
@@ -360,6 +460,15 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             set_launch_on_login(!is_launch_on_login());
         }
         "quit" => {
+            // Stop our managed proxy child if running.
+            if let Some(pc) = app.try_state::<ProxyChild>() {
+                let mut lock = pc.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut child) = lock.as_mut() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                *lock = None;
+            }
             if let Some(exiting) = app.try_state::<Exiting>() {
                 exiting.0.store(true, Ordering::SeqCst);
             }
@@ -377,7 +486,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         _ => {}
     }
     if let Err(e) = refresh_tray_menu(app) {
-        eprintln!("[cortex_sync_desktop] Menu refresh failed: {e}");
+        eprintln!("[cortex_daemon] Menu refresh failed: {e}");
     }
 }
 
@@ -389,8 +498,12 @@ fn main() {
     let sync_running: Arc<AtomicBool> = Arc::new(AtomicBool::new(true));
     let exiting_flag: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     write_sync_state(true);
+
     let module_flags: Arc<ModuleFlags> = Arc::new(ModuleFlags::default());
-    let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> = Arc::new(Mutex::new(None));
+    let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> =
+        Arc::new(Mutex::new(None));
+    let proxy_child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+
     let (flag_setup, mods_setup, storage_setup) = (
         sync_running.clone(),
         module_flags.clone(),
@@ -403,6 +516,7 @@ fn main() {
         .manage(Modules(module_flags))
         .manage(DaemonGuard(daemon_storage))
         .manage(Exiting(exiting_flag))
+        .manage(ProxyChild(proxy_child))
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -414,9 +528,6 @@ fn main() {
             });
 
             // ── Tray icon ──────────────────────────────────────────────────
-            // Load the bundled tray icon.  Falls back to a plain white square
-            // if the asset is missing (e.g. first dev checkout before icons
-            // are generated).
             let tray_icon = match app.default_window_icon() {
                 Some(icon) => icon.clone(),
                 None => {
@@ -440,7 +551,7 @@ fn main() {
                 .build()?;
 
             let init_menu = MenuBuilder::new(app)
-                .text("status", "🟢  Running")
+                .text("sync_status", "🟢  Sync Running")
                 .separator()
                 .text("toggle", "Pause Sync")
                 .separator()
@@ -449,10 +560,13 @@ fn main() {
                 .separator()
                 .text("mod_sync_rules", "🛡  Rules Bootstrap  ✓")
                 .separator()
+                .text("proxy_status", "🔀  Proxy: Off")
+                .text("proxy_toggle", "Start Proxy")
+                .separator()
                 .text("settings", "⚙  Open Config Folder…")
                 .text("launch_on_login", "🔁  Launch on Login")
                 .separator()
-                .text("quit", "Quit CortexSync")
+                .text("quit", "Quit CortexDaemon")
                 .build()?;
 
             TrayIconBuilder::with_id("main")
@@ -460,28 +574,29 @@ fn main() {
                 .icon_as_template(true)
                 .menu(&init_menu)
                 .show_menu_on_left_click(true)
-                .tooltip("CortexSync — Running")
+                .tooltip("CortexDaemon — Starting…")
                 .on_menu_event(on_menu_event)
                 .build(app)?;
 
-            // ── Start daemon ───────────────────────────────────────────────
+            // ── Start cortex-sync daemon ───────────────────────────────────
             let storage = storage_setup.clone();
             tauri::async_runtime::spawn(async move {
                 match cortex_sync::start_daemon(flag_setup, mods_setup).await {
                     Ok(h) => {
-                        eprintln!("[cortex_sync_desktop] Daemon started.");
+                        eprintln!("[cortex_daemon] Sync daemon started.");
                         write_sync_state(true);
                         if let Ok(mut g) = storage.lock() {
                             *g = Some(h);
                         }
                     }
-                    Err(e) => eprintln!("[cortex_sync_desktop] Daemon failed: {e:#}"),
+                    Err(e) => eprintln!("[cortex_daemon] Sync daemon failed: {e:#}"),
                 }
             });
+
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Failed to build Tauri app")
+        .expect("Failed to build CortexDaemon Tauri app")
         .run(|app, ev| {
             if let tauri::RunEvent::ExitRequested { api, .. } = ev {
                 let should_exit = app
@@ -494,5 +609,3 @@ fn main() {
             }
         });
 }
-
-

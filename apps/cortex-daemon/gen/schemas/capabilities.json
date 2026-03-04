@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capabilities for the CortexSync tray application. No WebView is used, so no web-layer permissions are required.","local":true,"permissions":[]}}

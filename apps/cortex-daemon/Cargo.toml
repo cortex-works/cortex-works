@@ -1,0 +1,32 @@
+[package]
+name    = "cortex_daemon"
+version = "0.5.0"
+edition = "2024"
+
+# Desktop daemon manager for Cortex Works.
+# Controls cortex-sync (memory) and cortex-proxy (local LLM middleware).
+#
+# Build:  cargo build --release -p cortex_daemon
+# Binary: target/release/cortex_daemon
+
+[[bin]]
+name = "cortex_daemon"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Core sync engine (library from the sibling crate).
+cortex_sync = { path = "../../crates/cortex-sync", package = "cortex_sync" }
+
+# Tauri v2 with tray-icon feature enabled.
+tauri = { version = "2", features = ["tray-icon"] }
+
+# anyhow for ergonomic error handling.
+anyhow = "1"
+
+# dirs for resolving ~/Library/LaunchAgents on macOS.
+dirs = "5"
+
+# Note: [profile.*] sections live in the workspace root Cargo.toml.
