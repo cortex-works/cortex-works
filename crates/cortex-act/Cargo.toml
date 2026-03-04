@@ -30,6 +30,7 @@ toml.workspace          = true
 tokio.workspace         = true
 ureq.workspace          = true
 tracing.workspace       = true
+strip-ansi-escapes      = "0.2"
 
 # Tree-sitter for AST semantic patching
 tree-sitter.workspace       = true

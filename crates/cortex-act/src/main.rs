@@ -217,7 +217,8 @@ impl McpServer {
                                 "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
                                 "cwd":             { "type": "string",  "description": "Working directory (optional)." },
                                 "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 10 (60 when run_diagnostics=true).", "default": 10 },
-                                "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false }
+                                "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false },
+                                "problem_matcher": { "type": "string", "description": "Optional matcher name (e.g. tsc, cargo, nextjs, flutter, python, generic) used to extract minimal diagnostics." }
                             }
                         }
                     },

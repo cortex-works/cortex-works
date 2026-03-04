@@ -9,7 +9,18 @@
 
 pub mod act;
 
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
+
+/// Public parameter model for shell execution requests.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ShellExecParams {
+    pub command: Option<String>,
+    pub cwd: Option<String>,
+    pub timeout_secs: Option<u64>,
+    pub run_diagnostics: Option<bool>,
+    pub problem_matcher: Option<String>,
+}
 
 // ─── Tombstone / re-index bridge ──────────────────────────────────────────────
 //

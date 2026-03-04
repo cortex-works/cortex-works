@@ -265,6 +265,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_act_shell_exec" => {
             let run_diag = args.get("run_diagnostics").and_then(|v| v.as_bool()).unwrap_or(false);
             let cwd_opt  = args.get("cwd").and_then(|v| v.as_str());
+            let problem_matcher = args.get("problem_matcher").and_then(|v| v.as_str());
 
             let (command, effective_cwd, timeout_secs): (String, Option<&str>, u64) = if run_diag {
                 let root = cwd_opt.unwrap_or(".");
@@ -304,8 +305,12 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 (cmd, cwd_opt, timeout)
             };
 
-            crate::act::shell_exec::run_sync(&command, effective_cwd, timeout_secs)
-                .map(|r| serde_json::to_string(&r).unwrap_or_default())
+            crate::act::shell_exec::run_sync_with_problem_matcher(
+                &command,
+                effective_cwd,
+                timeout_secs,
+                problem_matcher,
+            )
                 .map_err(|e| format!("cortex_act_shell_exec failed: {}", e))
         }
 
