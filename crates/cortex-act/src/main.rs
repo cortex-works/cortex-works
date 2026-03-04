@@ -103,10 +103,10 @@ impl McpServer {
                             "required": ["file", "edits"]
                         }
                     },
-                    // ── Unified File Patcher (.env / .ini / key=value) ──────
+                    // ── File Patcher (legacy shim — prefer cortex_fs_manage action=patch) ──
                     {
                         "name": "cortex_patch_file",
-                        "description": "Surgically patch key-value text files (`.env`, `.ini`, or plain `key=value`) by key name. Avoids full-file rewrites. Use cortex_act_edit_markup for Markdown/HTML/XML and cortex_act_edit_data_graph for JSON/YAML/TOML.",
+                        "description": "[DEPRECATED SHIM] Patch .env/.ini/kv files by key. Use cortex_fs_manage(action=patch) instead.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -122,15 +122,16 @@ impl McpServer {
                     // ── Job Manager (unified: start / poll / kill) ────────────
                     {
                         "name": "cortex_job_manager",
-                        "description": "Manage long-running background jobs. action=start: run a shell command asynchronously and return job_id immediately. action=poll: check status/output of a running job (returns status, exit_code, log_tail). action=kill: send SIGTERM to terminate a job.",
+                        "description": "Manage long-running background jobs. action=start: run a shell command asynchronously. action=poll: check status/output. action=logs: read full log. action=list: enumerate all jobs. action=kill: terminate a job.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "action":       { "type": "string",  "enum": ["start", "poll", "kill"], "description": "start: launch command. poll: check status. kill: terminate." },
+                                "action":       { "type": "string",  "enum": ["start", "poll", "kill", "list", "logs"], "description": "start: launch. poll: check status + tail. logs: read log. list: all jobs. kill: terminate." },
                                 "command":      { "type": "string",  "description": "Shell command to execute (required for start)." },
-                                "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill)." },
+                                "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill/logs)." },
                                 "cwd":          { "type": "string",  "description": "Working directory (start only). Default: cwd." },
-                                "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 }
+                                "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 },
+                                "tail_n":       { "type": "integer", "description": "Lines to return from log end (poll/logs). 0 = full log. Default 50.", "default": 50 }
                             },
                             "required": ["action"]
                         }
@@ -138,7 +139,7 @@ impl McpServer {
                     // ── Data Graph Editor (JSON/YAML/TOML) ───────────────────
                     {
                         "name": "cortex_act_edit_data_graph",
-                        "description": "Surgical, comment-preserving edits for JSON, YAML, and TOML using Tree-sitter and JSONPath. Preferred over cortex_patch_file for complex nested structures.",
+                        "description": "Surgical, comment-preserving edits for JSON and YAML using Tree-sitter and JSONPath. For TOML use cortex_fs_manage(action=write).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -216,7 +217,7 @@ impl McpServer {
                             "properties": {
                                 "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
                                 "cwd":             { "type": "string",  "description": "Working directory (optional)." },
-                                "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 10 (60 when run_diagnostics=true).", "default": 10 },
+                                "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 30 (60 when run_diagnostics=true).", "default": 30 },
                                 "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false },
                                 "problem_matcher": { "type": "string", "description": "Optional matcher name (e.g. tsc, cargo, nextjs, flutter, python, generic) used to extract minimal diagnostics." }
                             }
@@ -235,7 +236,7 @@ impl McpServer {
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "tool_name":  { "type": "string", "description": "e.g. 'cortex_act_edit_ast', 'cortex_act_edit_markup', 'cortex_patch_file'." },
+                                            "tool_name":  { "type": "string", "description": "Any Cortex tool name, e.g. 'cortex_act_edit_ast', 'cortex_fs_manage', 'cortex_act_shell_exec'." },
                                             "parameters": { "type": "object", "description": "Parameters for the tool (same schema as calling it directly)." }
                                         },
                                         "required": ["tool_name", "parameters"]

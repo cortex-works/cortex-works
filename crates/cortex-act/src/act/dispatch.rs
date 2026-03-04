@@ -83,7 +83,8 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .map_err(|e| format!("cortex_act_edit_ast failed: {}", e))
         }
 
-        // ── Unified File Patcher (.env / .ini / key=value text) ───────────
+        // ── Legacy compat shim: cortex_patch_file → cortex_fs_manage action=patch ──
+        // Prefer cortex_fs_manage(action=patch) for new code.
         "cortex_patch_file" => {
             let file_str = req_str!("file");
             let patch_type = req_str!("type");
@@ -169,7 +170,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
             }
         }
 
-        // ── Async Background Job (legacy alias) ───────────────────────────
+        // ── Compat shims: cortex_act_run_async / cortex_check_job / cortex_kill_job → cortex_job_manager ──
         "cortex_act_run_async" => {
             let command = req_str!("command").to_string();
             let cwd = args
@@ -392,8 +393,8 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_fs_manage" => crate::act::fs_manage::run(args)
             .map_err(|e| format!("cortex_fs_manage failed: {e}")),
 
-        // Compat shims — old standalone tools; now handled by cortex_fs_manage
-        // cortex_patch_file shim lives higher up in the match (line 87) — unchanged.
+        // Compat shims — old standalone tools; now handled by cortex_fs_manage.
+        // cortex_patch_file shim lives higher up in this match.
         "cortex_write_file" => {
             // Compat shim: remap file_path → path, inject action=write
             let mut remapped = args.clone();
@@ -424,13 +425,13 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
             .map_err(|e| format!("cortex_search_checkpoint failed: {e}")),
 
         other => Err(format!(
-            "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_patch_file, \
+            "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_fs_manage, \
              cortex_job_manager, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
-             cortex_learn_rule, cortex_write_file, cortex_mcp_hot_reload, \
-             cortex_fs_manage, cortex_lsp_hover, cortex_lsp_goto_def, \
+             cortex_learn_rule, cortex_mcp_hot_reload, \
+             cortex_lsp_hover, cortex_lsp_goto_def, \
              cortex_save_checkpoint, cortex_search_checkpoint",
             other
         )),

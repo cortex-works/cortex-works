@@ -14,15 +14,25 @@ if [[ ! -d "$APP_PATH" ]]; then
   "$ROOT_DIR/scripts/build_cortexdaemon_macos.sh"
 fi
 
-# Install cortex-mcp to ~/.cortex/bin/ so CortexDaemon can find it for "Start Proxy".
+# Install cortex-proxy to ~/.cortex/bin/ so CortexDaemon "Start Proxy" button works.
+# cortex-proxy is a lightweight standalone HTTP proxy (separate from cortex-mcp).
+PROXY_BIN="$ROOT_DIR/target/release/cortex-proxy"
+if [[ ! -f "$PROXY_BIN" ]]; then
+  echo "==> Building cortex-proxy..."
+  cd "$ROOT_DIR" && cargo build --release -p cortex-proxy
+fi
+if [[ -f "$PROXY_BIN" ]]; then
+  mkdir -p "$HOME/.cortex/bin"
+  cp "$PROXY_BIN" "$HOME/.cortex/bin/cortex-proxy"
+  echo "==> Installed cortex-proxy → ~/.cortex/bin/cortex-proxy"
+fi
+
+# Also keep cortex-mcp as fallback in ~/.cortex/bin/
 MCP_BIN="$ROOT_DIR/target/release/cortex-mcp"
 if [[ -f "$MCP_BIN" ]]; then
   mkdir -p "$HOME/.cortex/bin"
   cp "$MCP_BIN" "$HOME/.cortex/bin/cortex-mcp"
-  echo "==> Installed cortex-mcp → ~/.cortex/bin/cortex-mcp"
-else
-  echo "WARNING: cortex-mcp binary not found at $MCP_BIN — Proxy button won't work."
-  echo "         Build with: cargo build --release -p cortex-mcp"
+  echo "==> Installed cortex-mcp   → ~/.cortex/bin/cortex-mcp (proxy fallback)"
 fi
 
 "$ROOT_DIR/scripts/install_macos_app.sh" daemon
