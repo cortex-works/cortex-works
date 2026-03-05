@@ -49,15 +49,16 @@ async function findLocalPort() {
 // ── Local LLM call ────────────────────────────────────────────────────────────
 function callLocalLLM(port, userPrompt) {
     return new Promise((resolve, reject) => {
+        const cfg = vscode.workspace.getConfiguration('cortexChat');
         const body = JSON.stringify({
             messages: [
                 { role: 'system', content: COMPRESS_SYSTEM },
                 { role: 'user', content: buildCompressPrompt(userPrompt) }
             ],
-            max_tokens: 60,
-            temperature: 0.0,
+            max_tokens: cfg.get('maxTokens', 60),
+            temperature: cfg.get('temperature', 0.0),
             top_k: 1,
-            repetition_penalty: 1.15
+            repetition_penalty: cfg.get('repetitionPenalty', 1.15)
         });
 
         const req = http.request({
@@ -170,7 +171,8 @@ class CortexChatViewProvider {
                 this._post({ type: 'warn', text: 'proxy offline — sending raw' });
             } else {
                 try {
-                    const chunks = splitIntoChunks(input, 300);
+                    const chunkSize = vscode.workspace.getConfiguration('cortexChat').get('chunkSize', 300);
+                    const chunks = splitIntoChunks(input, chunkSize);
                     if (chunks.length === 1) {
                         this._post({ type: 'status', text: 'compressing...' });
                         payload = await callLocalLLM(port, input);
@@ -183,7 +185,7 @@ class CortexChatViewProvider {
                         }
                         const merged = results.join(' ');
                         // Recursive pass: if merged result is still long, compress once more
-                        if (merged.length > 300) {
+                        if (merged.length > chunkSize) {
                             this._post({ type: 'status', text: 'final pass...' });
                             payload = await callLocalLLM(port, merged);
                         } else {
