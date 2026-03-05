@@ -29,8 +29,8 @@
 # COMPLETE PER-TURN WORKFLOW (MANDATORY ORDER)
 # ══════════════════════════════════════════════════════════════════
 # NOTE: Input compression is handled TRANSPARENTLY by the Cortex VSCode Extension
-# (cortex.chat command / Alt+Shift+C). By the time you receive the message, it is
-# already Robot Language. You do NOT call cortex_prompt_compressor — ever.
+# (cortex.chat). By the time you receive the message, it is already minimal English
+# (max 15 words, no filler). You do NOT call cortex_prompt_compressor — ever.
 #
 # Step 1: UNLOCK GATE — cortex_memory_retriever OR cortex_get_rules
 #   • MANDATORY every turn — unlocks mutation tools
@@ -49,7 +49,7 @@
 - BANNED: Any text in the chat window that does NOT come from `cortex_respond` return value.
 - BANNED: Adding tables, bullet points, or explanations AFTER `cortex_respond` has been called.
 - ENFORCED: After `cortex_respond` returns, output ONLY its return value — nothing else, ever.
-- INTERNAL THOUGHTS: ALL internal reasoning and tool parameter descriptions MUST use dense Robot Language. Conversational natural language during tool calls or result analysis is FORBIDDEN.
+- INTERNAL THOUGHTS: Use minimal English for tool parameters and reasoning. No verbose prose.
 
 [BOOT_SEQUENCE] — Step 1 of per-turn workflow (GATE UNLOCK):
 1. `cortex_memory_retriever`: Recall past context/decisions.
@@ -112,10 +112,12 @@ The **Cortex VSCode Extension** (`cortex.chat`, keybind `Alt+Shift+C`) handles i
 ```
 User types Thai/any language in cortex.chat input box
   ↓  Extension calls http://127.0.0.1:{8080-8089}/v1/local/chat/completions
-      • local GGUF engine compresses to Robot Language
+      • local GGUF engine translates to minimal English (max 15 words, no labels)
   ↓  Extension injects compressed text into Copilot chat + auto-submits
-  ↓  Cloud LLM receives ONLY dense Robot Language — never sees raw Thai
+  ↓  Cloud LLM receives ONLY minimal English — never sees raw Thai
 ```
+
+Examples:  "ช่วยแก้บักใน login.rs" → "fix bug login.rs"  |  "อธิบายระบบ proxy" → "explain proxy flow"
 
 Setting IDE OpenAI Base URL is NOT required. Input stage is fully handled at the UI layer.
 

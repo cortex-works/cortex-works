@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "UI-level Robot Language compression — compress any language to Robot Language and inject into Copilot chat transparently.",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
