@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "UI-level Robot Language compression — compress any language to Robot Language and inject into Copilot chat transparently.",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -28,8 +28,15 @@
         "keybindings": [
             {
                 "command": "cortex.chat",
-                "key": "alt+shift+c",
-                "mac": "alt+shift+c"
+                "key": "ctrl+shift+c",
+                "mac": "cmd+shift+semicolon",
+                "when": "!terminalFocus"
+            },
+            {
+                "command": "cortex.chat",
+                "key": "ctrl+shift+c",
+                "mac": "cmd+shift+semicolon",
+                "when": "terminalFocus"
             }
         ]
     },

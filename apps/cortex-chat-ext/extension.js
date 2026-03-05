@@ -147,10 +147,11 @@ function activate(context) {
     context.subscriptions.push(cmd);
 
     // Status bar button (right side, high priority)
-    const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 1000);
+    const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBar.command = 'cortex.chat';
-    statusBar.text = '$(robot) Cortex';
-    statusBar.tooltip = 'Cortex Chat: compress & send to Copilot  (Alt+Shift+C)';
+    statusBar.text = '✦ Cortex';
+    statusBar.tooltip = 'Cortex Chat: compress & send to Copilot  (Cmd+Shift+; on Mac / Ctrl+Shift+C on Win/Linux)';
+    statusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     statusBar.show();
     context.subscriptions.push(statusBar);
 }
