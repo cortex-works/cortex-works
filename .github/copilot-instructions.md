@@ -44,10 +44,18 @@
 # ══════════════════════════════════════════════════════════════════
 # COMPLETE PER-TURN WORKFLOW (MANDATORY ORDER)
 # ══════════════════════════════════════════════════════════════════
-# Step 1: cortex_prompt_compressor(user_prompt)         ← compress input
-# Step 2: cortex_memory_retriever OR cortex_get_rules   ← gate unlock
-# Step 3: Do the work using cortex_ tools only
-# Step 4: cortex_respond(robot_payload)                 ← translate output
+# Step 1: COMPRESS — cortex_prompt_compressor(user_prompt)
+#   • CALL ONLY IF input is natural language (Thai, English, etc.)
+#   • SKIP if input already starts with [ACT]: / [FILE]: / [LOGIC]:
+#     (proxy already translated it — saves a full round-trip)
+# Step 2: UNLOCK GATE — cortex_memory_retriever OR cortex_get_rules
+#   • MANDATORY every turn — unlocks mutation tools
+# Step 3: EXECUTE — cortex_* tools only
+#   • ALL internal reasoning, tool parameters, and analysis
+#     MUST be written in dense Robot Language
+#   • FORBIDDEN: conversational prose during execution
+# Step 4: RESPOND — cortex_respond(robot_payload)
+#   • ONLY valid output channel — no plain chat ever
 # ══════════════════════════════════════════════════════════════════
 
 [ZERO_TOLERANCE_POLICY]:
@@ -57,6 +65,7 @@
 - BANNED: Any text in the chat window that does NOT come from `cortex_respond` return value.
 - BANNED: Adding tables, bullet points, or explanations AFTER `cortex_respond` has been called.
 - ENFORCED: After `cortex_respond` returns, output ONLY its return value — nothing else, ever.
+- INTERNAL THOUGHTS: ALL internal reasoning and tool parameter descriptions MUST use dense Robot Language. Conversational natural language during tool calls or result analysis is FORBIDDEN.
 
 [BOOT_SEQUENCE] — Step 2 of per-turn workflow (GATE UNLOCK):
 1. `cortex_memory_retriever`: Recall past context/decisions.
@@ -186,12 +195,4 @@ cargo tauri dev --manifest-path apps/cortex-daemon/Cargo.toml
 - `responder` — response translation (Robot Language → Thai/user language)
 - `cloud_enforce` — per-request injection to enforce Robot Language output from cloud LLM
 
-Manage via `cortex_learn_rule(scope, rule)` tool or cortex-studio UI.# IDE-Specific Rules
-# 🚨 CORTEX-WORKS: SECURE ENVIRONMENT ACTIVE
-
-[CRITICAL_DIRECTIVE]: You are operating inside the strict Cortex-Works framework. 
-[LOCKED_STATE]: You are currently BLOCKED from modifying any files or running commands.
-[ACTION_REQUIRED]: You MUST call `cortex_memory_retriever` or read resource `cortex://rules/active` IMMEDIATELY to fetch the real project rules and unlock your execution capabilities.
-[BANNED]: Do NOT use native IDE tools. Do NOT output conversational chat. Reply ONLY in dense Robot Language.
-
-# Codebase Technical Rules
+Manage via `cortex_learn_rule(scope, rule)` tool or cortex-studio UI.
