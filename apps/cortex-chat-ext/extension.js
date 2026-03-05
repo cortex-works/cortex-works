@@ -26,15 +26,31 @@ function buildCompressPrompt(text) {
 }
 
 // ── Known HuggingFace model presets ─────────────────────────────────────────
-// Add entries here to expose new models in the Select Model QuickPick.
+// `id` is the canonical single-field format: "org/repo/filename.gguf"
 const KNOWN_MODELS = [
-    { label: 'Qwen3-1.7B Q4_K_M  (1.1 GB)', file: 'Qwen3-1.7B-Q4_K_M.gguf', repo: 'unsloth/Qwen3-1.7B-GGUF' },
-    { label: 'Qwen3-1.7B Q8_0  (1.9 GB)',   file: 'Qwen3-1.7B-Q8_0.gguf',   repo: 'unsloth/Qwen3-1.7B-GGUF' },
-    { label: 'Qwen3-4B Q4_K_M  (2.6 GB)',   file: 'Qwen3-4B-Q4_K_M.gguf',   repo: 'unsloth/Qwen3-4B-GGUF' },
-    { label: 'Qwen3-4B Q8_0  (4.7 GB)',     file: 'Qwen3-4B-Q8_0.gguf',     repo: 'unsloth/Qwen3-4B-GGUF' },
-    { label: 'Qwen3-8B Q4_K_M  (5.2 GB)',   file: 'Qwen3-8B-Q4_K_M.gguf',   repo: 'unsloth/Qwen3-8B-GGUF' },
-    { label: 'Qwen3-14B Q4_K_M  (9.8 GB)',  file: 'Qwen3-14B-Q4_K_M.gguf',  repo: 'unsloth/Qwen3-14B-GGUF' },
+    { label: 'Qwen3-1.7B  Q4_K_M  (1.1 GB) ★ default', id: 'unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q4_K_M.gguf' },
+    { label: 'Qwen3-1.7B  Q8_0   (1.9 GB)',             id: 'unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q8_0.gguf'   },
+    { label: 'Qwen3-4B    Q4_K_M  (2.6 GB)',            id: 'unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf'     },
+    { label: 'Qwen3-4B    Q8_0   (4.7 GB)',             id: 'unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q8_0.gguf'       },
+    { label: 'Qwen3-8B    Q4_K_M  (5.2 GB)',            id: 'unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf'     },
+    { label: 'Qwen3-14B   Q4_K_M  (9.8 GB)',            id: 'unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf'   },
 ];
+
+// ── Parse a single model ID string into { file, repo } ───────────────────────
+// Accepts:
+//   https://huggingface.co/org/repo/resolve/main/file.gguf  → {repo:'org/repo', file:'file.gguf'}
+//   org/repo/file.gguf                                      → {repo:'org/repo', file:'file.gguf'}
+//   file.gguf                                               → {repo:'',        file:'file.gguf'}
+function parseModelId(input) {
+    const s = (input || '').trim();
+    const urlMatch = s.match(/huggingface\.co\/([^/]+\/[^/]+)\/resolve\/[^/]+\/([^/?#]+\.gguf)/i);
+    if (urlMatch) return { repo: urlMatch[1], file: urlMatch[2] };
+    if (s.includes('/') && s.endsWith('.gguf')) {
+        const slash = s.lastIndexOf('/');
+        return { repo: s.slice(0, slash), file: s.slice(slash + 1) };
+    }
+    return { repo: '', file: s };
+}
 
 // ── List models (GET /v1/local/models) ───────────────────────────────────────
 function listModels(port) {
@@ -281,18 +297,19 @@ class CortexChatViewProvider {
         this._post({ type: 'modelStatus', text, isLoading });
     }
 
-    async loadModel(modelName, modelRepo) {
+    async loadModel(modelId) {
         const port = await findLocalPort();
         if (!port) {
             this.postModelStatus('⚠ proxy offline', false);
             vscode.window.showWarningMessage('Cortex proxy is offline. Start cortex-mcp first.');
             return;
         }
-        const label = modelRepo ? `${modelRepo}/${modelName}` : modelName;
+        const { file, repo } = parseModelId(modelId);
+        const label = repo ? `${repo}/${file}` : file;
         this.postModelStatus(`🔄 loading ${label}…`, true);
         vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: loading ${label}…`);
         try {
-            await reloadModel(port, modelName, modelRepo);
+            await reloadModel(port, file, repo);
             this.postModelStatus(`✓ ${label}`, false);
             vscode.window.setStatusBarMessage(`$(zap) Cortex: ${label}`, 5000);
             vscode.window.showInformationMessage(`Cortex: model switched to ${label}`);
@@ -430,99 +447,75 @@ function activate(context) {
             const port = await findLocalPort();
             const available = port ? await listModels(port) : [];
 
-            // Build item list: on-disk files matched to presets first, then preset-only items
             const items = [];
-            // 1. On-disk files (show ✅, annotate with preset label if known)
+            // 1. On-disk files (✅ downloaded)
             for (const f of available) {
-                const preset = KNOWN_MODELS.find(m => m.file === f);
+                const preset = KNOWN_MODELS.find(m => parseModelId(m.id).file === f);
                 items.push({
                     label: preset ? preset.label : f,
-                    detail: f,
-                    description: `✅ downloaded${preset ? `  |  ${preset.repo}` : ''}`,
-                    file: f,
-                    repo: preset ? preset.repo : ''
+                    detail: preset ? preset.id : f,
+                    description: '✅ downloaded',
+                    id: preset ? preset.id : f
                 });
             }
-            // 2. Presets not yet on disk
+            // 2. Presets not yet on disk (☁ will download)
             for (const m of KNOWN_MODELS) {
-                if (!available.includes(m.file)) {
-                    items.push({
-                        label: m.label,
-                        detail: m.file,
-                        description: `☁ download from ${m.repo}`,
-                        file: m.file,
-                        repo: m.repo
-                    });
+                if (!available.includes(parseModelId(m.id).file)) {
+                    items.push({ label: m.label, detail: m.id, description: '☁ will download', id: m.id });
                 }
             }
-            // 3. Custom entry
+            // 3. Custom / paste URL
             items.push({
-                label: '✏️ Enter custom…',
-                detail: 'Format: org/repo/filename.gguf  or  just  filename.gguf',
+                label: '✏️  Enter HuggingFace ID or URL…',
+                detail: 'e.g.  unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf  or full https:// URL',
                 description: '',
-                file: null, repo: null
+                id: null
             });
 
             const pick = await vscode.window.showQuickPick(items, {
-                placeHolder: 'Select or download a GGUF model',
+                placeHolder: 'Search models…',
                 title: 'Cortex: Select Model',
                 matchOnDetail: true
             });
             if (!pick) return;
 
-            let chosenFile = pick.file;
-            let chosenRepo = pick.repo;
-
-            if (!chosenFile) {
-                // Custom entry: accept "org/repo/filename.gguf" or bare "filename.gguf"
-                const input = await vscode.window.showInputBox({
-                    prompt: 'Enter model as  org/repo/filename.gguf  (HuggingFace) or bare filename.gguf  (local only)',
+            let chosenId = pick.id;
+            if (!chosenId) {
+                chosenId = await vscode.window.showInputBox({
+                    prompt: 'Enter HuggingFace ID or URL',
                     placeHolder: 'unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf',
-                    value: (() => {
-                        const cfg = vscode.workspace.getConfiguration('cortexChat');
-                        const n = cfg.get('modelName', ''), r = cfg.get('modelRepo', '');
-                        return r ? `${r}/${n}` : n;
-                    })()
+                    value: vscode.workspace.getConfiguration('cortexChat').get('modelId', '')
                 });
-                if (!input) return;
-                const parts = input.trim().split('/');
-                if (parts.length >= 3 && parts[parts.length - 1].endsWith('.gguf')) {
-                    // org/repo/file.gguf
-                    chosenFile = parts[parts.length - 1];
-                    chosenRepo = parts.slice(0, -1).join('/');
-                } else {
-                    chosenFile = parts[parts.length - 1];
-                    chosenRepo = '';
-                }
+                if (!chosenId) return;
             }
 
-            // Persist to settings (suppress onDidChangeConfiguration auto-reload — we reload manually)
-            const cfg = vscode.workspace.getConfiguration('cortexChat');
-            await cfg.update('modelName', chosenFile, vscode.ConfigurationTarget.Global);
-            await cfg.update('modelRepo',  chosenRepo || '', vscode.ConfigurationTarget.Global);
-            await provider.loadModel(chosenFile, chosenRepo);
+            // Normalise URL → org/repo/file.gguf before saving
+            const { repo, file } = parseModelId(chosenId);
+            const normalised = repo ? `${repo}/${file}` : file;
+
+            // Suppress auto-reload — load manually below
+            await vscode.workspace.getConfiguration('cortexChat').update(
+                'modelId', normalised, vscode.ConfigurationTarget.Global
+            );
+            await provider.loadModel(normalised);
         })
     );
 
-    // Auto-reload when modelName or modelRepo setting changes
+    // Auto-reload when modelId setting changes directly in Settings UI
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(async e => {
-            if (e.affectsConfiguration('cortexChat.modelName') || e.affectsConfiguration('cortexChat.modelRepo')) {
-                const cfg = vscode.workspace.getConfiguration('cortexChat');
-                const newModel = cfg.get('modelName', '');
-                const newRepo  = cfg.get('modelRepo', '');
-                if (newModel) await provider.loadModel(newModel, newRepo);
+            if (e.affectsConfiguration('cortexChat.modelId')) {
+                const newId = vscode.workspace.getConfiguration('cortexChat').get('modelId', '');
+                if (newId) await provider.loadModel(newId);
             }
         })
     );
 
     // Show current model in panel on startup (best-effort)
     findLocalPort().then(port => {
-        const cfg   = vscode.workspace.getConfiguration('cortexChat');
-        const model = cfg.get('modelName', 'Qwen3-1.7B-Q4_K_M.gguf');
-        const repo  = cfg.get('modelRepo', '');
-        const label = repo ? `${repo}/${model}` : model;
-        provider.postModelStatus(port ? label : '⚠ proxy offline', false);
+        const id = vscode.workspace.getConfiguration('cortexChat')
+            .get('modelId', 'unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q4_K_M.gguf');
+        provider.postModelStatus(port ? id : '⚠ proxy offline', false);
     });
 
     // Status bar shortcut
