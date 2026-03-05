@@ -26,20 +26,20 @@
 //!       "api_key_env": "OPENAI_API_KEY"
 //!     },
 //!     "local": {
-//!       "base_url":    "http://localhost:11434/v1",
-//!       "model":       "llama3",
+//!       "base_url":    "http://127.0.0.1:8080/v1",
+//!       "model":       "Qwen3-1.7B-Q4_K_M.gguf",
 //!       "api_key_env": ""
 //!     }
 //!   }
 //! }
 //! ```
 //! Set `api_key_env` to the **name** of an env var holding the key.
-//! Empty string = key-less endpoint (Ollama / LM Studio).
-//!
+//! Empty string = key-less endpoint (LM Studio or other OpenAI-compatible endpoint).\n//!
 //! Graceful fallback: if the file does not exist, the legacy
 //! `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `DEEP_RESEARCH_LLM_MODEL`
 //! env vars are used so existing setups are never broken.
 
+#[allow(unused_imports)]
 pub use cortex_scout::core::llm_config::{
     load_config,
     load_profile,

@@ -7,14 +7,14 @@
 //! ## Engine resolution (priority order)
 //! 1. **Embedded proxy** — `http://127.0.0.1:{port}/v1/local/chat/completions`
 //!    (llama-cpp-2 GGUF, started automatically by cortex-mcp).
-//! 2. **External HTTP fallback** — reads `"local"` profile from the cascade
-//!    config (`.cortex_llm_config.json` → `~/.cortex/llm_config.json`).
+//! 2. **CortexDaemon standalone proxy** — probed on ports 8080–8089 automatically.
+//!    Use CortexDaemon tray → "Start Proxy" to enable this path.
+//! 3. **Unavailable** — returns `Err` so the agent notifies the user.
 //!
 //! ## System prompt source
 //! Rules with `scope = "compressor"` are loaded live from the `agent_rules`
 //! LanceDB table (managed in cortex-studio UI via `cortex_learn_rule`).
 use serde_json::Value;
-use crate::config::llm_config::{load_config, load_profile};
 use super::db_rules;
 
 // ─── Public entry point ───────────────────────────────────────────────────────
@@ -32,34 +32,23 @@ pub fn run(args: &Value) -> Result<String, String> {
     // Load system prompt from DB (strict — returns error if scope not found).
     let system_prompt = db_rules::load_system_prompt("compressor")?;
 
-    // ── Try embedded proxy local endpoint first ────────────────────────────
-    // cortex-proxy starts embedded inside cortex-mcp and exposes /v1/local
-    // for direct GGUF inference without a cloud hop.
-    if let Some(port) = cortex_proxy::bound_port() {
+    // ── Locate a running cortex-proxy (embedded OR standalone CortexDaemon) ──
+    // probe_local_port() checks the in-process BOUND_PORT first, then does a
+    // fast TCP probe on 8080-8089 so CortexDaemon's standalone proxy also works.
+    if let Some(port) = cortex_proxy::probe_local_port() {
         let url = format!("http://127.0.0.1:{port}/v1/local/chat/completions");
         return call_endpoint(&url, "", &system_prompt, user_prompt, 0.1, 512);
     }
 
-    // ── Fallback: external HTTP LLM (Ollama / LM Studio / cloud) ──────────
-    let profile = {
-        let local = load_profile(Some("local"));
-        let active = load_config();
-        if local.base_url != "https://api.openai.com/v1" {
-            local
-        } else if active.base_url != local.base_url || active.model != local.model {
-            active
-        } else {
-            local
-        }
-    };
-    let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
-    call_endpoint(
-        &url,
-        profile.api_key.as_deref().unwrap_or(""),
-        &system_prompt,
-        user_prompt,
-        0.1,
-        512,
+    // ── No local engine available — fail gracefully ───────────────────────
+    // Returning Err surfaces the message as a tool error in the agent's context.
+    // The cloud LLM then informs the user that Robot Language is unavailable
+    // and forwards the raw prompt as-is for this turn.
+    Err(
+        "⚠️ Robot Language engine unavailable — cortex-proxy is not running. \
+         Start it via CortexDaemon tray → \"Start Proxy\", then retry. \
+         Raw prompt forwarded for this turn."
+            .into(),
     )
 }
 

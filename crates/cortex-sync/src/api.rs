@@ -813,8 +813,8 @@ fn default_llm_config_json() -> serde_json::Value {
                 "api_key_env": "OPENAI_API_KEY"
             },
             "local": {
-                "base_url": "http://localhost:11434/v1",
-                "model": "qwen3.5:2b",
+                "base_url": "http://127.0.0.1:8080/v1",
+                "model": "Qwen3-1.7B-Q4_K_M.gguf",
                 "api_key_env": ""
             }
         },

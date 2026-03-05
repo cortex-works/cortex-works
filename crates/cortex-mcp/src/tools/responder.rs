@@ -13,14 +13,14 @@
 //! ## Engine resolution (priority order)
 //! 1. **Embedded proxy** — `http://127.0.0.1:{port}/v1/local/chat/completions`
 //!    (llama-cpp-2 GGUF, started automatically by cortex-mcp).
-//! 2. **External HTTP fallback** — reads `"local"` profile from cascade config.
+//! 2. **CortexDaemon standalone proxy** — probed on ports 8080–8089 automatically.
+//! 3. **Unavailable** — returns `Err` so the agent notifies the user.
 //!
 //! ## System prompt source
 //! Rules with `scope = "responder"` are loaded live from the `agent_rules`
 //! LanceDB table (managed in cortex-studio UI via `cortex_learn_rule`).
 
 use serde_json::Value;
-use crate::config::llm_config::{load_config, load_profile};
 use super::db_rules;
 
 // ─── Public entry point ───────────────────────────────────────────────────────
@@ -38,32 +38,18 @@ pub fn run(args: &Value) -> Result<String, String> {
     // Load system prompt from DB (strict — returns error if scope not found).
     let system_prompt = db_rules::load_system_prompt("responder")?;
 
-    // ── Try embedded proxy local endpoint first ────────────────────────────
-    if let Some(port) = cortex_proxy::bound_port() {
+    // ── Locate a running cortex-proxy (embedded OR standalone CortexDaemon) ──
+    if let Some(port) = cortex_proxy::probe_local_port() {
         let url = format!("http://127.0.0.1:{port}/v1/local/chat/completions");
         return call_endpoint(&url, "", &system_prompt, robot_payload, 0.3, 2048);
     }
 
-    // ── Fallback: external HTTP LLM ───────────────────────────────────────
-    let profile = {
-        let local = load_profile(Some("local"));
-        let active = load_config();
-        if local.base_url != "https://api.openai.com/v1" {
-            local
-        } else if active.base_url != local.base_url || active.model != local.model {
-            active
-        } else {
-            local
-        }
-    };
-    let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
-    call_endpoint(
-        &url,
-        profile.api_key.as_deref().unwrap_or(""),
-        &system_prompt,
-        robot_payload,
-        0.3,
-        2048,
+    // ── No local engine — return payload as-is with a warning ────────────
+    // The agent will display the raw Robot Language payload and the warning.
+    Err(
+        "⚠️ Robot Language translation engine unavailable — cortex-proxy is not running. \
+         Start it via CortexDaemon tray → \"Start Proxy\", then retry."
+            .into(),
     )
 }
 

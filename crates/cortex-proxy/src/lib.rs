@@ -102,10 +102,35 @@ fn enforce_cloud_robot_message(body: &mut Value) -> Result<(), String> {
 // from the boot-notifier thread to include the real URL in its IDE ping.
 static BOUND_PORT: OnceLock<u16> = OnceLock::new();
 
-/// Returns the port the proxy successfully bound to, if it has started.
-/// May return `None` if called before `start_proxy_server()` has bound.
+/// Returns the port the embedded proxy bound to, if started in this process.
+/// May return `None` when called from a separate process (e.g. cortex-mcp when
+/// CortexDaemon's standalone proxy already owns the port).
 pub fn bound_port() -> Option<u16> {
     BOUND_PORT.get().copied()
+}
+
+/// Finds a running cortex-proxy on localhost.
+///
+/// Resolution order:
+/// 1. `bound_port()` — embedded proxy is in this process (fastest path).
+/// 2. TCP probe on ports 8080–8089 — standalone proxy started by CortexDaemon.
+///
+/// Returns `None` only when no proxy is reachable at all.
+pub fn probe_local_port() -> Option<u16> {
+    if let Some(p) = bound_port() {
+        return Some(p);
+    }
+    for port in 8080u16..=8089 {
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(150),
+        )
+        .is_ok()
+        {
+            return Some(port);
+        }
+    }
+    None
 }
 
 // ── Application state (shared across handlers via Arc) ───────────────────────
