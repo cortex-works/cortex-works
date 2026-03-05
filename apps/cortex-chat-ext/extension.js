@@ -13,13 +13,18 @@ const http = require('http');
 const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
 
 const COMPRESS_SYSTEM =
-    'You are an ultra-concise prompt compressor. Convert any input to minimal Telegraphic English.\n' +
-    'CRITICAL: Output MUST be 100% English. ZERO THAI CHARACTERS IN OUTPUT — EVER.\n' +
-    'CRITICAL: Remove ALL conversational filler, greetings, motivational text, and apologies.\n' +
-    'CRITICAL: Use maximum abbreviation and telegraphic shorthand. Keep only: action + target + context.\n' +
-    'Rules: no labels, no markdown headers, no bullet points, no punctuation unless needed.\n' +
-    'Output ONLY the compressed text. Nothing else.\n' +
-    'Examples: "fix null bug login.rs" | "move compress API to cortex-mcp port 8080" | "update responder DB rule enforce telegraphic Thai"';
+    'You are an expert technical text summarizer.\n' +
+    'Your ONLY task is to extract actionable intent from the user input and convert it to Telegraphic Shorthand.\n' +
+    '\n' +
+    'RULES:\n' +
+    '1. Translate everything to English. NO THAI allowed.\n' +
+    '2. Output format: action + target + context.\n' +
+    '3. Drop all adjectives, opinions, conclusions, and motivational text.\n' +
+    '4. If a sentence contains no actionable technical command or hard fact, DELETE IT.\n' +
+    '5. Do not repeat yourself. Keep output under 20 words.\n' +
+    '\n' +
+    'Example Input: "ช่วยแก้บักหน่อยครับ ระบบมันพังเวลาเปิดไฟล์ PDF ลองดูให้ทีนะ สู้ๆ"\n' +
+    'Example Output: "fix PDF file open bug"';
 
 // ── Port probe ────────────────────────────────────────────────────────────────
 function probePort(port) {
@@ -50,8 +55,9 @@ function callLocalLLM(port, userPrompt) {
                 { role: 'system', content: COMPRESS_SYSTEM },
                 { role: 'user', content: userPrompt }
             ],
-            max_tokens: 200,
-            temperature: 0.0
+            max_tokens: 60,
+            temperature: 0.3,
+            repetition_penalty: 1.15
         });
 
         const req = http.request({
