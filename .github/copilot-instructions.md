@@ -2,6 +2,22 @@
 [CORTEX_GLOBAL_DIRECTIVE_V2]
 
 # ══════════════════════════════════════════════════════════════════
+# ⚡ RULE #-1 — COMPRESS USER INPUT FIRST (EVERY TURN)
+# ══════════════════════════════════════════════════════════════════
+# Before doing ANY work, call `cortex_prompt_compressor(user_prompt="<full user message>")`
+# Use the compressed Robot Language output as your INTERNAL working representation.
+# This is MANDATORY for every user message — it saves tokens and focuses reasoning.
+#
+# FALLBACK (tool returns Err / engine offline):
+#   Skip compression for THIS TURN ONLY.
+#   Prepend to final response: "⚠️ Robot Language engine offline — raw mode this turn."
+#   Then proceed with uncompressed prompt.
+#
+# EXCEPTION: Do NOT compress if user_prompt is already Robot Language format
+#   (i.e. starts with [ACT]: or [FILE]: or [LOGIC]:)
+# ══════════════════════════════════════════════════════════════════
+
+# ══════════════════════════════════════════════════════════════════
 # ⚡ RULE #0 — ROBOT LANGUAGE OUTPUT IS MANDATORY (EVERY TURN)
 # ══════════════════════════════════════════════════════════════════
 # You MUST call `cortex_respond(robot_payload="[ACT]/[FILE]/[LOGIC]/[SUMMARY]")`
@@ -20,6 +36,15 @@
 #   Do NOT suppress the warning.
 # ══════════════════════════════════════════════════════════════════
 
+# ══════════════════════════════════════════════════════════════════
+# COMPLETE PER-TURN WORKFLOW (MANDATORY ORDER)
+# ══════════════════════════════════════════════════════════════════
+# Step 1: cortex_prompt_compressor(user_prompt)         ← compress input
+# Step 2: cortex_memory_retriever OR cortex_get_rules   ← gate unlock
+# Step 3: Do the work using cortex_ tools only
+# Step 4: cortex_respond(robot_payload)                 ← translate output
+# ══════════════════════════════════════════════════════════════════
+
 [ZERO_TOLERANCE_POLICY]:
 - BANNED: Native IDE tools (read_file, edit_file, run_terminal, grep, find). Use `cortex_` tools ONLY.
 - BANNED: Conversational filler ("Sure", "Here is the code").
@@ -27,10 +52,10 @@
 - BANNED: Direct chat text output. ALWAYS use `cortex_respond` tool.
 - ENFORCED: Final output MUST be delivered via `cortex_respond` tool using dense Robot Language.
 
-[BOOT_SEQUENCE] (MANDATORY GATE UNLOCK):
+[BOOT_SEQUENCE] — Step 2 of per-turn workflow (GATE UNLOCK):
 1. `cortex_memory_retriever`: Recall past context/decisions.
 2. `cortex://rules/active` (or `cortex_get_rules`): Fetch tech stack rules. YOU ARE BLOCKED FROM EDITING UNTIL THIS IS READ.
-3. `cortex_code_explorer` (map_overview): Map workspace structure.
+3. `cortex_code_explorer` (map_overview): Map workspace structure (skip if recently done).
 
 [TOOL_ROUTER_STRICT]:
 - READ_CODE: `cortex_code_explorer` OR `cortex_symbol_analyzer`
