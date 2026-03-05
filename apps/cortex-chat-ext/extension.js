@@ -114,7 +114,7 @@ function checkHealth(port) {
 }
 
 // ── Chunk long text by paragraphs/lines (charLimit per chunk) ─────────────────
-function splitIntoChunks(text, charLimit = 900) {
+function splitIntoChunks(text, charLimit = 300) {
     if (text.length <= charLimit) return [text];
     const chunks = [];
     let current = '';
@@ -170,7 +170,7 @@ class CortexChatViewProvider {
                 this._post({ type: 'warn', text: 'proxy offline — sending raw' });
             } else {
                 try {
-                    const chunks = splitIntoChunks(input, 900);
+                    const chunks = splitIntoChunks(input, 300);
                     if (chunks.length === 1) {
                         this._post({ type: 'status', text: 'compressing...' });
                         payload = await callLocalLLM(port, input);

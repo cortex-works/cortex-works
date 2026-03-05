@@ -153,8 +153,11 @@ impl EngineCore {
 
         ctx.decode(&mut batch).map_err(|e| e.to_string())?;
 
-        let mut sampler =
-            LlamaSampler::chain_simple([LlamaSampler::dist(1234), LlamaSampler::greedy()]);
+        let mut sampler = LlamaSampler::chain_simple([
+            LlamaSampler::penalties(64, 1.3, 0.0, 0.0),
+            LlamaSampler::dist(1234),
+            LlamaSampler::greedy(),
+        ]);
         let mut decoder = encoding_rs::UTF_8.new_decoder();
 
         let mut n_cur = batch.n_tokens();
@@ -204,7 +207,10 @@ fn strip_reasoning_tags(input: &str) -> String {
         }
     }
 
-    out.trim().to_string()
+    // Strip any stray closing tags not matched by an opening tag (can occur when
+    // the model is prefilled past <think>\n\n</think> and leaks the close token).
+    let cleaned = out.replace("</think>", "");
+    cleaned.trim().to_string()
 }
 
 async fn ensure_model_available(model_hint: Option<&str>) -> Result<PathBuf, String> {
