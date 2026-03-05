@@ -2,7 +2,7 @@
     "name": "cortex-antigravity-bridge",
     "displayName": "cortex-sync Bridge",
     "description": "The IDE Bridge for VS Code Copilot and Claude Code, bridging your IDE state into CortexSync.",
-    "version": "0.1.2",
+    "version": "0.2.0",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -16,7 +16,22 @@
         "*"
     ],
     "main": "./extension.js",
-    "contributes": {},
+    "contributes": {
+        "commands": [
+            {
+                "command": "cortex.chat",
+                "title": "Cortex: Compress & Send to Copilot",
+                "icon": "$(robot)"
+            }
+        ],
+        "keybindings": [
+            {
+                "command": "cortex.chat",
+                "key": "alt+shift+c",
+                "mac": "alt+shift+c"
+            }
+        ]
+    },
     "scripts": {
         "build": "vsce package --allow-missing-repository --allow-star-activation --out cortex-sync-extension-$(node -p \"require('./package.json').version\").vsix",
         "install:local": "bash install-local.sh",

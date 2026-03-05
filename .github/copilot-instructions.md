@@ -2,22 +2,6 @@
 [CORTEX_GLOBAL_DIRECTIVE_V2]
 
 # ══════════════════════════════════════════════════════════════════
-# ⚡ RULE #-1 — COMPRESS USER INPUT FIRST (EVERY TURN)
-# ══════════════════════════════════════════════════════════════════
-# Before doing ANY work, call `cortex_prompt_compressor(user_prompt="<full user message>")`
-# Use the compressed Robot Language output as your INTERNAL working representation.
-# This is MANDATORY for every user message — it saves tokens and focuses reasoning.
-#
-# FALLBACK (tool returns Err / engine offline):
-#   Skip compression for THIS TURN ONLY.
-#   Prepend to final response: "⚠️ Robot Language engine offline — raw mode this turn."
-#   Then proceed with uncompressed prompt.
-#
-# EXCEPTION: Do NOT compress if user_prompt is already Robot Language format
-#   (i.e. starts with [ACT]: or [FILE]: or [LOGIC]:)
-# ══════════════════════════════════════════════════════════════════
-
-# ══════════════════════════════════════════════════════════════════
 # ⚡ RULE #0 — ROBOT LANGUAGE OUTPUT IS MANDATORY (EVERY TURN)
 # ══════════════════════════════════════════════════════════════════
 # You MUST call `cortex_respond(robot_payload="[ACT]/[FILE]/[LOGIC]/[SUMMARY]")`
@@ -44,17 +28,17 @@
 # ══════════════════════════════════════════════════════════════════
 # COMPLETE PER-TURN WORKFLOW (MANDATORY ORDER)
 # ══════════════════════════════════════════════════════════════════
-# Step 1: COMPRESS — cortex_prompt_compressor(user_prompt)
-#   • CALL ONLY IF input is natural language (Thai, English, etc.)
-#   • SKIP if input already starts with [ACT]: / [FILE]: / [LOGIC]:
-#     (proxy already translated it — saves a full round-trip)
-# Step 2: UNLOCK GATE — cortex_memory_retriever OR cortex_get_rules
+# NOTE: Input compression is handled TRANSPARENTLY by the Cortex VSCode Extension
+# (cortex.chat command / Alt+Shift+C). By the time you receive the message, it is
+# already Robot Language. You do NOT call cortex_prompt_compressor — ever.
+#
+# Step 1: UNLOCK GATE — cortex_memory_retriever OR cortex_get_rules
 #   • MANDATORY every turn — unlocks mutation tools
-# Step 3: EXECUTE — cortex_* tools only
+# Step 2: EXECUTE — cortex_* tools only
 #   • ALL internal reasoning, tool parameters, and analysis
 #     MUST be written in dense Robot Language
 #   • FORBIDDEN: conversational prose during execution
-# Step 4: RESPOND — cortex_respond(robot_payload)
+# Step 3: RESPOND — cortex_respond(robot_payload)
 #   • ONLY valid output channel — no plain chat ever
 # ══════════════════════════════════════════════════════════════════
 
@@ -67,7 +51,7 @@
 - ENFORCED: After `cortex_respond` returns, output ONLY its return value — nothing else, ever.
 - INTERNAL THOUGHTS: ALL internal reasoning and tool parameter descriptions MUST use dense Robot Language. Conversational natural language during tool calls or result analysis is FORBIDDEN.
 
-[BOOT_SEQUENCE] — Step 2 of per-turn workflow (GATE UNLOCK):
+[BOOT_SEQUENCE] — Step 1 of per-turn workflow (GATE UNLOCK):
 1. `cortex_memory_retriever`: Recall past context/decisions.
 2. `cortex://rules/active` (or `cortex_get_rules`): Fetch tech stack rules. YOU ARE BLOCKED FROM EDITING UNTIL THIS IS READ.
 3. `cortex_code_explorer` (map_overview): Map workspace structure (skip if recently done).
@@ -123,16 +107,17 @@ apps/
 
 ### INPUT (user → cloud LLM)
 
-Set IDE OpenAI Base URL → `http://127.0.0.1:{port}/v1` (port logged at cortex-mcp startup, default 8080–8089).
+The **Cortex VSCode Extension** (`cortex.chat`, keybind `Alt+Shift+C`) handles input compression transparently:
 
 ```
-user prompt (any language)
-  ↓  cortex-proxy (embedded in cortex-mcp)
-      • embedded llama-cpp-2 engine (Qwen3.5-2B GGUF @ ~/.cortex/models/)
-      • compresses via scope="compressor" DB rule → Robot Language
-      • injects scope="cloud_enforce" rule as system message
-  ↓  cloud LLM receives dense Robot Language
+User types Thai/any language in cortex.chat input box
+  ↓  Extension calls http://127.0.0.1:{8080-8089}/v1/local/chat/completions
+      • local GGUF engine compresses to Robot Language
+  ↓  Extension injects compressed text into Copilot chat + auto-submits
+  ↓  Cloud LLM receives ONLY dense Robot Language — never sees raw Thai
 ```
+
+Setting IDE OpenAI Base URL is NOT required. Input stage is fully handled at the UI layer.
 
 ### OUTPUT (cloud LLM → user)
 
