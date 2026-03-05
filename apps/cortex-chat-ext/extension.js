@@ -22,9 +22,11 @@ const COMPRESS_SYSTEM =
     '3. Drop all adjectives, opinions, conclusions, and motivational text.\n' +
     '4. If a sentence contains no actionable technical command or hard fact, DELETE IT.\n' +
     '5. Do not repeat yourself. Keep output under 20 words.\n' +
+    '6. IGNORE all context, reasons, explanations, and apologies. Extract ONLY actionable tasks.\n' +
+    '7. DO NOT use quotation marks. Separate items with periods or spaces only.\n' +
     '\n' +
     'Example Input: "ช่วยแก้บักหน่อยครับ ระบบมันพังเวลาเปิดไฟล์ PDF ลองดูให้ทีนะ สู้ๆ"\n' +
-    'Example Output: "fix PDF file open bug"';
+    'Example Output: fix PDF file open bug';
 
 // ── Port probe ────────────────────────────────────────────────────────────────
 function probePort(port) {
@@ -181,7 +183,14 @@ class CortexChatViewProvider {
                             this._post({ type: 'status', text: `compressing ${i + 1}/${chunks.length}...` });
                             results.push(await callLocalLLM(port, chunks[i]));
                         }
-                        payload = results.join(' ');
+                        const merged = results.join(' ');
+                        // Recursive pass: if merged result is still long, compress once more
+                        if (merged.length > 300) {
+                            this._post({ type: 'status', text: 'final pass...' });
+                            payload = await callLocalLLM(port, merged);
+                        } else {
+                            payload = merged;
+                        }
                     }
                 } catch (e) {
                     this._post({ type: 'warn', text: `compress failed: ${e.message}` });
