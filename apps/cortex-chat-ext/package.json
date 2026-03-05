@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — compress Thai/any language to minimal English and inject into Copilot transparently.",
-    "version": "1.0.14",
+    "version": "1.0.15",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -48,6 +48,11 @@
                     "type": "string",
                     "default": "Qwen3-1.7B-Q4_K_M.gguf",
                     "markdownDescription": "GGUF model filename in `~/.cortex/models/`. Use **Select Model** button in the panel to browse and reload."
+                },
+                "cortexChat.modelRepo": {
+                    "type": "string",
+                    "default": "unsloth/Qwen3-1.7B-GGUF",
+                    "markdownDescription": "HuggingFace repository for the model (e.g. `unsloth/Qwen3-4B-GGUF`). Used to build the download URL when the model file is not yet in `~/.cortex/models/`. Set to empty string for local-only models."
                 },
                 "cortexChat.temperature": {
                     "type": "number",

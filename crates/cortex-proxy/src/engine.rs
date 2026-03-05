@@ -39,8 +39,8 @@ struct EngineCore {
 }
 
 impl EmbeddedEngine {
-    pub async fn initialize(model_hint: Option<&str>) -> Result<Self, String> {
-        let model_path = ensure_model_available(model_hint).await?;
+    pub async fn initialize(model_hint: Option<&str>, repo_hint: Option<&str>) -> Result<Self, String> {
+        let model_path = ensure_model_available(model_hint, repo_hint).await?;
 
         let core = tokio::task::spawn_blocking(move || {
             send_logs_to_tracing(LogOptions::default().with_logs_enabled(false));
@@ -221,7 +221,7 @@ fn strip_reasoning_tags(input: &str) -> String {
     cleaned.trim().to_string()
 }
 
-async fn ensure_model_available(model_hint: Option<&str>) -> Result<PathBuf, String> {
+async fn ensure_model_available(model_hint: Option<&str>, repo_hint: Option<&str>) -> Result<PathBuf, String> {
     let model_dir = default_model_dir()?;
     tokio::fs::create_dir_all(&model_dir)
         .await
@@ -233,11 +233,22 @@ async fn ensure_model_available(model_hint: Option<&str>) -> Result<PathBuf, Str
         return Ok(model_path);
     }
 
+    // Build download URL from the HF repo if provided, otherwise use the hardcoded default.
+    let filename = model_path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or(DEFAULT_MODEL_FILE);
+    let url = match repo_hint.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(repo) => format!("https://huggingface.co/{}/resolve/main/{}", repo, filename),
+        None => DEFAULT_MODEL_URL.to_string(),
+    };
+
     info!(
-        "embedded model missing at {}, downloading from HuggingFace",
-        model_path.display()
+        "embedded model missing at {}, downloading from {}",
+        model_path.display(),
+        url
     );
-    download_model(DEFAULT_MODEL_URL, &model_path).await?;
+    download_model(&url, &model_path).await?;
     Ok(model_path)
 }
 
@@ -249,14 +260,17 @@ fn default_model_dir() -> Result<PathBuf, String> {
 fn resolve_model_path(model_dir: &Path, model_hint: Option<&str>) -> PathBuf {
     if let Some(hint) = model_hint {
         let trimmed = hint.trim();
-        if !trimmed.is_empty() {
+        // Only treat as a file path when the hint ends with ".gguf".
+        // HuggingFace repo strings like "unsloth/Qwen3-4B-GGUF" also contain '/'
+        // but are NOT file paths — they are handled separately via repo_hint.
+        if !trimmed.is_empty() && trimmed.ends_with(".gguf") {
             let p = PathBuf::from(trimmed);
-            if p.is_absolute() || trimmed.contains('/') {
+            if p.is_absolute() {
                 return p;
             }
-            if trimmed.ends_with(".gguf") {
-                return model_dir.join(trimmed);
-            }
+            // Strip any directory prefix — only the bare filename matters here.
+            let filename = p.file_name().unwrap_or_default();
+            return model_dir.join(filename);
         }
     }
     model_dir.join(DEFAULT_MODEL_FILE)

@@ -282,7 +282,7 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         .timeout(Duration::from_secs(120))
         .build()?;
 
-    let engine = Arc::new(AsyncMutex::new(match EmbeddedEngine::initialize(Some(&local.model)).await {
+    let engine = Arc::new(AsyncMutex::new(match EmbeddedEngine::initialize(Some(&local.model), None).await {
         Ok(e) => {
             info!("cortex-proxy | embedded engine ready");
             Some(e)
@@ -448,11 +448,13 @@ async fn handle_reload_model(
     Json(body): Json<Value>,
 ) -> Response {
     let model_hint = body["model"].as_str().unwrap_or("").to_string();
+    let repo_hint  = body["repo"].as_str().unwrap_or("").to_string();
     let hint = if model_hint.is_empty() { None } else { Some(model_hint.as_str()) };
+    let repo = if repo_hint.is_empty()  { None } else { Some(repo_hint.as_str()) };
 
-    info!("cortex-proxy | reload-model requested: {:?}", hint);
+    info!("cortex-proxy | reload-model requested: model={:?} repo={:?}", hint, repo);
 
-    match EmbeddedEngine::initialize(hint).await {
+    match EmbeddedEngine::initialize(hint, repo).await {
         Ok(new_engine) => {
             *state.engine.lock().await = Some(new_engine);
             info!("cortex-proxy | model hot-swap complete");
