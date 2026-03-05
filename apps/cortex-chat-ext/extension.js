@@ -66,9 +66,13 @@ function callLocalLLM(port, userPrompt) {
             res.on('end', () => {
                 try {
                     const json = JSON.parse(data);
-                    resolve(json.choices[0].message.content.trim());
+                    if (json.error) {
+                        reject(new Error(json.error.message || 'engine_error'));
+                    } else {
+                        resolve(json.choices[0].message.content.trim());
+                    }
                 } catch (e) {
-                    reject(new Error('Parse error: ' + data.substring(0, 200)));
+                    reject(new Error('Parse error: ' + data.substring(0, 100)));
                 }
             });
         });
@@ -78,6 +82,49 @@ function callLocalLLM(port, userPrompt) {
         req.write(body);
         req.end();
     });
+}
+
+// ── Health check (fast ping — 1.5s timeout) ───────────────────────────────────
+function checkHealth(port) {
+    return new Promise(resolve => {
+        const body = JSON.stringify({
+            messages: [{ role: 'user', content: 'ping' }],
+            max_tokens: 1,
+            temperature: 0.0
+        });
+        const req = http.request({
+            hostname: '127.0.0.1', port,
+            path: '/v1/local/chat/completions', method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
+        }, res => { res.resume(); resolve(res.statusCode < 500); });
+        req.on('error', () => resolve(false));
+        req.setTimeout(1500, () => { req.destroy(); resolve(false); });
+        req.write(body);
+        req.end();
+    });
+}
+
+// ── Chunk long text by paragraphs/lines (charLimit per chunk) ─────────────────
+function splitIntoChunks(text, charLimit = 900) {
+    if (text.length <= charLimit) return [text];
+    const chunks = [];
+    let current = '';
+    const paragraphs = text.split(/\n\n+/);
+    for (const para of paragraphs) {
+        const lines = para.split('\n');
+        for (const line of lines) {
+            const candidate = current ? current + '\n' + line : line;
+            if (candidate.length > charLimit && current.length > 0) {
+                chunks.push(current.trim());
+                current = line;
+            } else {
+                current = candidate;
+            }
+        }
+        current += '\n';
+    }
+    if (current.trim()) chunks.push(current.trim());
+    return chunks.filter(c => c.length > 0);
 }
 
 // ── Sidebar WebView Provider ──────────────────────────────────────────────────
@@ -98,22 +145,39 @@ class CortexChatViewProvider {
 
     async _handleSend(rawInput) {
         if (!rawInput?.trim()) return;
-        this._post({ type: 'status', text: 'compressing...' });
+        const input = rawInput.trim();
+        this._post({ type: 'status', text: 'checking...' });
 
-        let payload = rawInput.trim();
-        // skip LLM call if input is already short ASCII (already minimal English)
-        const isAsciiShort = /^[\x00-\x7F]+$/.test(payload) && payload.length < 40;
+        let payload = input;
+        // skip compression for short ASCII (already minimal English)
+        const isAsciiShort = /^[\x00-\x7F]+$/.test(input) && input.length < 40;
 
         if (!isAsciiShort) {
-            try {
-                const port = await findLocalPort();
-                if (port) {
-                    payload = await callLocalLLM(port, rawInput);
-                } else {
-                    this._post({ type: 'warn', text: 'proxy offline — sending raw' });
+            const port = await findLocalPort();
+            const alive = port ? await checkHealth(port) : false;
+
+            if (!alive) {
+                // Fallback: proxy offline or unhealthy → send original prompt as-is
+                this._post({ type: 'warn', text: 'proxy offline — sending raw' });
+            } else {
+                try {
+                    const chunks = splitIntoChunks(input, 900);
+                    if (chunks.length === 1) {
+                        this._post({ type: 'status', text: 'compressing...' });
+                        payload = await callLocalLLM(port, input);
+                    } else {
+                        // Long prompt — compress each chunk then merge
+                        const results = [];
+                        for (let i = 0; i < chunks.length; i++) {
+                            this._post({ type: 'status', text: `compressing ${i + 1}/${chunks.length}...` });
+                            results.push(await callLocalLLM(port, chunks[i]));
+                        }
+                        payload = results.join(' ');
+                    }
+                } catch (e) {
+                    this._post({ type: 'warn', text: `compress failed: ${e.message}` });
+                    payload = input; // fallback to raw on any error
                 }
-            } catch (e) {
-                this._post({ type: 'warn', text: `compress failed: ${e.message}` });
             }
         }
 
