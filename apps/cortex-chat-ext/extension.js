@@ -13,13 +13,10 @@ const http = require('http');
 const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
 
 const COMPRESS_SYSTEM =
-    'You are a minimal English translator. Translate the user input to shortest possible English.
-' +
-    'Rules: max 15 words, no labels, no [ACT]/[FILE]/[LOGIC], no punctuation unless needed, remove filler words, use shortest synonyms.
-' +
-    'Output ONLY the translation. Nothing else.
-' +
-    'Examples: "ช่วยแก้บักใน login.rs" → "fix bug login.rs" | "ทดสอบว่าใช้งานได้ไหม" → "test works?" | "อธิบายวิธีการทำงานของ proxy" → "explain proxy flow"\'
+    'You are a minimal English translator. Translate the user input to shortest possible English.\n' +
+    'Rules: max 15 words, no labels, no punctuation unless needed, remove filler words, use shortest synonyms.\n' +
+    'Output ONLY the translation. Nothing else.\n' +
+    'Examples: "fix bug login.rs" | "test works?" | "explain proxy flow"';
 
 // ── Port probe ────────────────────────────────────────────────────────────────
 function probePort(port) {
