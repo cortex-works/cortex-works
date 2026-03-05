@@ -12,21 +12,18 @@ const http = require('http');
 
 const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
 
-const COMPRESS_SYSTEM =
-    'You are an expert technical text summarizer.\n' +
-    'Your ONLY task is to extract actionable intent from the user input and convert it to Telegraphic Shorthand.\n' +
-    '\n' +
-    'RULES:\n' +
-    '1. Translate everything to English. NO THAI allowed.\n' +
-    '2. Output format: action + target + context.\n' +
-    '3. Drop all adjectives, opinions, conclusions, and motivational text.\n' +
-    '4. If a sentence contains no actionable technical command or hard fact, DELETE IT.\n' +
-    '5. Do not repeat yourself. Keep output under 20 words.\n' +
-    '6. IGNORE all context, reasons, explanations, and apologies. Extract ONLY actionable tasks.\n' +
-    '7. DO NOT use quotation marks. Separate items with periods or spaces only.\n' +
-    '\n' +
-    'Example Input: "ช่วยแก้บักหน่อยครับ ระบบมันพังเวลาเปิดไฟล์ PDF ลองดูให้ทีนะ สู้ๆ"\n' +
-    'Example Output: fix PDF file open bug';
+// Minimal system role — real instruction is post-prompted at end of user message
+// (DeltaNet/Linear Attention has recency bias: instructions at bottom get more attention)
+const COMPRESS_SYSTEM = 'You are a technical text compressor. Follow the INSTRUCTION at the end of the message.';
+
+// Build post-prompted user message: [TEXT]...[\/TEXT] then instruction last
+function buildCompressPrompt(text) {
+    return (
+        '[TEXT]\n' + text + '\n[/TEXT]\n\n' +
+        'INSTRUCTION: Extract ONLY actionable technical commands from the text above. ' +
+        '100% English. No Thai. No quotes. Max 15 words. Ignore reasons and apologies.'
+    );
+}
 
 // ── Port probe ────────────────────────────────────────────────────────────────
 function probePort(port) {
@@ -55,10 +52,11 @@ function callLocalLLM(port, userPrompt) {
         const body = JSON.stringify({
             messages: [
                 { role: 'system', content: COMPRESS_SYSTEM },
-                { role: 'user', content: userPrompt }
+                { role: 'user', content: buildCompressPrompt(userPrompt) }
             ],
             max_tokens: 60,
-            temperature: 0.3,
+            temperature: 0.0,
+            top_k: 1,
             repetition_penalty: 1.15
         });
 

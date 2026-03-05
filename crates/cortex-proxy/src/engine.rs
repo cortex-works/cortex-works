@@ -153,9 +153,11 @@ impl EngineCore {
 
         ctx.decode(&mut batch).map_err(|e| e.to_string())?;
 
+        // Greedy decoding — no temperature randomness (top_k=1 equivalent).
+        // Matches DeltaNet + MTP architecture of Qwen3: deterministic sampling
+        // prevents MTP lookahead from triggering repetition spirals.
         let mut sampler = LlamaSampler::chain_simple([
             LlamaSampler::penalties(64, 1.3, 0.0, 0.0),
-            LlamaSampler::dist(1234),
             LlamaSampler::greedy(),
         ]);
         let mut decoder = encoding_rs::UTF_8.new_decoder();
