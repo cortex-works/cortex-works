@@ -1,5 +1,6 @@
 const vscode = require('vscode');
 const http = require('http');
+const https = require('https');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CORTEX CHAT EXTENSION — UI-level compression + Copilot injection
@@ -26,30 +27,74 @@ function buildCompressPrompt(text) {
 }
 
 // ── Known HuggingFace model presets ─────────────────────────────────────────
-// `id` is the canonical single-field format: "org/repo/filename.gguf"
+// `id` uses llama.cpp / HF style: "org/repo:quant"
 const KNOWN_MODELS = [
-    { label: 'Qwen3-1.7B  Q4_K_M  (1.1 GB) ★ default', id: 'unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q4_K_M.gguf' },
-    { label: 'Qwen3-1.7B  Q8_0   (1.9 GB)',             id: 'unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q8_0.gguf'   },
-    { label: 'Qwen3-4B    Q4_K_M  (2.6 GB)',            id: 'unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf'     },
-    { label: 'Qwen3-4B    Q8_0   (4.7 GB)',             id: 'unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q8_0.gguf'       },
-    { label: 'Qwen3-8B    Q4_K_M  (5.2 GB)',            id: 'unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf'     },
-    { label: 'Qwen3-14B   Q4_K_M  (9.8 GB)',            id: 'unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf'   },
+    { label: 'Qwen3-1.7B  Q4_K_M  (1.1 GB) ★ default', id: 'unsloth/Qwen3-1.7B-GGUF:Q4_K_M' },
+    { label: 'Qwen3-1.7B  Q8_0   (1.9 GB)',             id: 'unsloth/Qwen3-1.7B-GGUF:Q8_0'   },
+    { label: 'Qwen3-4B    Q4_K_M  (2.6 GB)',            id: 'unsloth/Qwen3-4B-GGUF:Q4_K_M'   },
+    { label: 'Qwen3-4B    Q8_0   (4.7 GB)',             id: 'unsloth/Qwen3-4B-GGUF:Q8_0'     },
+    { label: 'Qwen3-8B    Q4_K_M  (5.2 GB)',            id: 'unsloth/Qwen3-8B-GGUF:Q4_K_M'   },
+    { label: 'Qwen3-14B   Q4_K_M  (9.8 GB)',            id: 'unsloth/Qwen3-14B-GGUF:Q4_K_M'  },
 ];
 
-// ── Parse a single model ID string into { file, repo } ───────────────────────
-// Accepts:
-//   https://huggingface.co/org/repo/resolve/main/file.gguf  → {repo:'org/repo', file:'file.gguf'}
-//   org/repo/file.gguf                                      → {repo:'org/repo', file:'file.gguf'}
-//   file.gguf                                               → {repo:'',        file:'file.gguf'}
+// ── Parse a model ID string ────────────────────────────────────────────────
+// Returns { repo, file, quant }.
+//   quant is non-null when the file must be resolved via HF API.
+//
+// Accepted formats:
+//   org/repo:quant          → { repo:'org/repo', file:null,      quant:'Q4_K_M' }
+//   org/repo/file.gguf      → { repo:'org/repo', file:'f.gguf',  quant:null }
+//   https://hf.co/.../f.gguf → { repo:'org/repo', file:'f.gguf',  quant:null }
+//   file.gguf               → { repo:'',         file:'f.gguf',  quant:null }
 function parseModelId(input) {
     const s = (input || '').trim();
+    // Full HF URL
     const urlMatch = s.match(/huggingface\.co\/([^/]+\/[^/]+)\/resolve\/[^/]+\/([^/?#]+\.gguf)/i);
-    if (urlMatch) return { repo: urlMatch[1], file: urlMatch[2] };
+    if (urlMatch) return { repo: urlMatch[1], file: urlMatch[2], quant: null };
+    // org/repo:quant  (llama.cpp / HF style)
+    const colonMatch = s.match(/^([^/]+\/[^/:]+):([^/\s]+)$/);
+    if (colonMatch) return { repo: colonMatch[1], file: null, quant: colonMatch[2] };
+    // org/repo/file.gguf
     if (s.includes('/') && s.endsWith('.gguf')) {
         const slash = s.lastIndexOf('/');
-        return { repo: s.slice(0, slash), file: s.slice(slash + 1) };
+        return { repo: s.slice(0, slash), file: s.slice(slash + 1), quant: null };
     }
-    return { repo: '', file: s };
+    // bare filename
+    return { repo: '', file: s, quant: null };
+}
+
+// ── Resolve org/repo:quant → actual filename via HF siblings API ─────────────
+function resolveHFQuant(repo, quant) {
+    return new Promise(resolve => {
+        const req = https.get(
+            `https://huggingface.co/api/models/${encodeURIComponent(repo).replace('%2F', '/')}`,
+            { headers: { 'User-Agent': 'cortex-chat-vscode/1.0' } },
+            res => {
+                let data = '';
+                res.on('data', d => data += d);
+                res.on('end', () => {
+                    try {
+                        const files = (JSON.parse(data).siblings || [])
+                            .map(s => s.rfilename)
+                            .filter(f => f.endsWith('.gguf'));
+                        resolve(files.find(f => f.toUpperCase().includes(quant.toUpperCase())) || null);
+                    } catch (_) { resolve(null); }
+                });
+            }
+        );
+        req.on('error', () => resolve(null));
+        req.setTimeout(8000, () => { req.destroy(); resolve(null); });
+    });
+}
+
+// ── Fully resolve a modelId to { repo, file } (async) ─────────────────────
+async function resolveModelId(input) {
+    const { repo, file, quant } = parseModelId(input);
+    if (file) return { repo, file };  // already fully resolved
+    // Need to look up the filename via HF API
+    const resolved = await resolveHFQuant(repo, quant);
+    if (resolved) return { repo, file: resolved };
+    throw new Error(`Cannot resolve "${quant}" in ${repo} — check the repo name or use the full filename`);
 }
 
 // ── List models (GET /v1/local/models) ───────────────────────────────────────
@@ -304,15 +349,26 @@ class CortexChatViewProvider {
             vscode.window.showWarningMessage('Cortex proxy is offline. Start cortex-mcp first.');
             return;
         }
-        const { file, repo } = parseModelId(modelId);
-        const label = repo ? `${repo}/${file}` : file;
+        // Show the human-readable id immediately while we (possibly) resolve quant
+        this.postModelStatus(`🔄 resolving ${modelId}…`, true);
+        vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: resolving ${modelId}…`);
+        let resolved;
+        try {
+            resolved = await resolveModelId(modelId);
+        } catch (e) {
+            this.postModelStatus(`⚠ ${e.message}`, false);
+            vscode.window.showErrorMessage(`Cortex: ${e.message}`);
+            return;
+        }
+        const { file, repo } = resolved;
+        const label = modelId; // keep the short form (e.g. org/repo:quant) for display
         this.postModelStatus(`🔄 loading ${label}…`, true);
-        vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: loading ${label}…`);
+        vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: loading ${file}…`);
         try {
             await reloadModel(port, file, repo);
             this.postModelStatus(`✓ ${label}`, false);
             vscode.window.setStatusBarMessage(`$(zap) Cortex: ${label}`, 5000);
-            vscode.window.showInformationMessage(`Cortex: model switched to ${label}`);
+            vscode.window.showInformationMessage(`Cortex: model switched to ${label} (${file})`);
         } catch (e) {
             this.postModelStatus(`⚠ load failed: ${e.message}`, false);
             vscode.window.showErrorMessage(`Cortex: model load failed — ${e.message}`);
@@ -450,7 +506,11 @@ function activate(context) {
             const items = [];
             // 1. On-disk files (✅ downloaded)
             for (const f of available) {
-                const preset = KNOWN_MODELS.find(m => parseModelId(m.id).file === f);
+                // Try to match against a preset using the quant tag
+                const preset = KNOWN_MODELS.find(m => {
+                    const p = parseModelId(m.id);
+                    return p.quant ? f.toUpperCase().includes(p.quant.toUpperCase()) && f.endsWith('.gguf') : p.file === f;
+                });
                 items.push({
                     label: preset ? preset.label : f,
                     detail: preset ? preset.id : f,
@@ -460,14 +520,18 @@ function activate(context) {
             }
             // 2. Presets not yet on disk (☁ will download)
             for (const m of KNOWN_MODELS) {
-                if (!available.includes(parseModelId(m.id).file)) {
+                const { quant } = parseModelId(m.id);
+                const onDisk = quant
+                    ? available.some(f => f.toUpperCase().includes(quant.toUpperCase()))
+                    : available.includes(parseModelId(m.id).file);
+                if (!onDisk) {
                     items.push({ label: m.label, detail: m.id, description: '☁ will download', id: m.id });
                 }
             }
             // 3. Custom / paste URL
             items.push({
                 label: '✏️  Enter HuggingFace ID or URL…',
-                detail: 'e.g.  unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf  or full https:// URL',
+                detail: 'e.g.  unsloth/Qwen3-4B-GGUF:Q4_K_M  •  org/repo/file.gguf  •  https://huggingface.co/...',
                 description: '',
                 id: null
             });
@@ -483,15 +547,17 @@ function activate(context) {
             if (!chosenId) {
                 chosenId = await vscode.window.showInputBox({
                     prompt: 'Enter HuggingFace ID or URL',
-                    placeHolder: 'unsloth/Qwen3-4B-GGUF/Qwen3-4B-Q4_K_M.gguf',
+                    placeHolder: 'unsloth/Qwen3-4B-GGUF:Q4_K_M',
                     value: vscode.workspace.getConfiguration('cortexChat').get('modelId', '')
                 });
                 if (!chosenId) return;
             }
 
-            // Normalise URL → org/repo/file.gguf before saving
-            const { repo, file } = parseModelId(chosenId);
-            const normalised = repo ? `${repo}/${file}` : file;
+            // Normalise full URL → org/repo:path is preserved as-is; org/repo/file.gguf stays
+            const parsed = parseModelId(chosenId);
+            const normalised = parsed.quant
+                ? `${parsed.repo}:${parsed.quant}`           // keep short form
+                : parsed.repo ? `${parsed.repo}/${parsed.file}` : parsed.file;
 
             // Suppress auto-reload — load manually below
             await vscode.workspace.getConfiguration('cortexChat').update(
