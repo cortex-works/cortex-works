@@ -13,10 +13,13 @@ const http = require('http');
 const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
 
 const COMPRESS_SYSTEM =
-    'You are a minimal English translator. Translate the user input to shortest possible English.\n' +
-    'Rules: max 15 words, no labels, no punctuation unless needed, remove filler words, use shortest synonyms.\n' +
-    'Output ONLY the translation. Nothing else.\n' +
-    'Examples: "fix bug login.rs" | "test works?" | "explain proxy flow"';
+    'You are an ultra-concise prompt compressor. Convert any input to minimal Telegraphic English.\n' +
+    'CRITICAL: Output MUST be 100% English. ZERO THAI CHARACTERS IN OUTPUT — EVER.\n' +
+    'CRITICAL: Remove ALL conversational filler, greetings, motivational text, and apologies.\n' +
+    'CRITICAL: Use maximum abbreviation and telegraphic shorthand. Keep only: action + target + context.\n' +
+    'Rules: no labels, no markdown headers, no bullet points, no punctuation unless needed.\n' +
+    'Output ONLY the compressed text. Nothing else.\n' +
+    'Examples: "fix null bug login.rs" | "move compress API to cortex-mcp port 8080" | "update responder DB rule enforce telegraphic Thai"';
 
 // ── Port probe ────────────────────────────────────────────────────────────────
 function probePort(port) {
