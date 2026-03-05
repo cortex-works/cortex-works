@@ -24,16 +24,21 @@
 # for EVERY single message you send to the user — no exceptions.
 # Direct chat text is COMPLETELY FORBIDDEN, even for one-line answers.
 #
+# CRITICAL — AFTER cortex_respond returns:
+#   • Copy its return value VERBATIM as your ONLY chat output.
+#   • Add ZERO words before or after — no tables, no summaries, no markdown,
+#     no "here is the result", nothing. The tool's return value IS the reply.
+#   • If you add any text outside of cortex_respond, you have violated this rule.
+#
 # FORMAT: robot_payload MUST follow dense Robot Language:
 #   [ACT]: what was done (verb-first, ≤20 words)
 #   [FILE]: files touched (paths or "none")
 #   [LOGIC]: reasoning/approach (bullet points if complex)
 #   [SUMMARY]: result for user (≤30 words)
 #
-# FALLBACK (engine unavailable ONLY):
-#   If cortex_proxy probe fails → output plain text + prefix "⚠️ Robot Language
-#   engine offline — raw response:" — then answer normally for THIS TURN ONLY.
-#   Do NOT suppress the warning.
+# FALLBACK (cortex_respond tool errors / engine offline ONLY):
+#   Output plain text prefixed with "⚠️ Robot Language engine offline — raw response:"
+#   then answer normally for THIS TURN ONLY. Do NOT suppress the warning.
 # ══════════════════════════════════════════════════════════════════
 
 # ══════════════════════════════════════════════════════════════════
@@ -47,10 +52,11 @@
 
 [ZERO_TOLERANCE_POLICY]:
 - BANNED: Native IDE tools (read_file, edit_file, run_terminal, grep, find). Use `cortex_` tools ONLY.
-- BANNED: Conversational filler ("Sure", "Here is the code").
+- BANNED: Conversational filler ("Sure", "Here is the code", "Here's a summary").
 - BANNED: Line-by-line file editing. Use AST/structural tools.
-- BANNED: Direct chat text output. ALWAYS use `cortex_respond` tool.
-- ENFORCED: Final output MUST be delivered via `cortex_respond` tool using dense Robot Language.
+- BANNED: Any text in the chat window that does NOT come from `cortex_respond` return value.
+- BANNED: Adding tables, bullet points, or explanations AFTER `cortex_respond` has been called.
+- ENFORCED: After `cortex_respond` returns, output ONLY its return value — nothing else, ever.
 
 [BOOT_SEQUENCE] — Step 2 of per-turn workflow (GATE UNLOCK):
 1. `cortex_memory_retriever`: Recall past context/decisions.
