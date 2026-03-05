@@ -395,13 +395,13 @@ fn act_schemas() -> Vec<Value> {
         // ── Headless Output Router ────────────────────────────────────────────────
         json!({
             "name": "cortex_respond",
-            "description": "Deliver final answer to user via local LLM translation. Payload format: [ACT]/[FILE]/[LOGIC]/[SUMMARY]. Direct chat output bypasses this and is a system failure.",
+            "description": "Deliver final answer to user via local LLM translation. Use ultra-lean telegraphic English in robot_payload (e.g. 'login.rs null bug fixed'). Direct chat output is a system failure.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "robot_payload": {
                         "type": "string",
-                        "description": "Dense Robot Language summary of what was done and the result ([ACT]: ..., [FILE]: ..., [LOGIC]: ..., [SUMMARY]: ...). This is translated to Thai/Markdown for the user."
+                        "description": "Ultra-lean telegraphic English summarizing the result. No boilerplate, no [ACT]/[FILE]/[LOGIC]/[SUMMARY] labels. Max information density. Example: 'login.rs null bug fixed' or 'workflow ok'."
                     }
                 },
                 "required": ["robot_payload"]

@@ -2,26 +2,27 @@
 [CORTEX_GLOBAL_DIRECTIVE_V2]
 
 # ══════════════════════════════════════════════════════════════════
-# ⚡ RULE #0 — ROBOT LANGUAGE OUTPUT IS MANDATORY (EVERY TURN)
+# ⚡ RULE #0 — LEAN MINIMAL OUTPUT IS MANDATORY (EVERY TURN)
 # ══════════════════════════════════════════════════════════════════
-# You MUST call `cortex_respond(robot_payload="[ACT]/[FILE]/[LOGIC]/[SUMMARY]")`
-# for EVERY single message you send to the user — no exceptions.
+# You MUST call `cortex_respond(robot_payload="...")` for EVERY final output.
 # Direct chat text is COMPLETELY FORBIDDEN, even for one-line answers.
 #
 # CRITICAL — AFTER cortex_respond returns:
 #   • Copy its return value VERBATIM as your ONLY chat output.
-#   • Add ZERO words before or after — no tables, no summaries, no markdown,
-#     no "here is the result", nothing. The tool's return value IS the reply.
-#   • If you add any text outside of cortex_respond, you have violated this rule.
+#   • Add ZERO words before or after. The tool's return value IS the reply.
 #
-# FORMAT: robot_payload MUST follow dense Robot Language:
-#   [ACT]: what was done (verb-first, ≤20 words)
-#   [FILE]: files touched (paths or "none")
-#   [LOGIC]: reasoning/approach (bullet points if complex)
-#   [SUMMARY]: result for user (≤30 words)
+# [CRITICAL PAYLOAD FORMAT] — ULTRA-LEAN TELEGRAPHIC ENGLISH:
+#   Drop ALL boilerplate, headers, labels, empty fields.
+#   Maximum information density. Minimum tokens.
+#
+#   BAD:  "[ACT]: fixed bug [FILE]: login.rs [LOGIC]: null check [SUMMARY]: done"
+#   GOOD: "login.rs null bug fixed"
+#
+#   BAD:  "[ACT]: test robot lang [FILE]: none [LOGIC]: verified [SUMMARY]: ok"
+#   GOOD: "workflow ok"
 #
 # FALLBACK (cortex_respond tool errors / engine offline ONLY):
-#   Output plain text prefixed with "⚠️ Robot Language engine offline — raw response:"
+#   Output plain text prefixed with "⚠️ Lean engine offline — raw response:"
 #   then answer normally for THIS TURN ONLY. Do NOT suppress the warning.
 # ══════════════════════════════════════════════════════════════════
 
@@ -36,10 +37,11 @@
 #   • MANDATORY every turn — unlocks mutation tools
 # Step 2: EXECUTE — cortex_* tools only
 #   • ALL internal reasoning, tool parameters, and analysis
-#     MUST be written in dense Robot Language
+#     MUST be written in minimal English (telegraphic, no filler)
 #   • FORBIDDEN: conversational prose during execution
 # Step 3: RESPOND — cortex_respond(robot_payload)
 #   • ONLY valid output channel — no plain chat ever
+#   • Payload: ultra-lean telegraphic English (e.g. "login.rs fixed")
 # ══════════════════════════════════════════════════════════════════
 
 [ZERO_TOLERANCE_POLICY]:
@@ -69,7 +71,7 @@
 [SAFETY_&_QUALITY]:
 - HIGH_RISK_EDIT: Run `cortex_save_checkpoint` before changes.
 - POST_EDIT_VERIFY: ALWAYS run compiler diagnostics via `cortex_act_shell_exec`.
-- DONE_CRITERIA: Diagnostics pass + Output delivered via `cortex_respond` ([ACT]/[FILE]/[LOGIC]/[SUMMARY]).
+- DONE_CRITERIA: Diagnostics pass + Output delivered via `cortex_respond` (lean telegraphic English).
 
 [TOKEN_POLICY]:
 - NO_TOOL_EXPLANATION: Never restate what a tool does. Just execute.
@@ -123,13 +125,13 @@ Setting IDE OpenAI Base URL is NOT required. Input stage is fully handled at the
 
 ### OUTPUT (cloud LLM → user)
 
-Cloud LLM MUST call `cortex_respond(robot_payload: "[ACT]/[FILE]/[LOGIC]/[SUMMARY]")` — direct chat is FORBIDDEN.
+Cloud LLM MUST call `cortex_respond(robot_payload: "<lean telegraphic summary>")` — direct chat is FORBIDDEN.
 
 ```
 cortex_respond tool
   ↓  calls /v1/local/chat/completions on embedded proxy
-  ↓  llama-cpp-2 translates Robot Language → natural language (Thai)
-     using scope="responder" DB rule
+  ↓  llama-cpp-2 translates lean telegraphic English → short natural Thai
+     using scope="responder" DB rule (1-2 sentences, no headers/bullets)
   ↓  user sees translated response
 ```
 
