@@ -150,6 +150,7 @@ class CortexChatViewProvider {
         webviewView.webview.html = this._html();
         webviewView.webview.onDidReceiveMessage(async msg => {
             if (msg.type === 'send') await this._handleSend(msg.text);
+            if (msg.type === 'openSettings') vscode.commands.executeCommand('workbench.action.openSettings', 'cortexChat');
         });
     }
 
@@ -250,12 +251,17 @@ button{background:var(--vscode-button-background);color:var(--vscode-button-fore
   border:none;border-radius:4px;padding:6px 10px;cursor:pointer;font-size:12px;font-weight:600;width:100%}
 button:hover{background:var(--vscode-button-hoverBackground)}
 button:disabled{opacity:.45;cursor:default}
+#gear{background:none;border:none;width:auto;padding:2px 6px;font-size:14px;opacity:.5;cursor:pointer;float:right;margin-top:-2px}
+#gear:hover{opacity:1;background:none}
 .hint{font-size:10px;color:var(--vscode-descriptionForeground);text-align:center;opacity:.6}
 </style>
 </head><body>
 <div id="history"><div class="info">⚡ พิมพ์ภาษาไทย — จะถูกบีบอัดก่อนส่ง Copilot อัตโนมัติ</div></div>
 <div id="footer">
-  <div id="status"></div>
+  <div style="display:flex;align-items:center;justify-content:space-between">
+    <div id="status"></div>
+    <button id="gear" title="Cortex Chat Settings">⚙</button>
+  </div>
   <textarea id="inp" rows="3" placeholder="ช่วยแก้บักใน login.rs หน่อย&#10;หรือ / fix bug login.rs"></textarea>
   <button id="btn">⚡ Send to Copilot</button>
   <div class="hint">Ctrl+Enter / ⌘+Enter to send</div>
@@ -263,6 +269,7 @@ button:disabled{opacity:.45;cursor:default}
 <script>
 const api=acquireVsCodeApi(),inp=document.getElementById('inp'),btn=document.getElementById('btn'),
   hist=document.getElementById('history'),st=document.getElementById('status');
+document.getElementById('gear').addEventListener('click',()=>api.postMessage({type:'openSettings'}));
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 function add(cls,lbl,txt){
   const d=document.createElement('div');d.className='msg '+cls;
