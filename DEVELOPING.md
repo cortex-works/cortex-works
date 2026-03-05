@@ -63,11 +63,15 @@ cargo check --workspace 2>&1 | grep -E "^error"
 
 | Cause | Fix Applied |
 |-------|-------------|
-| No compilation cache | `sccache` configured in `~/.cargo/config.toml` |
-| Full DWARF debug info in dev | `debug = 1` in `[profile.dev]` |
-| External deps recompile every time | `[profile.dev.package."*"]` opt-level=2 → cached forever |
+| No compilation cache | `sccache` configured in `~/.cargo/config.toml` (survives `cargo clean`) |
+| `opt-level = 0` for dev — adds overhead | `opt-level = 1` in `[profile.dev]` — sweet spot per benchmark |
+| External deps recompile constantly | `[profile.dev.package."*"]` opt-level=2 → compiled once, cached by sccache forever |
+| Full DWARF debug info in dev | `debug = 1` in `[profile.dev]` (line+file only, not full DWARF) |
 | `dsymutil` merge step on macOS link | `split-debuginfo = "unpacked"` in `~/.cargo/config.toml` |
+| Serial compilation | `jobs = 14` (all CPU cores) in `~/.cargo/config.toml` |
 | `release` uses `codegen-units = 1` | Use `--profile release-fast` for dev, `--release` only for releases |
+
+> **Note on fast linkers (lld/zld):** The commonly cited `zld` linker only supports x86_64 macOS. This machine is Apple Silicon (aarch64). Apple's default `ld` on arm64 is already well-optimized; the `split-debuginfo = "unpacked"` flag achieves similar savings by skipping the slow `dsymutil` step.
 
 **Expected build times after setup:**
 

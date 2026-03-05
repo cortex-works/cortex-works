@@ -150,11 +150,13 @@ cortex-scout = { path = "crates/cortex-scout" }
 #   - [dev.package."*"] compiles ALL external deps at opt-level 2 ONCE and
 #     caches them; they will not recompile unless their version changes.
 [profile.dev]
-opt-level   = 0
+# opt-level = 1: compile our code with minimal opt (not 0 — avoids extra steps)
+# that the guide shows hits the sweet spot: 0 adds debug overhead, 2 is too slow
+opt-level   = 1
 debug       = 1
 incremental = true
 
-# External crates: compile optimized, strip debug info → cached forever
+# External crates: compile optimized, strip debug info → cached forever by sccache
 [profile.dev.package."*"]
 opt-level = 2
 debug     = false
