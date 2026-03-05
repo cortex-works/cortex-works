@@ -146,14 +146,22 @@ function activate(context) {
     const cmd = vscode.commands.registerCommand('cortex.chat', cortexChatCommand);
     context.subscriptions.push(cmd);
 
-    // Status bar button (right side, high priority)
-    const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+    // Status bar button — Left side, high priority so it's always visible
+    const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 500);
     statusBar.command = 'cortex.chat';
-    statusBar.text = '✦ Cortex';
-    statusBar.tooltip = 'Cortex Chat: compress & send to Copilot  (Cmd+Shift+; on Mac / Ctrl+Shift+C on Win/Linux)';
+    statusBar.text = '$(zap) Cortex Chat';
+    statusBar.tooltip = 'Click to compress & send to Copilot\n(or Cmd+Shift+P → "Cortex")';
     statusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     statusBar.show();
     context.subscriptions.push(statusBar);
+
+    // Startup notification — helps user discover the button
+    vscode.window.showInformationMessage(
+        'Cortex Chat ready! Click $(zap) Cortex Chat in the status bar (bottom-left) or run "Cortex: Compress" from Command Palette.',
+        'Open Now'
+    ).then(choice => {
+        if (choice === 'Open Now') vscode.commands.executeCommand('cortex.chat');
+    });
 }
 
 function deactivate() {}
