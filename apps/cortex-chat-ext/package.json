@@ -1,8 +1,8 @@
 {
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
-    "description": "UI-level Robot Language compression — compress any language to Robot Language and inject into Copilot chat transparently.",
-    "version": "1.0.3",
+    "description": "Sidebar chat panel — compress Thai/any language to minimal English and inject into Copilot transparently.",
+    "version": "1.0.4",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -13,15 +13,31 @@
         "Other",
         "AI"
     ],
-    "activationEvents": [
-        "onCommand:cortex.chat"
-    ],
+    "activationEvents": ["*"],
     "main": "./extension.js",
     "contributes": {
+        "viewsContainers": {
+            "activitybar": [
+                {
+                    "id": "cortex-panel",
+                    "title": "Cortex Chat",
+                    "icon": "media/cortex.svg"
+                }
+            ]
+        },
+        "views": {
+            "cortex-panel": [
+                {
+                    "type": "webview",
+                    "id": "cortex.chatView",
+                    "name": "Chat"
+                }
+            ]
+        },
         "commands": [
             {
                 "command": "cortex.chat",
-                "title": "Cortex: Compress & Send to Copilot",
+                "title": "Cortex: Open Chat Panel",
                 "icon": "$(zap)"
             }
         ]

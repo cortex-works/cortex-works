@@ -83,89 +83,162 @@ function callLocalLLM(port, userPrompt) {
     });
 }
 
-// ── Main command ──────────────────────────────────────────────────────────────
-async function cortexChatCommand() {
-    // 1. Get user input
-    const rawInput = await vscode.window.showInputBox({
-        prompt: 'Cortex Chat — พิมพ์ภาษาไทยหรืออังกฤษ (บีบอัดก่อนส่ง Copilot อัตโนมัติ)',
-        placeHolder: 'e.g.  ช่วยแก้บักใน login.rs หน่อย  /  fix null check in auth handler',
-        ignoreFocusOut: true
-    });
-    if (!rawInput || !rawInput.trim()) return;
+// ── Sidebar WebView Provider ──────────────────────────────────────────────────
+class CortexChatViewProvider {
+    constructor(context) {
+        this._context = context;
+        this._view = null;
+    }
 
-    // 2. Skip compression if already Robot Language
-    const alreadyRL = /^\[ACT\]:|^\[FILE\]:|^\[LOGIC\]:/.test(rawInput.trim());
-    let payload = rawInput.trim();
+    resolveWebviewView(webviewView) {
+        this._view = webviewView;
+        webviewView.webview.options = { enableScripts: true };
+        webviewView.webview.html = this._html();
+        webviewView.webview.onDidReceiveMessage(async msg => {
+            if (msg.type === 'send') await this._handleSend(msg.text);
+        });
+    }
 
-    if (!alreadyRL) {
-        const statusBar = vscode.window.setStatusBarMessage('$(loading~spin) Cortex: compressing…', 12000);
-        try {
-            const port = await findLocalPort();
+    async _handleSend(rawInput) {
+        if (!rawInput?.trim()) return;
+        this._post({ type: 'status', text: 'compressing...' });
 
-            if (!port) {
-                const choice = await vscode.window.showWarningMessage(
-                    'Cortex proxy offline (ports 8080-8089 unreachable). Proceed with uncompressed input?',
-                    'Send Raw', 'Cancel'
-                );
-                if (choice !== 'Send Raw') { statusBar.dispose(); return; }
-            } else {
-                payload = await callLocalLLM(port, rawInput);
+        let payload = rawInput.trim();
+        // skip LLM call if input is already short ASCII (already minimal English)
+        const isAsciiShort = /^[\x00-\x7F]+$/.test(payload) && payload.length < 40;
+
+        if (!isAsciiShort) {
+            try {
+                const port = await findLocalPort();
+                if (port) {
+                    payload = await callLocalLLM(port, rawInput);
+                } else {
+                    this._post({ type: 'warn', text: 'proxy offline — sending raw' });
+                }
+            } catch (e) {
+                this._post({ type: 'warn', text: `compress failed: ${e.message}` });
             }
-        } catch (e) {
-            vscode.window.showWarningMessage(`Cortex compress error: ${e.message}. Sending raw input.`);
-        } finally {
-            statusBar.dispose();
+        }
+
+        this._post({ type: 'sent', compressed: payload });
+
+        try {
+            await vscode.commands.executeCommand('workbench.action.chat.open', { query: payload });
+            setTimeout(async () => {
+                try {
+                    await vscode.commands.executeCommand('workbench.action.chat.acceptInput');
+                } catch (_) {
+                    await vscode.env.clipboard.writeText(payload);
+                    this._post({ type: 'info', text: 'copied to clipboard — paste into Copilot' });
+                }
+            }, 450);
+        } catch (_) {
+            await vscode.env.clipboard.writeText(payload);
+            this._post({ type: 'info', text: 'copied to clipboard — paste into Copilot' });
         }
     }
 
-    // 3. Inject into Copilot chat and auto-submit
-    try {
-        await vscode.commands.executeCommand('workbench.action.chat.open', { query: payload });
-        // Give the chat panel time to populate before submitting
-        setTimeout(async () => {
-            try {
-                await vscode.commands.executeCommand('workbench.action.chat.acceptInput');
-            } catch (_) {
-                // acceptInput failed — fall back to clipboard
-                await vscode.env.clipboard.writeText(payload);
-                vscode.window.showInformationMessage(
-                    'Cortex: Robot Language copied to clipboard — paste into Copilot chat (⌘V / Ctrl+V then Enter)'
-                );
-            }
-        }, 400);
-    } catch (e) {
-        // chat.open not available — clipboard fallback
-        await vscode.env.clipboard.writeText(payload);
-        vscode.window.showInformationMessage(
-            'Cortex: Robot Language copied to clipboard — paste into Copilot chat'
-        );
+    _post(msg) { if (this._view) this._view.webview.postMessage(msg); }
+    focus() { if (this._view) this._view.show(true); }
+
+    _html() {
+        return /* html */`<!DOCTYPE html><html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;flex-direction:column;height:100vh;padding:8px;gap:6px;
+  font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);
+  color:var(--vscode-foreground);background:transparent}
+#history{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding-bottom:4px}
+.msg{padding:5px 8px;border-radius:4px;font-size:12px;line-height:1.5;word-break:break-word}
+.you{background:var(--vscode-input-background);border-left:2px solid var(--vscode-focusBorder,#007acc)}
+.sent{background:var(--vscode-editor-selectionBackground);border-left:2px solid #e8a000;
+  font-family:var(--vscode-editor-font-family,monospace);font-size:11px}
+.info,.warn{font-size:11px;color:var(--vscode-descriptionForeground);font-style:italic;padding:2px 4px}
+.warn{color:#e8a000}
+.lbl{font-size:9px;opacity:.45;text-transform:uppercase;letter-spacing:.5px;margin-bottom:2px}
+#footer{display:flex;flex-direction:column;gap:4px;flex-shrink:0}
+#status{font-size:11px;color:var(--vscode-descriptionForeground);min-height:15px}
+textarea{width:100%;resize:none;
+  background:var(--vscode-input-background);color:var(--vscode-input-foreground);
+  border:1px solid var(--vscode-input-border,transparent);border-radius:4px;
+  padding:6px;font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);
+  outline:none;line-height:1.4}
+textarea:focus{border-color:var(--vscode-focusBorder,#007acc)}
+button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);
+  border:none;border-radius:4px;padding:6px 10px;cursor:pointer;font-size:12px;font-weight:600;width:100%}
+button:hover{background:var(--vscode-button-hoverBackground)}
+button:disabled{opacity:.45;cursor:default}
+.hint{font-size:10px;color:var(--vscode-descriptionForeground);text-align:center;opacity:.6}
+</style>
+</head><body>
+<div id="history"><div class="info">⚡ พิมพ์ภาษาไทย — จะถูกบีบอัดก่อนส่ง Copilot อัตโนมัติ</div></div>
+<div id="footer">
+  <div id="status"></div>
+  <textarea id="inp" rows="3" placeholder="ช่วยแก้บักใน login.rs หน่อย&#10;หรือ / fix bug login.rs"></textarea>
+  <button id="btn">⚡ Send to Copilot</button>
+  <div class="hint">Ctrl+Enter / ⌘+Enter to send</div>
+</div>
+<script>
+const api=acquireVsCodeApi(),inp=document.getElementById('inp'),btn=document.getElementById('btn'),
+  hist=document.getElementById('history'),st=document.getElementById('status');
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function add(cls,lbl,txt){
+  const d=document.createElement('div');d.className='msg '+cls;
+  d.innerHTML='<div class="lbl">'+lbl+'</div>'+esc(txt);
+  hist.appendChild(d);hist.scrollTop=hist.scrollHeight;
+}
+function send(){
+  const t=inp.value.trim();if(!t)return;
+  add('you','you',t);inp.value='';st.textContent='⏳ compressing...';btn.disabled=true;
+  api.postMessage({type:'send',text:t});
+}
+btn.addEventListener('click',send);
+inp.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send();}});
+window.addEventListener('message',e=>{
+  const m=e.data;
+  if(m.type==='status')st.textContent=m.text;
+  else if(m.type==='sent'){st.textContent='✓ sent';btn.disabled=false;add('sent','→ copilot',m.compressed);}
+  else if(m.type==='info'){st.textContent=m.text;btn.disabled=false;}
+  else if(m.type==='warn'){const d=document.createElement('div');d.className='warn';d.textContent='⚠ '+m.text;hist.appendChild(d);hist.scrollTop=hist.scrollHeight;}
+  else if(m.type==='error'){st.textContent='⚠ '+m.text;btn.disabled=false;}
+});
+inp.focus();
+</script>
+</body></html>`;
     }
 }
 
 // ── Extension lifecycle ───────────────────────────────────────────────────────
 function activate(context) {
-    // Register command
-    const cmd = vscode.commands.registerCommand('cortex.chat', cortexChatCommand);
-    context.subscriptions.push(cmd);
+    const provider = new CortexChatViewProvider(context);
+    context.subscriptions.push(
+        vscode.window.registerWebviewViewProvider('cortex.chatView', provider, {
+            webviewOptions: { retainContextWhenHidden: true }
+        })
+    );
 
-    // Status bar button — Left side, high priority so it's always visible
+    // cortex.chat command — opens/focuses the sidebar panel
+    context.subscriptions.push(
+        vscode.commands.registerCommand('cortex.chat', () => {
+            vscode.commands.executeCommand('workbench.view.extension.cortex-panel')
+                .then(() => provider.focus(), () => provider.focus());
+        })
+    );
+
+    // Status bar shortcut
     const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 500);
     statusBar.command = 'cortex.chat';
-    statusBar.text = '$(zap) Cortex Chat';
-    statusBar.tooltip = 'Click to compress & send to Copilot\n(or Cmd+Shift+P → "Cortex")';
+    statusBar.text = '$(zap) Cortex';
+    statusBar.tooltip = 'Open Cortex Chat panel';
     statusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     statusBar.show();
     context.subscriptions.push(statusBar);
-
-    // Startup notification — helps user discover the button
-    vscode.window.showInformationMessage(
-        'Cortex Chat ready! Click $(zap) Cortex Chat in the status bar (bottom-left) or run "Cortex: Compress" from Command Palette.',
-        'Open Now'
-    ).then(choice => {
-        if (choice === 'Open Now') vscode.commands.executeCommand('cortex.chat');
-    });
 }
 
 function deactivate() {}
 
 module.exports = { activate, deactivate };
+
