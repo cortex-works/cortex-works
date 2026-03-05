@@ -1,0 +1,45 @@
+{
+    "name": "cortex-chat",
+    "displayName": "Cortex Chat",
+    "description": "UI-level Robot Language compression — compress any language to Robot Language and inject into Copilot chat transparently.",
+    "version": "1.0.0",
+    "publisher": "Hero",
+    "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.90.0"
+    },
+    "categories": [
+        "Other",
+        "AI"
+    ],
+    "activationEvents": [
+        "onCommand:cortex.chat"
+    ],
+    "main": "./extension.js",
+    "contributes": {
+        "commands": [
+            {
+                "command": "cortex.chat",
+                "title": "Cortex: Compress & Send to Copilot",
+                "icon": "$(robot)"
+            }
+        ],
+        "keybindings": [
+            {
+                "command": "cortex.chat",
+                "key": "alt+shift+c",
+                "mac": "alt+shift+c"
+            }
+        ]
+    },
+    "scripts": {
+        "build": "vsce package --allow-missing-repository --allow-star-activation --out cortex-chat-$(node -p \"require('./package.json').version\").vsix",
+        "install:local": "bash install-local.sh",
+        "install:build-only": "bash install-local.sh --build-only",
+        "list:ides": "bash install-local.sh --list"
+    },
+    "devDependencies": {
+        "@vscode/vsce": "^3.0.0"
+    }
+}
