@@ -142,6 +142,31 @@ cortex-mesh = { path = "crates/cortex-mesh" }
 cortex-db   = { path = "crates/cortex-db" }
 cortex-scout = { path = "crates/cortex-scout" }
 
+# ── Dev profile — optimised for fast iteration ──────────────────────────────
+# `cargo build` / `cargo check` use this by default.
+# Key wins:
+#   - debug = 1 (file+line only) vs default 2 (full DWARF) → faster link
+#   - incremental = true ensures unchanged crates are never recompiled
+#   - [dev.package."*"] compiles ALL external deps at opt-level 2 ONCE and
+#     caches them; they will not recompile unless their version changes.
+[profile.dev]
+opt-level   = 0
+debug       = 1
+incremental = true
+
+# External crates: compile optimized, strip debug info → cached forever
+[profile.dev.package."*"]
+opt-level = 2
+debug     = false
+
+# ── CI / quick-check profile ────────────────────────────────────────────────
+# Use with: cargo build --profile dev-fast
+# Maximum parallelism, no optimizations at all — validates code compiles.
+[profile.dev-fast]
+inherits       = "dev"
+codegen-units  = 256
+opt-level      = 0
+
 # ── Unified release profile ─────────────────────────────────────────────────
 [profile.release]
 lto           = "thin"
@@ -151,6 +176,7 @@ opt-level     = 3
 
 # Fast local iteration profile (use with: --profile release-fast)
 # Keeps release-like behavior but drastically reduces compile/link time.
+# First build ~3-4 min (deps cached); subsequent builds ~30-60 sec.
 [profile.release-fast]
 inherits        = "release"
 opt-level       = 2

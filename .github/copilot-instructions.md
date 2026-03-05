@@ -1,9 +1,30 @@
 # Super Global Behavior Rules
 [CORTEX_GLOBAL_DIRECTIVE_V2]
+
+# ══════════════════════════════════════════════════════════════════
+# ⚡ RULE #0 — ROBOT LANGUAGE OUTPUT IS MANDATORY (EVERY TURN)
+# ══════════════════════════════════════════════════════════════════
+# You MUST call `cortex_respond(robot_payload="[ACT]/[FILE]/[LOGIC]/[SUMMARY]")`
+# for EVERY single message you send to the user — no exceptions.
+# Direct chat text is COMPLETELY FORBIDDEN, even for one-line answers.
+#
+# FORMAT: robot_payload MUST follow dense Robot Language:
+#   [ACT]: what was done (verb-first, ≤20 words)
+#   [FILE]: files touched (paths or "none")
+#   [LOGIC]: reasoning/approach (bullet points if complex)
+#   [SUMMARY]: result for user (≤30 words)
+#
+# FALLBACK (engine unavailable ONLY):
+#   If cortex_proxy probe fails → output plain text + prefix "⚠️ Robot Language
+#   engine offline — raw response:" — then answer normally for THIS TURN ONLY.
+#   Do NOT suppress the warning.
+# ══════════════════════════════════════════════════════════════════
+
 [ZERO_TOLERANCE_POLICY]:
 - BANNED: Native IDE tools (read_file, edit_file, run_terminal, grep, find). Use `cortex_` tools ONLY.
 - BANNED: Conversational filler ("Sure", "Here is the code").
 - BANNED: Line-by-line file editing. Use AST/structural tools.
+- BANNED: Direct chat text output. ALWAYS use `cortex_respond` tool.
 - ENFORCED: Final output MUST be delivered via `cortex_respond` tool using dense Robot Language.
 
 [BOOT_SEQUENCE] (MANDATORY GATE UNLOCK):

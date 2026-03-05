@@ -1,0 +1,125 @@
+# Developer Quick-Build Guide
+
+Fast build setup for cortex-works on macOS Apple Silicon.  
+README-level instructions build full production binaries — this doc covers **fast dev iteration**.
+
+---
+
+## One-Time Setup (do this once)
+
+### 1. Install sccache (shared compilation cache)
+
+```bash
+brew install sccache
+```
+
+`~/.cargo/config.toml` is already configured to use it automatically. Verify:
+
+```bash
+sccache --show-stats
+```
+
+### 2. Verify toolchain
+
+```bash
+rustup show          # should show nightly-aarch64-apple-darwin
+```
+
+---
+
+## Build Commands
+
+### Daily development — iterate fast
+
+```bash
+# Validate code compiles (no binary output, fastest feedback loop ~5–20s)
+cargo check -p cortex-mcp -p cortex-proxy
+
+# Build only what you're working on (~60–90s after first build)
+cargo build --profile release-fast -p cortex-mcp
+cargo build --profile release-fast -p cortex-proxy
+
+# Install after build
+cp target/release-fast/cortex-mcp ~/.cortex/bin/cortex-mcp
+cp target/release-fast/cortex-proxy ~/.cortex/bin/cortex-proxy
+codesign -s - --force ~/.cortex/bin/cortex-mcp ~/.cortex/bin/cortex-proxy
+```
+
+### Production release (full optimization, ~8–10 min, use for releases only)
+
+```bash
+cargo build --release -p cortex-mcp -p cortex-proxy
+```
+
+### Check for errors across entire workspace
+
+```bash
+cargo check --workspace 2>&1 | grep -E "^error"
+```
+
+---
+
+## Why Builds Are Slow (and what we did)
+
+| Cause | Fix Applied |
+|-------|-------------|
+| No compilation cache | `sccache` configured in `~/.cargo/config.toml` |
+| Full DWARF debug info in dev | `debug = 1` in `[profile.dev]` |
+| External deps recompile every time | `[profile.dev.package."*"]` opt-level=2 → cached forever |
+| `dsymutil` merge step on macOS link | `split-debuginfo = "unpacked"` in `~/.cargo/config.toml` |
+| `release` uses `codegen-units = 1` | Use `--profile release-fast` for dev, `--release` only for releases |
+
+**Expected build times after setup:**
+
+| Scenario | Cold (empty cache) | Warm (sccache hit) |
+|----------|--------------------|--------------------|
+| `cargo check -p cortex-mcp` | ~40–60s | ~5–10s |
+| `cargo build --profile release-fast -p cortex-mcp` | ~3–4 min | ~30–60s |
+| `cargo build --release` (full) | ~8–10 min | ~2–3 min |
+
+---
+
+## Profile Reference
+
+| Profile | Command flag | Use case |
+|---------|-------------|----------|
+| `dev` (default) | *(none)* | `cargo check` only — no binary needed |
+| `dev-fast` | `--profile dev-fast` | Fastest possible binary — debug only |
+| `release-fast` | `--profile release-fast` | Dev binaries, near-release performance |
+| `release` | `--release` | Production — CI/releases only |
+
+---
+
+## sccache Stats
+
+```bash
+sccache --show-stats   # see cache hit rate and size
+sccache --zero-stats   # reset counters
+```
+
+The cache lives in `~/.cache/sccache/` by default. No eviction needed; it auto-manages size.
+
+---
+
+## Robot Language System
+
+The proxy compresses prompts before sending to cloud LLM:
+
+```bash
+# Start the proxy (required for compression to work)
+# Use CortexDaemon tray → "Start Proxy"  OR:
+~/.cortex/bin/cortex-proxy
+
+# Test local inference
+curl -s http://127.0.0.1:8080/v1/local/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":20}'
+
+# Test compression middleware
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ทดสอบ"}],"max_tokens":50}'
+```
+
+Check proxy logs: `~/.cortexast/jobs/` (if started via cortex_job_manager).
