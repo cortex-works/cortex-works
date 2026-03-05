@@ -148,7 +148,7 @@ impl EngineCore {
             .str_to_token(&prompt, AddBos::Always)
             .map_err(|e| e.to_string())?;
 
-        let mut batch = LlamaBatch::new(1024, 1);
+        let mut batch = LlamaBatch::new(tokens.len().max(512), 1);
         let last_index = tokens.len().saturating_sub(1) as i32;
 
         for (i, token) in (0_i32..).zip(tokens.into_iter()) {

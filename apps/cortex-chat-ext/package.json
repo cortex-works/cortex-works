@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — compress Thai/any language to minimal English and inject into Copilot transparently.",
-    "version": "1.0.17",
+    "version": "1.0.18",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -62,12 +62,22 @@
                 "cortexChat.chunkSize": {
                     "type": "number",
                     "default": 300,
-                    "description": "Max characters per chunk before splitting (lower = safer for small models)"
+                    "description": "Max characters per chunk before splitting (lower = safer for small models). Thai text is token-heavy — keep below 400 for 1.7B models."
                 },
                 "cortexChat.maxTokens": {
                     "type": "number",
                     "default": 60,
-                    "description": "Max tokens for compressed output"
+                    "description": "Max tokens the model may generate per compression call."
+                },
+                "cortexChat.llmTimeoutMs": {
+                    "type": "number",
+                    "default": 30000,
+                    "description": "Milliseconds to wait for the local LLM to respond before timing out. Increase for slower CPUs or larger models (default 30 000 ms)."
+                },
+                "cortexChat.skipCompressionLength": {
+                    "type": "number",
+                    "default": 40,
+                    "description": "Pure-ASCII inputs shorter than this many characters skip compression and are sent directly to Copilot (they are already minimal English)."
                 }
             }
         }

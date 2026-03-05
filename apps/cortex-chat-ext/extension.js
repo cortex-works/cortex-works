@@ -206,7 +206,8 @@ function callLocalLLM(port, userPrompt) {
         });
 
         req.on('error', reject);
-        req.setTimeout(8000, () => { req.destroy(); reject(new Error('Timeout after 8s')); });
+        const timeoutMs = vscode.workspace.getConfiguration('cortexChat').get('llmTimeoutMs', 30000);
+        req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error(`Timeout after ${timeoutMs}ms`)); });
         req.write(body);
         req.end();
     });
@@ -280,7 +281,8 @@ class CortexChatViewProvider {
 
         let payload = input;
         // skip compression for short ASCII (already minimal English)
-        const isAsciiShort = /^[\x00-\x7F]+$/.test(input) && input.length < 40;
+        const skipLen = vscode.workspace.getConfiguration('cortexChat').get('skipCompressionLength', 40);
+        const isAsciiShort = /^[\x00-\x7F]+$/.test(input) && input.length < skipLen;
 
         if (!isAsciiShort) {
             const port = await findLocalPort();
