@@ -25,6 +25,52 @@ function buildCompressPrompt(text) {
     );
 }
 
+// ── List models (GET /v1/local/models) ───────────────────────────────────────
+function listModels(port) {
+    return new Promise((resolve) => {
+        const req = http.request({
+            hostname: '127.0.0.1', port, path: '/v1/local/models', method: 'GET'
+        }, res => {
+            let data = '';
+            res.on('data', d => data += d);
+            res.on('end', () => {
+                try { resolve(JSON.parse(data).models || []); }
+                catch (_) { resolve([]); }
+            });
+        });
+        req.on('error', () => resolve([]));
+        req.setTimeout(3000, () => { req.destroy(); resolve([]); });
+        req.end();
+    });
+}
+
+// ── Reload model (POST /v1/local/reload-model) ────────────────────────────────
+// Returns a promise that resolves/rejects when the server finishes (may take minutes
+// if the model needs downloading). Caller is responsible for timeout UX.
+function reloadModel(port, modelName) {
+    return new Promise((resolve, reject) => {
+        const body = JSON.stringify({ model: modelName });
+        const req = http.request({
+            hostname: '127.0.0.1', port, path: '/v1/local/reload-model', method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
+        }, res => {
+            let data = '';
+            res.on('data', d => data += d);
+            res.on('end', () => {
+                try {
+                    const json = JSON.parse(data);
+                    if (res.statusCode === 200) resolve(json);
+                    else reject(new Error(json.error || `status ${res.statusCode}`));
+                } catch (e) { reject(e); }
+            });
+        });
+        req.on('error', reject);
+        // No timeout — download can take several minutes
+        req.write(body);
+        req.end();
+    });
+}
+
 // ── Port probe ────────────────────────────────────────────────────────────────
 function probePort(port) {
     return new Promise(resolve => {
@@ -151,6 +197,7 @@ class CortexChatViewProvider {
         webviewView.webview.onDidReceiveMessage(async msg => {
             if (msg.type === 'send') await this._handleSend(msg.text);
             if (msg.type === 'openSettings') vscode.commands.executeCommand('workbench.action.openSettings', 'cortexChat');
+            if (msg.type === 'selectModel') vscode.commands.executeCommand('cortex.selectModel');
         });
     }
 
@@ -218,6 +265,31 @@ class CortexChatViewProvider {
         }
     }
 
+    // Post model-loading status into the webview panel
+    postModelStatus(text, isLoading = false) {
+        this._post({ type: 'modelStatus', text, isLoading });
+    }
+
+    async loadModel(modelName) {
+        const port = await findLocalPort();
+        if (!port) {
+            this.postModelStatus('⚠ proxy offline', false);
+            vscode.window.showWarningMessage('Cortex proxy is offline. Start cortex-mcp first.');
+            return;
+        }
+        this.postModelStatus(`🔄 loading ${modelName}…`, true);
+        vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: loading ${modelName}…`);
+        try {
+            await reloadModel(port, modelName);
+            this.postModelStatus(`✓ ${modelName}`, false);
+            vscode.window.setStatusBarMessage(`$(zap) Cortex: ${modelName}`, 5000);
+            vscode.window.showInformationMessage(`Cortex: model switched to ${modelName}`);
+        } catch (e) {
+            this.postModelStatus(`⚠ load failed: ${e.message}`, false);
+            vscode.window.showErrorMessage(`Cortex: model load failed — ${e.message}`);
+        }
+    }
+
     _post(msg) { if (this._view) this._view.webview.postMessage(msg); }
     focus() { if (this._view) this._view.show(true); }
 
@@ -253,9 +325,27 @@ button:hover{background:var(--vscode-button-hoverBackground)}
 button:disabled{opacity:.45;cursor:default}
 #gear{background:none;border:none;width:auto;padding:2px 6px;font-size:14px;opacity:.5;cursor:pointer;float:right;margin-top:-2px}
 #gear:hover{opacity:1;background:none}
+#model-bar{display:flex;align-items:center;gap:4px;font-size:10px;opacity:.65;padding:1px 0 3px 0;border-bottom:1px solid var(--vscode-input-border,transparent);margin-bottom:3px;min-height:16px}
+#model-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#model-btn{background:none;border:none;width:auto;padding:0 4px;font-size:10px;opacity:.7;cursor:pointer;}
+#model-btn:hover{opacity:1;background:none}
+#loading-overlay{display:none;position:absolute;inset:0;background:rgba(0,0,0,.55);z-index:99;
+  align-items:center;justify-content:center;flex-direction:column;gap:8px;border-radius:4px}
+#loading-overlay.active{display:flex}
+#loading-text{color:#fff;font-size:12px;text-align:center}
+@keyframes spin{to{transform:rotate(360deg)}}
+#spinner{width:28px;height:28px;border:3px solid rgba(255,255,255,.2);border-top-color:#fff;
+  border-radius:50%;animation:spin .8s linear infinite}
+body{position:relative}
 .hint{font-size:10px;color:var(--vscode-descriptionForeground);text-align:center;opacity:.6}
 </style>
 </head><body>
+<div id="loading-overlay"><div id="spinner"></div><div id="loading-text">Loading model…</div></div>
+<div id="model-bar">
+  <span>🧠</span>
+  <span id="model-name">checking…</span>
+  <button id="model-btn" title="Change model">🔄 switch</button>
+</div>
 <div id="history"><div class="info">⚡ พิมพ์ภาษาไทย — จะถูกบีบอัดก่อนส่ง Copilot อัตโนมัติ</div></div>
 <div id="footer">
   <div style="display:flex;align-items:center;justify-content:space-between">
@@ -268,8 +358,11 @@ button:disabled{opacity:.45;cursor:default}
 </div>
 <script>
 const api=acquireVsCodeApi(),inp=document.getElementById('inp'),btn=document.getElementById('btn'),
-  hist=document.getElementById('history'),st=document.getElementById('status');
+  hist=document.getElementById('history'),st=document.getElementById('status'),
+  overlay=document.getElementById('loading-overlay'),loadTxt=document.getElementById('loading-text'),
+  modelName=document.getElementById('model-name');
 document.getElementById('gear').addEventListener('click',()=>api.postMessage({type:'openSettings'}));
+document.getElementById('model-btn').addEventListener('click',()=>api.postMessage({type:'selectModel'}));
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 function add(cls,lbl,txt){
   const d=document.createElement('div');d.className='msg '+cls;
@@ -290,6 +383,11 @@ window.addEventListener('message',e=>{
   else if(m.type==='info'){st.textContent=m.text;btn.disabled=false;}
   else if(m.type==='warn'){const d=document.createElement('div');d.className='warn';d.textContent='⚠ '+m.text;hist.appendChild(d);hist.scrollTop=hist.scrollHeight;}
   else if(m.type==='error'){st.textContent='⚠ '+m.text;btn.disabled=false;}
+  else if(m.type==='modelStatus'){
+    modelName.textContent=m.text;
+    if(m.isLoading){overlay.classList.add('active');loadTxt.textContent=m.text;btn.disabled=true;inp.disabled=true;}
+    else{overlay.classList.remove('active');btn.disabled=false;inp.disabled=false;}
+  }
 });
 inp.focus();
 </script>
@@ -313,6 +411,62 @@ function activate(context) {
                 .then(() => provider.focus(), () => provider.focus());
         })
     );
+
+    // cortex.selectModel command — QuickPick from available GGUF files + reload
+    context.subscriptions.push(
+        vscode.commands.registerCommand('cortex.selectModel', async () => {
+            const port = await findLocalPort();
+            const known = [
+                'Qwen3-1.7B-Q4_K_M.gguf',
+                'Qwen3-4B-Q4_K_M.gguf',
+                'Qwen3-8B-Q4_K_M.gguf',
+            ];
+            let available = port ? await listModels(port) : [];
+            // merge: keep order (on-disk first, then known extras not on disk)
+            const all = [...new Set([...available, ...known])];
+            const items = all.map(f => ({
+                label: f,
+                description: available.includes(f) ? '✅ downloaded' : '☁ will download'
+            }));
+            items.push({ label: '✏️ Enter custom filename…', description: 'type a custom .gguf filename' });
+
+            const pick = await vscode.window.showQuickPick(items, {
+                placeHolder: 'Select or download a GGUF model',
+                title: 'Cortex: Select Model'
+            });
+            if (!pick) return;
+
+            let chosen = pick.label;
+            if (chosen.startsWith('✏️')) {
+                chosen = await vscode.window.showInputBox({
+                    prompt: 'Enter GGUF filename (e.g. Qwen3-4B-Q4_K_M.gguf)',
+                    value: vscode.workspace.getConfiguration('cortexChat').get('modelName', '')
+                });
+                if (!chosen) return;
+            }
+
+            // Persist to settings
+            await vscode.workspace.getConfiguration('cortexChat').update('modelName', chosen, vscode.ConfigurationTarget.Global);
+            // Trigger load
+            await provider.loadModel(chosen);
+        })
+    );
+
+    // Auto-reload when modelName setting changes
+    context.subscriptions.push(
+        vscode.workspace.onDidChangeConfiguration(async e => {
+            if (e.affectsConfiguration('cortexChat.modelName')) {
+                const newModel = vscode.workspace.getConfiguration('cortexChat').get('modelName', '');
+                if (newModel) await provider.loadModel(newModel);
+            }
+        })
+    );
+
+    // Show current model in panel on startup (best-effort)
+    findLocalPort().then(port => {
+        const model = vscode.workspace.getConfiguration('cortexChat').get('modelName', 'Qwen3-1.7B-Q4_K_M.gguf');
+        provider.postModelStatus(port ? model : '⚠ proxy offline', false);
+    });
 
     // Status bar shortcut
     const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 500);

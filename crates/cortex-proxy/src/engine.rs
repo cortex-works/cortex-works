@@ -26,6 +26,12 @@ pub struct EmbeddedEngine {
     inner: Arc<Mutex<EngineCore>>,
 }
 
+impl Clone for EmbeddedEngine {
+    fn clone(&self) -> Self {
+        Self { inner: Arc::clone(&self.inner) }
+    }
+}
+
 struct EngineCore {
     backend: LlamaBackend,
     model: LlamaModel,

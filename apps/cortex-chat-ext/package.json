@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — compress Thai/any language to minimal English and inject into Copilot transparently.",
-    "version": "1.0.13",
+    "version": "1.0.14",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -44,6 +44,11 @@
         "configuration": {
             "title": "Cortex Chat",
             "properties": {
+                "cortexChat.modelName": {
+                    "type": "string",
+                    "default": "Qwen3-1.7B-Q4_K_M.gguf",
+                    "markdownDescription": "GGUF model filename in `~/.cortex/models/`. Use **Select Model** button in the panel to browse and reload."
+                },
                 "cortexChat.temperature": {
                     "type": "number",
                     "default": 0.0,

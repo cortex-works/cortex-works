@@ -137,10 +137,9 @@ pub fn probe_local_port() -> Option<u16> {
 
 struct AppState {
     /// Single embedded llama-cpp-2 engine for all prompt transforms.
-    /// `None` only during the window between startup and first successful model init,
-    /// or when the GGUF download failed — in that case compression is skipped and
-    /// the original prompt is forwarded unchanged (fail-safe) until next restart.
-    engine: Option<EmbeddedEngine>,
+    /// Wrapped in Arc<AsyncMutex> so the model can be hot-swapped at runtime
+    /// via POST /v1/local/reload-model without restarting the server.
+    engine: Arc<AsyncMutex<Option<EmbeddedEngine>>>,
     /// Deterministic output cache so identical prompts skip re-inference.
     local_cache: LocalTransformCache,
     /// Primary / cloud LLM that receives the (possibly compressed) request.
@@ -283,7 +282,7 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         .timeout(Duration::from_secs(120))
         .build()?;
 
-    let engine = match EmbeddedEngine::initialize(Some(&local.model)).await {
+    let engine = Arc::new(AsyncMutex::new(match EmbeddedEngine::initialize(Some(&local.model)).await {
         Ok(e) => {
             info!("cortex-proxy | embedded engine ready");
             Some(e)
@@ -296,7 +295,7 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
             );
             None
         }
-    };
+    }));
     let local_cache = LocalTransformCache::new(local_cache_capacity());
 
     let state = Arc::new(AppState {
@@ -314,6 +313,8 @@ pub async fn start_proxy_server() -> Result<(), Box<dyn std::error::Error + Send
         // Direct local inference — no cloud forwarding.  Used by cortex_prompt_compressor
         // and cortex_respond MCP tools so they can run without an external LLM.
         .route("/v1/local/chat/completions", post(handle_local_completion))
+        .route("/v1/local/reload-model", post(handle_reload_model))
+        .route("/v1/local/models", get(handle_list_models))
         .route("/v1/proxy/metrics", get(handle_proxy_metrics))
         .with_state(state);
 
@@ -404,7 +405,10 @@ async fn handle_local_completion(
 
     let max_tokens = body["max_tokens"].as_u64().unwrap_or(512) as u32;
 
-    let Some(engine) = &state.engine else {
+    // Clone engine handle under brief lock, then release before inference.
+    let engine_opt = state.engine.lock().await.clone();
+
+    let Some(engine) = engine_opt else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
@@ -439,6 +443,50 @@ async fn handle_local_completion(
 }
 
 
+async fn handle_reload_model(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let model_hint = body["model"].as_str().unwrap_or("").to_string();
+    let hint = if model_hint.is_empty() { None } else { Some(model_hint.as_str()) };
+
+    info!("cortex-proxy | reload-model requested: {:?}", hint);
+
+    match EmbeddedEngine::initialize(hint).await {
+        Ok(new_engine) => {
+            *state.engine.lock().await = Some(new_engine);
+            info!("cortex-proxy | model hot-swap complete");
+            Json(json!({ "status": "ok", "model": model_hint })).into_response()
+        }
+        Err(e) => {
+            warn!("cortex-proxy | reload-model failed: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn handle_list_models() -> Response {
+    let model_dir = match dirs::home_dir() {
+        Some(h) => h.join(".cortex").join("models"),
+        None => return Json(json!({ "models": Vec::<String>::new() })).into_response(),
+    };
+
+    let mut models: Vec<String> = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(&model_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".gguf") {
+                models.push(name);
+            }
+        }
+    }
+    models.sort();
+    Json(json!({ "models": models })).into_response()
+}
 
 async fn handle_completion(
     State(state): State<Arc<AppState>>,
@@ -465,11 +513,12 @@ async fn handle_completion(
 
             if is_plain_user {
                 let original = last["content"].as_str().unwrap().to_string();
+                let engine_snap = state.engine.lock().await.clone();
 
                 let result = timeout(
                     timeout_window,
                     compress_message(
-                        state.engine.as_ref(),
+                        engine_snap.as_ref(),
                         &state.local_cache,
                         &original,
                         max_local_tokens,
@@ -629,10 +678,11 @@ async fn handle_completion(
             }
 
             let local_decomp_started = Instant::now();
+            let engine_snap = state.engine.lock().await.clone();
             let decomp = timeout(
                 timeout_window,
                 decompress_message(
-                    state.engine.as_ref(),
+                    engine_snap.as_ref(),
                     &state.local_cache,
                     &robot_text,
                     max_local_tokens,
