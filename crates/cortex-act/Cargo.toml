@@ -23,6 +23,7 @@ ureq.workspace          = true
 tracing.workspace       = true
 strip-ansi-escapes      = "0.2"
 glob.workspace          = true
+xxhash-rust.workspace   = true
 
 # Tree-sitter for AST semantic patching
 tree-sitter.workspace       = true

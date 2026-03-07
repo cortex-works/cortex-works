@@ -40,6 +40,14 @@ This branch is intentionally minimal.
 | Install non-core parsers | `cortex_manage_ast_languages` |
 | Reload rebuilt MCP binary | `cortex_mcp_hot_reload` |
 
+## Tool Selection Priority
+
+- In this workspace, prefer the `cortex-works` MCP tools over generic built-in read/search/edit tools whenever a matching Cortex tool exists.
+- Start repo exploration with #tool:cortex_code_explorer or #tool:cortex_symbol_analyzer before falling back to plain text search.
+- Use #tool:cortex_search_exact for literal strings, regexes, path hunts, and symbol names you already know.
+- Use #tool:cortex_semantic_code_search only for concept lookup. If it returns no results, immediately retry with #tool:cortex_search_exact or #tool:cortex_code_explorer instead of assuming the code does not exist.
+- When calling #tool:cortex_semantic_code_search, pass `project_path` whenever possible so the tool can build or refresh the local symbol index on demand.
+
 ## Best-Practice Workflow
 
 ```
@@ -87,5 +95,5 @@ cargo run --release -p cortex-mcp
 ## Notes For Agents
 
 - The public surface is the 14 active tools only.
-- If semantic search returns no results, assume the local vector index is missing or stale.
+- If semantic search returns no results, assume the local vector index is missing or stale, then retry with `project_path` or fall back to exact/code-structure tools.
 - If a non-core language parser is missing, call `cortex_manage_ast_languages` instead of guessing parser support.

@@ -15,14 +15,27 @@
 //!   the user to build or refresh the local semantic index.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cortex_db::{
     LanceDb,
-    code_store::search_code_semantic,
-    embed::embed_query,
+    code_store::{CodeNode, delete_file_nodes, search_code_semantic, upsert_code_nodes},
+    embed::{embed_code_node, embed_query},
+};
+use cortexast::{
+    inspector::extract_symbols_from_source,
+    scanner::{ScanOptions, scan_workspace},
 };
 use serde_json::Value;
+use xxhash_rust::xxh3::xxh3_64;
+
+const MAX_INDEX_FILE_BYTES: u64 = 512 * 1024;
+
+struct IndexBuildStats {
+    files_scanned: usize,
+    files_indexed: usize,
+    symbols_indexed: usize,
+}
 
 /// Entry-point called by [`crate::act::dispatch`].
 pub fn run(args: &Value) -> Result<String, String> {
@@ -68,26 +81,68 @@ pub fn run(args: &Value) -> Result<String, String> {
     // ── Search ────────────────────────────────────────────────────────────
     let results = search_code_semantic(
         &db,
-        query_vec,
+        query_vec.clone(),
         project_filter.as_deref(),
         limit,
     )
     .map_err(|e| format!("Semantic search failed: {e}"))?;
 
     // ── Filter & format ───────────────────────────────────────────────────
-    let results: Vec<_> = results
+    let mut results: Vec<_> = results
         .into_iter()
+        .filter(|r| !r.symbol_name.trim().is_empty())
+        .filter(|r| !r.kind.eq_ignore_ascii_case("file"))
         .filter(|r| r.similarity >= min_similarity)
         .collect();
 
+    let mut index_build_stats = None;
     if results.is_empty() {
+        if let Some(project_root) = project_filter.as_deref() {
+            let stats = ensure_project_symbol_index(Path::new(project_root), &db)?;
+            if stats.symbols_indexed > 0 {
+                results = search_code_semantic(
+                    &db,
+                    query_vec,
+                    Some(project_root),
+                    limit,
+                )
+                .map_err(|e| format!("Semantic search failed after index refresh: {e}"))?
+                .into_iter()
+                .filter(|r| r.similarity >= min_similarity)
+                .collect();
+            }
+            index_build_stats = Some(stats);
+        }
+    }
+
+    if results.is_empty() {
+        let auto_index_note = match index_build_stats {
+            Some(stats) if stats.files_scanned == 0 => {
+                "\n- Automatic indexing found no readable source files under the supplied `project_path`."
+                    .to_string()
+            }
+            Some(stats) if stats.symbols_indexed == 0 => format!(
+                "\n- Automatic indexing scanned {} file(s) but found no supported symbols to embed.",
+                stats.files_scanned
+            ),
+            Some(stats) => format!(
+                "\n- Automatic indexing refreshed {} file(s) and {} symbol(s), but this query still returned no matches.",
+                stats.files_indexed, stats.symbols_indexed
+            ),
+            None if project_filter.is_none() => {
+                "\n- Pass `project_path` to let this tool build or refresh the local symbol index automatically."
+                    .to_string()
+            }
+            None => String::new(),
+        };
+
         return Ok(format!(
             "No indexed symbols found for query: `{query}`\
              {min_sim_note}\n\n\
              **Tips:**\n\
-                         - Build or refresh the local semantic index so the `code_nodes` table exists.\n\
                          - Filter by `project_path` to scope the search to a single repo.\n\
-                         - Use `cortex_search_exact` for literal names and `cortex_code_explorer` when you already know the target area.",
+                         - Use `cortex_search_exact` for literal names and `cortex_code_explorer` when you already know the target area.\
+                         {auto_index_note}",
             min_sim_note = if min_similarity > 0.0 {
                 format!(" (similarity >= {min_similarity:.2})")
             } else {
@@ -96,14 +151,26 @@ pub fn run(args: &Value) -> Result<String, String> {
         ));
     }
 
+    let rebuild_note = index_build_stats
+        .as_ref()
+        .filter(|stats| stats.symbols_indexed > 0)
+        .map(|stats| {
+            format!(
+                "\n_Rebuilt local symbol index on demand: {} file(s), {} symbol(s)._\n",
+                stats.files_indexed, stats.symbols_indexed
+            )
+        })
+        .unwrap_or_default();
+
     let mut out = format!(
         "## Semantic Code Search — `{query}`\n\
-         _{n} result(s){scope}_\n\n",
+         _{n} result(s){scope}_{rebuild_note}\n",
         n = results.len(),
         scope = project_filter
             .as_deref()
             .map(|p| format!(" · scoped to `{p}`"))
             .unwrap_or_default(),
+        rebuild_note = rebuild_note,
     );
 
     // Cache opened files to avoid re-reading the same file for each symbol.
@@ -225,4 +292,93 @@ fn extract_symbol_code(
     } else {
         None
     }
+}
+
+fn ensure_project_symbol_index(project_root: &Path, db: &LanceDb) -> Result<IndexBuildStats, String> {
+    let scan_opts = ScanOptions {
+        repo_root: project_root.to_path_buf(),
+        target: PathBuf::from("."),
+        max_file_bytes: MAX_INDEX_FILE_BYTES,
+        exclude_dir_names: vec![
+            ".git".to_string(),
+            "node_modules".to_string(),
+            "target".to_string(),
+            "dist".to_string(),
+            "build".to_string(),
+            "out".to_string(),
+            ".cortexast".to_string(),
+        ],
+    };
+
+    let entries = scan_workspace(&scan_opts)
+        .map_err(|e| format!("Automatic semantic index refresh failed to scan `{}`: {e}", project_root.display()))?;
+
+    let project_path = normalize_path(project_root);
+    let mut stats = IndexBuildStats {
+        files_scanned: entries.len(),
+        files_indexed: 0,
+        symbols_indexed: 0,
+    };
+
+    for entry in entries {
+        let rel_path = normalize_rel_path(&entry.rel_path);
+        let content = match std::fs::read_to_string(&entry.abs_path) {
+            Ok(content) => content,
+            Err(_) => continue,
+        };
+
+        delete_file_nodes(db, &project_path, &rel_path)
+            .map_err(|e| format!("Automatic semantic index refresh failed to clear stale rows for `{rel_path}`: {e}"))?;
+
+        let symbols = extract_symbols_from_source(&entry.abs_path, &content);
+        if symbols.is_empty() {
+            continue;
+        }
+
+        let mut nodes = Vec::with_capacity(symbols.len());
+        for symbol in symbols {
+            let snippet = if symbol.end_byte > symbol.start_byte && symbol.end_byte <= content.len() {
+                &content[symbol.start_byte..symbol.end_byte]
+            } else {
+                ""
+            };
+            let signature = symbol.signature.as_deref().unwrap_or("");
+            let vector = embed_code_node(
+                &project_path,
+                &rel_path,
+                &symbol.kind,
+                &symbol.name,
+                "",
+                signature,
+            )
+            .unwrap_or_else(|| vec![0.0_f32; 512]);
+
+            nodes.push(CodeNode {
+                id: format!("{}::{}::{}", project_path, rel_path, symbol.name),
+                project_path: project_path.clone(),
+                file_path: rel_path.clone(),
+                symbol_name: symbol.name,
+                kind: symbol.kind,
+                content_hash: format!("{:016x}", xxh3_64(snippet.as_bytes())),
+                tags: String::new(),
+                vector,
+            });
+        }
+
+        upsert_code_nodes(db, &nodes)
+            .map_err(|e| format!("Automatic semantic index refresh failed to store `{rel_path}`: {e}"))?;
+
+        stats.files_indexed += 1;
+        stats.symbols_indexed += nodes.len();
+    }
+
+    Ok(stats)
+}
+
+fn normalize_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn normalize_rel_path(path: &Path) -> String {
+    normalize_path(path).trim_start_matches("./").to_string()
 }

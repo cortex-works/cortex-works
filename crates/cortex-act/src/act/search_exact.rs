@@ -104,7 +104,16 @@ pub fn run(args: &Value) -> Result<String, String> {
         // ── Include-pattern filter (glob match on full path string) ───────
         if let Some(ref pat) = include_pattern {
             let path_str = path.to_string_lossy();
-            if !pat.matches(&path_str) {
+            let rel_path = path
+                .strip_prefix(project_path)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"));
+            let matched = rel_path
+                .as_deref()
+                .map(|rel| pat.matches(rel))
+                .unwrap_or(false)
+                || pat.matches(&path_str);
+            if !matched {
                 continue;
             }
         }
