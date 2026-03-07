@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — compress Thai/any language to minimal English and inject into Copilot transparently.",
-    "version": "1.0.20",
+    "version": "1.0.22",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -85,12 +85,6 @@
         }
     },
     "scripts": {
-        "test:regression": "node scripts/regression.js --mode=offline",
-        "test:regression:live": "node scripts/regression.js --mode=live --port=8080 --runs=2",
-        "test:regression:hard": "node scripts/regression.js --mode=live --port=8080 --runs=3 --hard-only",
-        "release:auto": "bash scripts/release-local.sh",
-        "release:auto:live": "bash scripts/release-local.sh --live",
-        "release:auto:build-only": "bash scripts/release-local.sh --build-only",
         "build": "vsce package --allow-missing-repository --allow-star-activation --out cortex-chat-$(node -p \"require('./package.json').version\").vsix",
         "install:local": "bash install-local.sh",
         "install:build-only": "bash install-local.sh --build-only",

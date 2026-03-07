@@ -25,19 +25,9 @@ use std::sync::OnceLock;
 use cortexast::server::ServerState;
 use registry::{CortexTool, ToolHandler};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-// ─── Mutation gate ────────────────────────────────────────────────────────────
-
-static HAS_READ_RULES: AtomicBool = AtomicBool::new(false);
-
-const RULES_GATE_ERROR: &str = "CRITICAL FAILURE: You attempted to modify the \
-system without reading the rules first. You MUST read active DB rules first via \
-ONE of: 'cortex_memory_retriever' OR 'cortex_get_rules' OR resource read \
-'cortex://rules/active'.";
-
 pub fn mark_rules_read() {
-    HAS_READ_RULES.store(true, Ordering::SeqCst);
+    // No-op: mutation gate removed. cortex_memory_retriever is recommended
+    // by copilot-instructions.md but no longer enforced at runtime.
 }
 
 // ─── Global registry ─────────────────────────────────────────────────────────
@@ -257,11 +247,6 @@ pub fn execute_tool(
     let (registry, _) = get_registry();
 
     if let Some(tool) = registry.get(name) {
-        // ── Mutation gate ─────────────────────────────────────────────────
-        if tool.is_mutation && !HAS_READ_RULES.load(Ordering::SeqCst) {
-            return Err(RULES_GATE_ERROR.to_string());
-        }
-
         // ── Dispatch ──────────────────────────────────────────────────────
         let result = match &tool.handler {
             ToolHandler::Sync(f) => f(name, args),

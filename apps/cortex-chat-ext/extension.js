@@ -13,69 +13,22 @@ const https = require('https');
 
 const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
 
-// Minimal system role — real instruction is post-prompted at end of user message
-// (DeltaNet/Linear Attention has recency bias: instructions at bottom get more attention)
-const COMPRESS_SYSTEM =
-    'You are a strict technical text compressor. Follow the INSTRUCTION at the end of the message exactly. Never use list formatting.';
+// "Minimal Translator" approach — direct translation, no semantic filtering.
+// 2B models excel at translation but fail at semantic extraction (hallucinations).
+// Post-prompted instruction placed AFTER text for recency-bias attention models.
+const COMPRESS_SYSTEM = 'You are a translator. Follow the INSTRUCTION at the end of the message.';
 
-// Build post-prompted user message: [TEXT]...[\/TEXT] then instruction last
+// Build post-prompted user message: TEXT in triple-quotes then instruction last
 function buildCompressPrompt(text) {
     return (
-        '[TEXT]\n' + text + '\n[/TEXT]\n\n' +
-        'INSTRUCTION: Extract ONLY explicit actionable technical commands from the text above. ' +
-        '100% English. Max 15 words. ' +
-        'Output MUST be a SINGLE LINE. NO lists, NO bullet points, NO numbers (no "1." "2."). ' +
-        'Telegraphic shorthand only. Separate actions with periods. ' +
-        'DO NOT invent or extrapolate actions. Ignore reasons and apologies.'
+        'TEXT:\n"""\n' + text + '\n"""\n\n' +
+        'INSTRUCTION: Translate the text above into concise English.\n' +
+        'RULES:\n' +
+        '1. Translate directly. Do not analyze or summarize.\n' +
+        '2. Drop conversational fillers (e.g., "Hello", "Please", "Thank you").\n' +
+        '3. Keep sentences short and simple.\n' +
+        '4. DO NOT output markdown formatting, code blocks (```), or quotes (""").'
     );
-}
-
-function normalizeCompressedOutput(text, sourceText = '') {
-    const oneLine = (text || '')
-        .replace(/\r?\n+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    // Remove common ordered/bullet-list prefixes that waste tokens.
-    const noLists = oneLine
-        .replace(/(?:^|\s)\d+\.\s+/g, ' ')
-        .replace(/(?:^|\s)[\-*•]\s+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    const source = (sourceText || '').toLowerCase();
-    const sourceTokens = new Set((source.match(/--?[a-z0-9._-]+|[a-z][a-z0-9._-]{2,}/g) || []));
-
-    // Keep only clauses that reference explicit technical anchors from the source text.
-    // Split on sentence boundaries but do not break decimal values like 0.0 or 1.15.
-    const clauses = noLists
-        .split(/\s*(?:(?<!\d)\.(?!\d)|;)+\s*/)
-        .map(s => s.trim())
-        .filter(Boolean);
-
-    const filtered = clauses.filter(clause => {
-        const c = clause.toLowerCase();
-        const tokens = c.match(/--?[a-z0-9._-]+|[a-z][a-z0-9._-]{2,}/g) || [];
-        return tokens.some(t => sourceTokens.has(t));
-    });
-
-    const compact = (filtered.length ? filtered : clauses)
-        .join('. ')
-        .replace(/\s+/g, ' ')
-        .replace(/\.{2,}/g, '.')
-        .trim();
-
-    // Remove common extrapolation artifacts that frequently appear as false actions.
-    const sanitized = compact
-        .replace(/\bset\s+kv\s*cache\s*size\b/ig, '')
-        .replace(/\blimit\s+attention\s+scope\b/ig, '')
-        .replace(/\benable\s+deltanet\s+for\s+compression\b/ig, '')
-        .replace(/\bmaximize\s+context\s+window\b/ig, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    // Keep output compact and stable for token golfing.
-    return sanitized.split(' ').slice(0, 15).join(' ').trim();
 }
 
 // ── Known HuggingFace model presets ─────────────────────────────────────────
@@ -249,7 +202,7 @@ function callLocalLLM(port, userPrompt) {
                     if (json.error) {
                         reject(new Error(json.error.message || 'engine_error'));
                     } else {
-                        resolve(normalizeCompressedOutput(json.choices[0].message.content, userPrompt));
+                        resolve(json.choices[0].message.content.trim());
                     }
                 } catch (e) {
                     reject(new Error('Parse error: ' + data.substring(0, 100)));
