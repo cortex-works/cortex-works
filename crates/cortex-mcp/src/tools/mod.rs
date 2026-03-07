@@ -42,14 +42,17 @@ fn get_registry() -> &'static (HashMap<String, CortexTool>, Vec<String>) {
 
 // ── Handler shims (stateless; capture no state) ───────────────────────────────
 
+#[allow(dead_code)]
 fn scout_handler(name: &str, args: &Value) -> Result<String, String> {
     cortex_scout::scout::dispatch(name, args).map_err(|e| e.to_string())
 }
 
+#[allow(dead_code)]
 fn compressor_handler(_name: &str, args: &Value) -> Result<String, String> {
     compressor::run(args)
 }
 
+#[allow(dead_code)]
 fn responder_handler(_name: &str, args: &Value) -> Result<String, String> {
     responder::run(args)
 }
@@ -77,40 +80,26 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
         map.insert(tool.name.clone(), tool);
     }
 
-    // ── Override compressor + responder handlers to in-process shims ──────
-    // They are listed in act::register_tools() for schema completeness, but
-    // must NOT be forwarded to cortex_act::execute_single.
-    if let Some(t) = map.get_mut("cortex_prompt_compressor") {
-        t.handler = ToolHandler::Sync(compressor_handler);
-    }
-    if let Some(t) = map.get_mut("cortex_respond") {
-        t.handler = ToolHandler::Sync(responder_handler);
-    }
+    // ── Mesh tools — unregistered to reduce tool surface area ──────────
+    // Re-enable by uncommenting:
+    // for tool in mesh::register_tools() {
+    //     order.push(tool.name.clone());
+    //     map.insert(tool.name.clone(), tool);
+    // }
 
-    // ── Mesh tools ────────────────────────────────────────────────────────
-    for tool in mesh::register_tools() {
-        order.push(tool.name.clone());
-        map.insert(tool.name.clone(), tool);
-    }
-
-    // ── Scout tools (external crate — cannot add register_tools() there) ──
-    for schema in cortex_scout::scout::tools() {
-        let name = schema["name"].as_str().unwrap_or("").to_string();
-        if name.is_empty() {
-            continue;
-        }
-        order.push(name.clone());
-        map.insert(
-            name.clone(),
-            CortexTool {
-                name,
-                schema,
-                handler: ToolHandler::Sync(scout_handler),
-                is_rules_reader: false,
-                is_mutation: false,
-            },
-        );
-    }
+    // ── Scout tools — temporarily unregistered to reduce tool surface area ──
+    // Re-enable by uncommenting the block below and restoring scout_handler.
+    // for schema in cortex_scout::scout::tools() {
+    //     let name = schema["name"].as_str().unwrap_or("").to_string();
+    //     if name.is_empty() { continue; }
+    //     order.push(name.clone());
+    //     map.insert(name.clone(), CortexTool {
+    //         name, schema,
+    //         handler: ToolHandler::Sync(scout_handler),
+    //         is_rules_reader: false,
+    //         is_mutation: false,
+    //     });
+    // }
 
     // NOTE: Obsolete compat shims (cortex_write_file, cortex_patch_file,
     // cortex_act_run_async, cortex_check_job, cortex_kill_job,

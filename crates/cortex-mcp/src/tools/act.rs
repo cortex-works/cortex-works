@@ -71,24 +71,7 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["file", "edits"]
             }
         }),
-        // (cortex_patch_file removed — use cortex_fs_manage action=patch)
-        // ── Async Job Manager ─────────────────────────────────────────────
-        json!({
-            "name": "cortex_job_manager",
-            "description": "Start/poll/kill/list background shell jobs. action=start returns job_id immediately; poll checks output + log tail; list shows all jobs; logs reads full log; kill sends SIGTERM.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action":       { "type": "string",  "enum": ["start", "poll", "kill", "list", "logs"], "description": "start: launch command. poll: check status + tail. kill: terminate. list: enumerate all jobs. logs: read log file." },
-                    "command":      { "type": "string",  "description": "Shell command to execute (required for start)." },
-                    "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill/logs)." },
-                    "cwd":          { "type": "string",  "description": "Working directory (start only). Default: cwd." },
-                    "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 },
-                    "tail_n":       { "type": "integer", "description": "Lines to return from log end for action=logs (0 = full log). Default 50.", "default": 50 }
-                },
-                "required": ["action"]
-            }
-        }),
+        // cortex_job_manager — unregistered (ultra-lean mode)
         // ── Data Graph Editor ─────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_data_graph",
@@ -204,23 +187,7 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["operations"]
             }
         }),
-        // ── Memory Retriever ───────────────────────────────────────────
-        json!({
-            "name": "cortex_memory_retriever",
-            "description": "Semantic+keyword search over past task decisions. Returns intent, decision, tags, files_touched. Also unlocks the mutation gate.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query":        { "type": "string",  "description": "Natural-language search query." },
-                    "project_path": { "type": "string",  "description": "Filter to entries matching this project path substring." },
-                    "tags":         { "type": "array",   "items": { "type": "string" }, "description": "Filter by tags (case-insensitive)." },
-                    "start_date":   { "type": "string",  "description": "ISO-8601 date/datetime lower bound (inclusive)." },
-                    "end_date":     { "type": "string",  "description": "ISO-8601 date/datetime upper bound (inclusive)." },
-                    "top_k":        { "type": "integer", "description": "Max results. Default 5.", "default": 5 }
-                },
-                "required": ["query"]
-            }
-        }),
+        // cortex_memory_retriever — unregistered (ultra-lean mode)
         // ── Semantic Code Search ───────────────────────────────────────
         json!({
             "name": "cortex_semantic_code_search",
@@ -253,19 +220,7 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["regex_pattern"]
             }
         }),
-        // ── Self-Evolution: Learn Rule ─────────────────────────────────────
-        json!({
-            "name": "cortex_learn_rule",
-            "description": "Save a project constraint or best-practice to agent_rules DB. Injected at every session start via cortex://rules/active.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "scope": { "type": "string", "description": "Category for the rule (e.g. 'refactor', 'database', 'architecture', 'testing'). Used to group rules in the active list." },
-                    "rule":  { "type": "string", "description": "The constraint or best-practice text to memorise (e.g. 'Never create a new function without running cortex_semantic_code_search first')." }
-                },
-                "required": ["scope", "rule"]
-            }
-        }),
+        // cortex_learn_rule — unregistered (ultra-lean mode)
         // ── Write File (removed — using cortex_fs_manage action=write) ───
         // ── Seamless Rebirth: MCP Worker Hot Reload ───────────────────────
         json!({
@@ -297,116 +252,9 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["action"]
             }
         }),
-        // ── LSP Hover ─────────────────────────────────────────────────────
-        json!({
-            "name": "cortex_lsp_hover",
-            "description": "LSP hover: get inferred type, doc-comment, or signature at a file position. Requires rust-analyzer / pyright / tsserver / gopls in PATH.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file":      { "type": "string", "description": "Absolute path to the source file." },
-                    "line":      { "type": "integer", "description": "0-based line number (LSP convention)." },
-                    "character": { "type": "integer", "description": "0-based column / character offset (LSP convention)." }
-                },
-                "required": ["file", "line", "character"]
-            }
-        }),
-        // ── LSP Go-To-Definition ──────────────────────────────────────────
-        json!({
-            "name": "cortex_lsp_goto_def",
-            "description": "LSP go-to-definition: returns file:line:col of the symbol at the given position. Same LSP server requirements as cortex_lsp_hover.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file":      { "type": "string", "description": "Absolute path to the source file." },
-                    "line":      { "type": "integer", "description": "0-based line number." },
-                    "character": { "type": "integer", "description": "0-based column / character offset." }
-                },
-                "required": ["file", "line", "character"]
-            }
-        }),
-        // ── TDD Test Runner ────────────────────────────────────
-        json!({
-            "name": "cortex_test_runner",
-            "description": "Run tests and return only assertion failures as clean JSON. Strips ANSI noise.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "test_command":  { "type": "string",  "description": "Test command to run, e.g. 'cargo test test_name', 'npm run test', 'pytest tests/test_foo.py'." },
-                    "cwd":           { "type": "string",  "description": "Working directory (optional)." },
-                    "timeout_secs": { "type": "integer", "description": "Hard timeout. Default 120 s.", "default": 120 }
-                },
-                "required": ["test_command"]
-            }
-        }),
-        // ── Self-Review Diff ──────────────────────────────────────
-        json!({
-            "name": "cortex_review_diff",
-            "description": "Run git diff, return token-efficient JSON (only +/-/@@ lines, ~70% fewer tokens than raw diff). Use before committing.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "staged_only": { "type": "boolean", "description": "When true, runs `git diff --staged` (index vs HEAD). Default false (working tree vs HEAD).", "default": false },
-                    "cwd":         { "type": "string",  "description": "Git repository root or sub-directory (optional)." }
-                }
-            }
-        }),
-        // ── Second Brain — Vector Checkpoint System ───────────────
-        json!({
-            "name": "cortex_save_checkpoint",
-            "description": "Save a logic blueprint (architecture, flow, config) to the checkpoints vector table by concept_key for instant recall.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "concept_key": { "type": "string",  "description": "Unique identifier for this blueprint (e.g. 'auth_flow_v2', 'pdf_parser_logic')." },
-                    "core_logic":  { "type": "string",  "description": "Dense, compressed representation of the logic, config, or blueprint to store." },
-                    "tags":        { "type": "array",   "items": { "type": "string" }, "description": "Semantic labels for filtering (e.g. ['auth', 'jwt'])." }
-                },
-                "required": ["concept_key", "core_logic"]
-            }
-        }),
-        json!({
-            "name": "cortex_search_checkpoint",
-            "description": "Find a saved logic blueprint by natural-language description. Returns concept_key + core_logic + tags.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string",  "description": "Natural-language description of the blueprint you are looking for." },
-                    "limit": { "type": "integer", "description": "Max results to return. Default 3.", "default": 3 }
-                },
-                "required": ["query"]
-            }
-        }),
-        // ── Local Brain Gateway — Pre-flight Prompt Compressor ────────────────────
-        json!({
-            "name": "cortex_prompt_compressor",
-            "description": "Compress verbose or non-English prompts to dense Robot Language via the local LLM. Output: [FILE]/[ACT]/[LOGIC]/[CONTEXT].",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "user_prompt": {
-                        "type": "string",
-                        "description": "The verbose or non-English prompt to compress into telegraphic developer shorthand."
-                    }
-                },
-                "required": ["user_prompt"]
-            }
-        }),
-        // ── Headless Output Router ────────────────────────────────────────────────
-        json!({
-            "name": "cortex_respond",
-            "description": "Deliver final answer to user via local LLM translation. Use ultra-lean telegraphic English in robot_payload (e.g. 'login.rs null bug fixed'). Direct chat output is a system failure.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "robot_payload": {
-                        "type": "string",
-                        "description": "Ultra-lean telegraphic English summarizing the result. No boilerplate, no [ACT]/[FILE]/[LOGIC]/[SUMMARY] labels. Max information density. Example: 'login.rs null bug fixed' or 'workflow ok'."
-                    }
-                },
-                "required": ["robot_payload"]
-            }
-        }),
+        // cortex_lsp_hover, cortex_lsp_goto_def, cortex_test_runner — unregistered (ultra-lean mode)
+        // cortex_review_diff, cortex_save_checkpoint, cortex_search_checkpoint — unregistered
+        // cortex_prompt_compressor, cortex_respond — unregistered (natural language workflow)
 
     ]
 }

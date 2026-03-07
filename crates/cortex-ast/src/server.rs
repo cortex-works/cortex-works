@@ -386,33 +386,9 @@ impl ServerState {
                     // (merged into cortex_act_shell_exec run_diagnostics=true)
                     // Kept as unlisted compat shim in tool_call dispatch below.
 
-                    {
-                        "name": "cortex_remember",
-                        "description": "Save completed task outcome to permanent global memory (intent + decision ≤200 chars each). Call at the end of every task.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "intent": { "type": "string", "description": "User intent summary. Max 200 chars." },
-                                "decision": { "type": "string", "description": "Approach taken. Max 200 chars." },
-                                "files_touched": { "type": "array", "items": { "type": "string" }, "description": "File paths modified or created." },
-                                "tags": { "type": "array", "items": { "type": "string" }, "description": "Semantic labels (e.g. ['auth','refactor'])." },
-                                "heavy_artifacts": {
-                                    "type": "array",
-                                    "description": "Pointers to long-form files (research, qa_log, architecture). Write file first, then pass path here.",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "artifact_type": { "type": "string", "enum": ["research", "qa_log", "architecture", "other"] },
-                                            "file_path": { "type": "string" },
-                                            "description": { "type": "string", "description": "≤50 char summary." }
-                                        },
-                                        "required": ["artifact_type", "file_path", "description"]
-                                    }
-                                }
-                            },
-                            "required": ["intent", "decision"]
-                        }
-                    },
+                    // cortex_remember — unregistered (ultra-lean mode)
+                    // cortex_get_rules — unregistered (ultra-lean mode)
+                    // cortex_manage_ast_languages kept active
 
                     {
                         "name": "cortex_manage_ast_languages",
@@ -432,24 +408,6 @@ impl ServerState {
                                 }
                             },
                             "required": ["action"]
-                        }
-                    },
-
-                    {
-                        "name": "cortex_get_rules",
-                        "description": "Load and merge project rules from 3 YAML tiers (global→team→project). Unlocks the mutation gate — equivalent to reading cortex://rules/active.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "project_path": {
-                                    "type": "string",
-                                    "description": "Absolute path to the project root. Defaults to cwd if omitted."
-                                },
-                                "file_path_context": {
-                                    "type": "string",
-                                    "description": "Optional: path of the file currently being edited. Used to filter rules to the relevant domain (frontend/backend/db) and inject a context-cache directive so you don't re-read rules for the same scope."
-                                }
-                            }
                         }
                     },
                 ]  // ← end of tools array
