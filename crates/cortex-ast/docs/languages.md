@@ -35,4 +35,5 @@ Call `cortex_manage_ast_languages` with `action=add` and `languages=[...]` to do
 ```
 
 Grammars are cached in `~/.cortex-works/grammars/` and hot-reloaded without server restart.
+Prune queries are bundled in the binary and written into the same cache directory on startup.
 Source: [GitHub tree-sitter releases](https://github.com/tree-sitter)

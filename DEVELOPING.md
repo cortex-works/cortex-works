@@ -1,129 +1,86 @@
-# Developer Quick-Build Guide
+# Developer Guide
 
-Fast build setup for cortex-works on macOS Apple Silicon.  
-README-level instructions build full production binaries — this doc covers **fast dev iteration**.
+Minimal-branch developer workflow for building, validating, and releasing
+`cortex-mcp`.
 
----
+## Build Targets
 
-## One-Time Setup (do this once)
-
-### 1. Install sccache (shared compilation cache)
+Fast local compile:
 
 ```bash
-brew install sccache
-```
-
-`~/.cargo/config.toml` is already configured to use it automatically. Verify:
-
-```bash
-sccache --show-stats
-```
-
-### 2. Verify toolchain
-
-```bash
-rustup show          # should show nightly-aarch64-apple-darwin
-```
-
----
-
-## Build Commands
-
-### Daily development — iterate fast
-
-```bash
-# Validate code compiles (no binary output, fastest feedback loop ~5–20s)
-cargo check -p cortex-mcp -p cortex-proxy
-
-# Build only what you're working on (~60–90s after first build)
+cargo check --workspace
 cargo build --profile release-fast -p cortex-mcp
-cargo build --profile release-fast -p cortex-proxy
-
-# Install after build
-cp target/release-fast/cortex-mcp ~/.cortex/bin/cortex-mcp
-cp target/release-fast/cortex-proxy ~/.cortex/bin/cortex-proxy
-codesign -s - --force ~/.cortex/bin/cortex-mcp ~/.cortex/bin/cortex-proxy
 ```
 
-### Production release (full optimization, ~8–10 min, use for releases only)
+Production build:
 
 ```bash
-cargo build --release -p cortex-mcp -p cortex-proxy
+cargo build --release -p cortex-mcp
 ```
 
-### Check for errors across entire workspace
+## Validation Commands
+
+Canonical production validation:
 
 ```bash
-cargo check --workspace 2>&1 | grep -E "^error"
+./scripts/test_cortexworks_all.sh
 ```
 
----
-
-## Why Builds Are Slow (and what we did)
-
-| Cause | Fix Applied |
-|-------|-------------|
-| No compilation cache | `sccache` configured in `~/.cargo/config.toml` (survives `cargo clean`) |
-| `opt-level = 0` for dev — adds overhead | `opt-level = 1` in `[profile.dev]` — sweet spot per benchmark |
-| External deps recompile constantly | `[profile.dev.package."*"]` opt-level=2 → compiled once, cached by sccache forever |
-| Full DWARF debug info in dev | `debug = 1` in `[profile.dev]` (line+file only, not full DWARF) |
-| `dsymutil` merge step on macOS link | `split-debuginfo = "unpacked"` in `~/.cargo/config.toml` |
-| Serial compilation | `jobs = 14` (all CPU cores) in `~/.cargo/config.toml` |
-| `release` uses `codegen-units = 1` | Use `--profile release-fast` for dev, `--release` only for releases |
-
-> **Note on fast linkers (lld/zld):** The commonly cited `zld` linker only supports x86_64 macOS. This machine is Apple Silicon (aarch64). Apple's default `ld` on arm64 is already well-optimized; the `split-debuginfo = "unpacked"` flag achieves similar savings by skipping the slow `dsymutil` step.
-
-**Expected build times after setup:**
-
-| Scenario | Cold (empty cache) | Warm (sccache hit) |
-|----------|--------------------|--------------------|
-| `cargo check -p cortex-mcp` | ~40–60s | ~5–10s |
-| `cargo build --profile release-fast -p cortex-mcp` | ~3–4 min | ~30–60s |
-| `cargo build --release` (full) | ~8–10 min | ~2–3 min |
-
----
-
-## Profile Reference
-
-| Profile | Command flag | Use case |
-|---------|-------------|----------|
-| `dev` (default) | *(none)* | `cargo check` only — no binary needed |
-| `dev-fast` | `--profile dev-fast` | Fastest possible binary — debug only |
-| `release-fast` | `--profile release-fast` | Dev binaries, near-release performance |
-| `release` | `--release` | Production — CI/releases only |
-
----
-
-## sccache Stats
+Release smoke only:
 
 ```bash
-sccache --show-stats   # see cache hit rate and size
-sccache --zero-stats   # reset counters
+./scripts/test_cortexworks_release.sh
 ```
 
-The cache lives in `~/.cache/sccache/` by default. No eviction needed; it auto-manages size.
-
----
-
-## Robot Language System
-
-The proxy compresses prompts before sending to cloud LLM:
+VS Code MCP config verification only:
 
 ```bash
-# Start the proxy (required for compression to work)
-# Use CortexDaemon tray → "Start Proxy"  OR:
-~/.cortex/bin/cortex-proxy
-
-# Test local inference
-curl -s http://127.0.0.1:8080/v1/local/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":20}'
-
-# Test compression middleware
-curl -s http://127.0.0.1:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_KEY" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ทดสอบ"}],"max_tokens":50}'
+./scripts/test_cortexworks_all.sh --config-only
 ```
 
-Check proxy logs: `~/.cortexast/jobs/` (if started via cortex_job_manager).
+## What The Validation Covers
+
+`scripts/test_cortexworks_release.sh` builds the release binary and runs
+`crates/cortex-mcp/tests/full_stack_smoke.rs` against
+`target/release/cortex-mcp`.
+
+The smoke harness validates:
+
+- the active 14-tool MCP surface from `tools/list`
+- AST tool calls through the real MCP transport
+- ACT tool calls through the real MCP transport
+- semantic search with seeded local index data
+- filesystem patch semantics including `patch_action`
+- supervisor-based `cortex_mcp_hot_reload`
+
+`scripts/verify_cortexworks_mcp_setup.py` validates that the configured VS Code
+`cortex-works` server entry:
+
+- exists in the selected `mcp.json`
+- uses `type = stdio`
+- points to an executable command
+- responds correctly to `initialize`
+- exposes exactly the expected 14 active tools
+
+## VS Code Config Path
+
+Default macOS VS Code user MCP config:
+
+```text
+$HOME/Library/Application Support/Code/User/mcp.json
+```
+
+## Dependency Refresh
+
+Refresh the workspace lockfile to the newest versions allowed by current
+manifest constraints:
+
+```bash
+cargo update --workspace
+```
+
+After any lockfile refresh, rerun:
+
+```bash
+./scripts/test_cortexworks_all.sh
+```

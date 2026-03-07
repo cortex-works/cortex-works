@@ -24,7 +24,6 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_act_sql_surgery",
         "cortex_fs_manage",
         "cortex_act_shell_exec",
-        "cortex_job_manager",
     ];
 
     act_schemas()
@@ -32,7 +31,7 @@ pub fn register_tools() -> Vec<CortexTool> {
         .map(|schema| {
             let name = schema["name"].as_str().unwrap_or("").to_string();
             CortexTool {
-                is_rules_reader: name == "cortex_memory_retriever",
+                is_rules_reader: false,
                 is_mutation: MUTATION_TOOLS.contains(&name.as_str()),
                 handler: ToolHandler::Sync(act_handler),
                 schema,
@@ -48,7 +47,7 @@ fn act_schemas() -> Vec<Value> {
         // ── AST Semantic Patcher ──────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_ast",
-            "description": "Edit Rust/TS/Python by symbol name — never by line number. Target format: 'kind:Name' e.g. 'struct:Foo', 'function:login'. Discover names first with cortex_code_explorer.",
+            "description": "Edit Rust, TypeScript, or Python by symbol name instead of line number. Replaces or deletes whole symbols such as functions, structs, classes, or methods. Read the current symbol first with cortex_symbol_analyzer(read_source) when precision matters.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -71,11 +70,10 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["file", "edits"]
             }
         }),
-        // cortex_job_manager — unregistered (ultra-lean mode)
         // ── Data Graph Editor ─────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_data_graph",
-            "description": "Surgical JSON/YAML/TOML edits via JSONPath. Comment-preserving Tree-sitter parser. Target: '$.key[0].nested'. Note: TOML support is limited to simple scalar edits; use cortex_fs_manage(write) for complex TOML restructuring.",
+            "description": "Structural JSON and YAML edits via JSONPath-like targets. Preserves surrounding formatting/comments when possible. Use this for config mutations; for TOML rewrites use cortex_fs_manage(write).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -99,7 +97,7 @@ fn act_schemas() -> Vec<Value> {
         // ── Markup Editor ─────────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_markup",
-            "description": "Surgical Markdown/HTML/XML edits by heading/tag/id. Target: 'heading:Setup', 'tag:div', 'id:app'. Actions: replace, delete, insert_before, insert_after.",
+            "description": "Structural Markdown, HTML, and XML edits by section or node target. Best when you know the heading/tag/id you need and want to avoid brittle text replacement.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -127,7 +125,7 @@ fn act_schemas() -> Vec<Value> {
         // ── SQL Surgery ───────────────────────────────────────────────────
         json!({
             "name": "cortex_act_sql_surgery",
-            "description": "Edit DDL in SQL files by statement type+name. Target: 'create_table:users'. Works on massive dumps without full load.",
+            "description": "Edit SQL DDL statements such as CREATE TABLE or CREATE INDEX by statement type and object name. Useful for large schema files where line-based editing is risky.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -152,7 +150,7 @@ fn act_schemas() -> Vec<Value> {
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run shell command synchronously (30s default timeout). Set run_diagnostics=true to auto-run cargo/tsc/go build check from manifest.",
+            "description": "Run a bounded shell command synchronously and return its output. Use run_diagnostics=true for cargo/tsc/go compiler checks. Do not use this for long-running watch/server processes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -167,7 +165,7 @@ fn act_schemas() -> Vec<Value> {
         // ── Batch Execute (Meta-Tool) ─────────────────────────────────────
         json!({
             "name": "cortex_act_batch_execute",
-            "description": "Execute multiple Cortex tools in one round-trip. Mix any tool types freely. Failures are isolated per-operation.",
+            "description": "Execute multiple Cortex tool calls in one round-trip. Best for independent reads or a small edit+verify sequence. Each operation reports success or failure independently.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -177,7 +175,7 @@ fn act_schemas() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "tool_name":  { "type": "string", "description": "Any Cortex tool name (e.g. 'cortex_act_edit_ast', 'cortex_code_explorer', 'cortex_mesh_remote_tool_call')." },
+                                "tool_name":  { "type": "string", "description": "Any active Cortex tool name, e.g. 'cortex_act_edit_ast', 'cortex_code_explorer', or 'cortex_symbol_analyzer'." },
                                 "parameters": { "type": "object", "description": "Parameters for the tool." }
                             },
                             "required": ["tool_name", "parameters"]
@@ -187,11 +185,9 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["operations"]
             }
         }),
-        // cortex_memory_retriever — unregistered (ultra-lean mode)
-        // ── Semantic Code Search ───────────────────────────────────────
         json!({
             "name": "cortex_semantic_code_search",
-            "description": "Vector search for functions/structs/classes by concept (e.g. 'auth middleware'). Requires cortex-sync running. Use for meaning-based lookup; use cortex_search_exact for literal strings.",
+            "description": "Concept-based code search over the local semantic index. Use this when you know the intent but not exact filenames or symbol names. If the index is missing or stale, prefer cortex_search_exact or cortex_code_explorer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -225,7 +221,7 @@ fn act_schemas() -> Vec<Value> {
         // ── Seamless Rebirth: MCP Worker Hot Reload ───────────────────────
         json!({
             "name": "cortex_mcp_hot_reload",
-            "description": "Restart the MCP worker to load a newly built binary. Worker exits 42 → supervisor respawns → IDE refreshes tool cache.",
+            "description": "Restart the MCP worker to load a newly built binary. The supervisor respawns the worker on the same stdio channel; after restart, the client should re-initialize and refresh tools/list if it needs updated schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -236,7 +232,7 @@ fn act_schemas() -> Vec<Value> {
         // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Write, delete, rename, move, or copy files/directories. Use 'paths' array for bulk ops. Auto-updates vector DB index.",
+            "description": "Write, patch, create, delete, rename, move, or copy files/directories. Use this for physical filesystem changes, not structural code edits. In the minimal branch it does not promise automatic semantic re-indexing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -245,6 +241,7 @@ fn act_schemas() -> Vec<Value> {
                     "path":     { "type": "string", "description": "Legacy single-path fallback for backward compatibility." },
                     "new_path": { "type": "string", "description": "Legacy destination fallback for backward compatibility." },
                     "content":  { "type": "string", "description": "File content to write (required for write)." },
+                    "patch_action": { "type": "string", "enum": ["set", "delete"], "description": "Sub-action for action=patch. Defaults to set. Use this instead of overloading the top-level action field." },
                     "type":     { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format (required for patch)." },
                     "target":   { "type": "string", "description": "Key name to modify (required for patch)." },
                     "value":    { "description": "New value (required for patch action=set)." }
@@ -252,10 +249,6 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["action"]
             }
         }),
-        // cortex_lsp_hover, cortex_lsp_goto_def, cortex_test_runner — unregistered (ultra-lean mode)
-        // cortex_review_diff, cortex_save_checkpoint, cortex_search_checkpoint — unregistered
-        // cortex_prompt_compressor, cortex_respond — unregistered (natural language workflow)
-
     ]
 }
 

@@ -2,14 +2,13 @@
 //!
 //! Manages the lifecycle of tree-sitter grammar plugins for non-Core languages.
 //! Core 3 (Rust, TypeScript, Python) are statically linked into the binary.
-//! All other languages are served as `.wasm` grammars fetched from the CDN.
+//! All other languages are served as `.wasm` grammars fetched from GitHub tree-sitter releases.
 //!
 //! ## Cache directory
 //! `~/.cortex-works/grammars/<lang>.wasm`
 //! `~/.cortex-works/grammars/<lang>_prune.scm`
 //!
-//! ## CDN base URL
-//! `https://cdn.cortex-works.com/grammars/`
+//! Prune queries are embedded in the binary and copied into the cache dir on startup.
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -44,10 +43,10 @@ pub fn scm_path(lang: &str) -> Result<PathBuf> {
 // Ensure grammar is available — the core function
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Ensure `{lang}.wasm` and `{lang}_prune.scm` exist in the local cache.
+/// Ensure `{lang}.wasm` exists in the local cache.
 ///
 /// - If `lang` is one of [`CORE_LANGUAGES`] this is a no-op.
-/// - Otherwise it checks the cache.  Missing files are downloaded from the CDN.
+/// - Otherwise it checks the cache. Missing `.wasm` files are downloaded.
 /// - Network or I/O errors are returned as `Err(...)`.  Callers should fall back
 ///   gracefully to the universal regex parser.
 pub fn ensure_grammar_available(lang: &str) -> Result<()> {
@@ -57,16 +56,8 @@ pub fn ensure_grammar_available(lang: &str) -> Result<()> {
     }
 
     let wasm = wasm_path(lang)?;
-    let scm = scm_path(lang)?;
-
     if !wasm.exists() {
         download_artifact(lang, "wasm", &wasm)?;
-    }
-
-    // The `.scm` file is optional: some grammars don't have body-pruning queries.
-    // We attempt a download but don't fail if it returns 404.
-    if !scm.exists() {
-        let _ = download_artifact(lang, "scm", &scm);
     }
 
     Ok(())
@@ -96,10 +87,12 @@ fn github_wasm_url(lang: &str) -> String {
     format!("https://github.com/tree-sitter/{repo_name}/releases/latest/download/{repo_name}.wasm")
 }
 
-/// Download a single grammar artifact and write it to `dest`.
-/// Downloads from GitHub tree-sitter releases (primary source).
-fn download_artifact(lang: &str, _kind: &str, dest: &PathBuf) -> Result<()> {
-    // Only .wasm is downloaded; .scm files are optional and served from the same place
+/// Download a grammar `.wasm` and write it to `dest`.
+fn download_artifact(lang: &str, kind: &str, dest: &PathBuf) -> Result<()> {
+    if kind != "wasm" {
+        anyhow::bail!("unsupported grammar artifact kind: {kind}");
+    }
+
     let url = github_wasm_url(lang);
 
     eprintln!("[grammar_manager] Downloading {url} → {}", dest.display());

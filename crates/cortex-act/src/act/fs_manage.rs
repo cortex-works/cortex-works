@@ -1,7 +1,8 @@
 //! cortex_fs_manage — unified physical file-system tool.
 //!
-//! Single entry-point for ALL file-system mutations. Fires Vector DB
-//! tombstone/re-index events so cortex-sync stays consistent.
+//! Single entry-point for physical file-system mutations in the minimal branch.
+//! It does not perform structural code edits and does not guarantee semantic
+//! re-indexing after changes.
 //!
 //! ## Supported actions
 //! | action   | required params              | effect                                    |
@@ -9,10 +10,10 @@
 //! | `write`  | `paths[0]`, `content`        | Create/overwrite file; auto-creates dirs. |
 //! | `patch`  | `paths[0]`, `type`, `target`, `action` | Key-value patch (.env / .ini / kv). |
 //! | `mkdir`  | `paths[]`                    | Create directory tree(s) (like mkdir -p). |
-//! | `delete` | `paths[]`                    | Remove file/dir(s); tombstone each path.  |
-//! | `rename` | `paths[0]`, `paths[1]`       | Rename in-place; tombstone old, index new.|
+//! | `delete` | `paths[]`                    | Remove file/dir(s).                       |
+//! | `rename` | `paths[0]`, `paths[1]`       | Rename in-place.                          |
 //! | `move`   | `paths[0]`, `paths[1]`       | Same as rename (can cross directories).   |
-//! | `copy`   | `paths[0]`, `paths[1]`       | Duplicate; queue index of destination.    |
+//! | `copy`   | `paths[0]`, `paths[1]`       | Duplicate a file.                         |
 //!
 //! Backward compatibility: legacy `path` + `new_path` is still accepted.
 
@@ -130,8 +131,13 @@ fn handle_patch(args: &Value) -> Result<String> {
         .unwrap_or("env");
 
     let action = args
-        .get("action")
+        .get("patch_action")
         .and_then(|v| v.as_str())
+        .or_else(|| {
+            args.get("action")
+                .and_then(|v| v.as_str())
+                .filter(|value| *value != "patch")
+        })
         .unwrap_or("set");
 
     let target = args

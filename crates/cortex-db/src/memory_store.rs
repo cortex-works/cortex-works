@@ -6,7 +6,7 @@
 //! ## Backward Compatibility
 //!
 //! Public function signatures mirror the old SQLite API so callers
-//! (`cortex-sync`, `cortex-ast`) need only change the `pool: &SqlitePool`
+//! (`cortex-ast` and other local callers) need only change the `pool: &SqlitePool`
 //! parameter to `db: &LanceDb`.
 
 use anyhow::Result;

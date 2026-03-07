@@ -7,9 +7,9 @@
 //! 3. `main.rs` writes the success JSON-RPC response and flushes stdout.
 //! 4. This function exits the worker with code **42** after a short delay.
 //! 5. The supervisor process detects exit(42) and restarts the worker.
-//! 6. The new binary boots and, upon receiving `notifications/initialized`
-//!    from the IDE, emits `notifications/tools/list_changed` automatically.
-//! 7. The IDE re-fetches `tools/list` and updates its cache — no window reload.
+//! 6. The client should call `initialize` again and then refresh `tools/list`
+//!    if it needs to re-read the schema from the restarted worker.
+//! 7. The IDE stays on the same stdio channel because the supervisor process survives.
 
 use anyhow::Result;
 use serde_json::Value;
@@ -35,5 +35,5 @@ pub fn run(args: &Value) -> Result<String> {
         std::process::exit(42);
     });
 
-    Ok("Seamless Rebirth: worker will exit(42) in ~500ms. Supervisor will restart with new binary; new binary will auto-emit notifications/tools/list_changed on boot.".to_string())
+    Ok("Seamless Rebirth: worker will exit(42) in ~500ms. Supervisor will restart with the new binary on the same stdio channel. After restart, re-initialize the MCP session and refresh tools/list if you need fresh schema data.".to_string())
 }

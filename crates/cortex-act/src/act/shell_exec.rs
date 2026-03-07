@@ -2,7 +2,7 @@
 //!
 //! Runs a shell command **synchronously** with a hard timeout.
 //! Intended for short, fast commands (`git diff`, `cargo check`, `ls -la`).
-//! For long-running processes use `cortex_act_run_async` instead.
+//! Not intended for long-running watch mode or background servers.
 //!
 //! ## Timeout design
 //!

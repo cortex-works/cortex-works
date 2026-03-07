@@ -300,7 +300,7 @@ impl ServerState {
                 "tools": [
                     {
                         "name": "cortex_code_explorer",
-                        "description": "Map, slice, or skeleton a codebase. Modes: map_overview (symbol tree), deep_slice (bodies+context), skeleton (signatures only).",
+                        "description": "Map an unfamiliar repo, deep-slice relevant files, or emit a signatures-only skeleton. Start with map_overview for orientation; use deep_slice when you need bodies and context.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -331,7 +331,7 @@ impl ServerState {
                     },
                     {
                         "name": "cortex_symbol_analyzer",
-                        "description": "Analyze symbols: read_source, find_usages, find_implementations, blast_radius, propagation_checklist. Use instead of grep/rg.",
+                        "description": "Exact symbol analysis for reading source, finding usages, implementations, blast radius, and propagation checklist. Use this when you already know the symbol or need precise impact analysis.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -360,7 +360,7 @@ impl ServerState {
                     },
                     {
                         "name": "cortex_chronos",
-                        "description": "AST-level snapshot and diff for safe refactors. save_checkpoint before edit; compare_checkpoint after. AST-aware, ignores formatting noise.",
+                        "description": "AST-aware checkpointing for risky refactors. Save a checkpoint before editing and compare against live code afterward without being distracted by formatting-only diffs.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -386,13 +386,11 @@ impl ServerState {
                     // (merged into cortex_act_shell_exec run_diagnostics=true)
                     // Kept as unlisted compat shim in tool_call dispatch below.
 
-                    // cortex_remember — unregistered (ultra-lean mode)
-                    // cortex_get_rules — unregistered (ultra-lean mode)
                     // cortex_manage_ast_languages kept active
 
                     {
                         "name": "cortex_manage_ast_languages",
-                        "description": "Install Wasm Tree-sitter grammar parsers for extra languages. Core (always active): rust, ts, python. Available: go, php, cpp, c_sharp, java, ruby, dart.",
+                        "description": "Download and hot-reload extra Tree-sitter Wasm grammars from GitHub releases. Core languages are built in; use this only when a non-core language parser is missing. Available: go, php, c, cpp, c_sharp, java, ruby, dart.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -1309,115 +1307,6 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 match render_skeleton(&abs) {
                     Ok(s) => ok(s),
                     Err(e) => err(format!("skeleton failed: {e}")),
-                }
-            }
-
-            // ── cortex_remember ─────────────────────────────────────────────
-            // Commits a compressed memory entry to CortexSync via POST /api/remember.
-            // Must be called at the end of every task.
-            "cortex_remember" => {
-                let intent = args
-                    .get("intent")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let decision = args
-                    .get("decision")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                if intent.trim().is_empty() || decision.trim().is_empty() {
-                    return err(
-                        "cortex_remember: 'intent' and 'decision' are required and must be non-empty."
-                            .to_string(),
-                    );
-                }
-
-                let files_touched: Vec<String> = args
-                    .get("files_touched")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let tags: Vec<String> = args
-                    .get("tags")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let project_path = self
-                    .repo_root
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-
-                // Forward heavy_artifacts as-is (already a JSON array from the LLM).
-                let heavy_artifacts = args
-                    .get("heavy_artifacts")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Array(vec![]));
-
-                let payload = serde_json::json!({
-                    "intent": intent,
-                    "decision": decision,
-                    "project_path": project_path,
-                    "files_touched": files_touched,
-                    "tags": tags,
-                    "heavy_artifacts": heavy_artifacts
-                });
-
-                match ureq::post("http://127.0.0.1:14333/api/remember").send_json(payload) {
-                    Ok(_) => ok(
-                        "Memory successfully vectorized and committed to the global ledger."
-                            .to_string(),
-                    ),
-                    // CortexSync is offline — do NOT fail the MCP call. The LLM
-                    // has already completed its task; failing here would cause
-                    // confusing error noise. Return a warning so the agent knows
-                    // memory was not persisted, but the task outcome is unaffected.
-                    Err(_) => ok("[WARNING] CortexSync background daemon is offline. \
-                         Memory could not be saved to the vector ledger, \
-                         but your task is complete."
-                        .to_string()),
-                }
-            }
-
-
-            // ── cortex_get_rules ─────────────────────────────────────────────
-            // Reads YAML rule tiers (global → team → project).
-            // Returning Ok here causes cortex-mcp's execute_tool() fallthrough
-            // to call mark_rules_read(), unlocking the mutation gate.
-            "cortex_get_rules" => {
-                let project_path = args
-                    .get("project_path")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| {
-                        std::env::current_dir()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    });
-                let file_path_context = args
-                    .get("file_path_context")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-
-                match crate::rules::get_merged_rules(&project_path, file_path_context.as_deref()) {
-                    Ok(rules) => {
-                        let text = serde_json::to_string_pretty(&rules)
-                            .unwrap_or_else(|_| rules.to_string());
-                        ok(format!("# Active Rules\n\n```json\n{text}\n```"))
-                    }
-                    Err(e) => err(format!("cortex_get_rules failed: {e}")),
                 }
             }
 

@@ -1,7 +1,7 @@
 //! # `cortex_semantic_code_search` — Vector ANN Search Over Indexed Symbols
 //!
 //! Performs a nearest-neighbour search over the `code_nodes` LanceDB table
-//! that the cortex-sync background indexer keeps up to date.
+//! that a local semantic indexer populates.
 //!
 //! ## One-Shot RAG mode (`extract_code: true`)
 //! When `extract_code` is `true`, the tool reads each matched source file and
@@ -12,7 +12,7 @@
 //! * If the embedding model is unavailable a zero-vector search still returns
 //!   the most-recently-indexed rows — less precise but never broken.
 //! * If the `code_nodes` table is empty a helpful hint is returned reminding
-//!   the user to start `cortex-sync`.
+//!   the user to build or refresh the local semantic index.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -85,11 +85,9 @@ pub fn run(args: &Value) -> Result<String, String> {
             "No indexed symbols found for query: `{query}`\
              {min_sim_note}\n\n\
              **Tips:**\n\
-             - Ensure `cortex-sync` is running so the background indexer can \
-               build the `code_nodes` table.\n\
-             - The indexer is triggered automatically when you save memory \
-               entries via `cortex_remember`.\n\
-             - Filter by `project_path` to scope the search to a single repo.",
+                         - Build or refresh the local semantic index so the `code_nodes` table exists.\n\
+                         - Filter by `project_path` to scope the search to a single repo.\n\
+                         - Use `cortex_search_exact` for literal names and `cortex_code_explorer` when you already know the target area.",
             min_sim_note = if min_similarity > 0.0 {
                 format!(" (similarity >= {min_similarity:.2})")
             } else {

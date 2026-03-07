@@ -83,123 +83,6 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .map_err(|e| format!("cortex_act_edit_ast failed: {}", e))
         }
 
-        // ── Legacy compat shim: cortex_patch_file → cortex_fs_manage action=patch ──
-        // Prefer cortex_fs_manage(action=patch) for new code.
-        "cortex_patch_file" => {
-            let file_str = req_str!("file");
-            let patch_type = req_str!("type");
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("set");
-            let target = req_str!("target");
-
-            // Coerce any JSON value type (number, bool, string) → String
-            let value_as_string: Option<String> = args.get("value").map(|v| {
-                if let Some(s) = v.as_str() {
-                    s.to_string()
-                } else if let Some(n) = v.as_i64() {
-                    n.to_string()
-                } else if let Some(n) = v.as_f64() {
-                    n.to_string()
-                } else if let Some(b) = v.as_bool() {
-                    b.to_string()
-                } else {
-                    v.to_string()
-                }
-            });
-
-            match patch_type {
-                "env" | "ini" | "kv" => {
-                    let value = value_as_string.as_deref();
-                    crate::act::env_patcher::patch_env(file_str, action, target, value)
-                        .map_err(|e| format!("cortex_patch_file({patch_type}) failed: {}", e))
-                }
-                other => Err(format!(
-                    "Unknown patch type: '{}'. Use: env | ini | kv",
-                    other
-                )),
-            }
-        }
-
-        // ── Unified Job Manager (combines run_async / check / kill) ──────
-        // Accepts: { action: "start"|"poll"|"kill", command?, cwd?, timeout_secs?, job_id? }
-        "cortex_job_manager" => {
-            let action = req_str!("action");
-            match action {
-                "start" => {
-                    let command = req_str!("command").to_string();
-                    let cwd = args
-                        .get("cwd")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                    let timeout_secs = args
-                        .get("timeout_secs")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(300);
-                    crate::act::job_manager::spawn_job(command, cwd, timeout_secs)
-                        .map(|r| serde_json::to_string(&r).unwrap_or_default())
-                        .map_err(|e| format!("cortex_job_manager(start) failed: {}", e))
-                }
-                "poll" => {
-                    let job_id = req_str!("job_id");
-                    crate::act::job_manager::check_job(job_id)
-                        .map(|r| serde_json::to_string(&r).unwrap_or_default())
-                        .map_err(|e| format!("cortex_job_manager(poll) failed: {}", e))
-                }
-                "kill" => {
-                    let job_id = req_str!("job_id");
-                    crate::act::job_manager::kill_job(job_id)
-                        .map_err(|e| format!("cortex_job_manager(kill) failed: {}", e))
-                }
-                "list" => {
-                    let jobs = crate::act::job_manager::list_jobs();
-                    serde_json::to_string(&jobs)
-                        .map_err(|e| format!("cortex_job_manager(list) serialization failed: {}", e))
-                }
-                "logs" => {
-                    let job_id = req_str!("job_id");
-                    let tail_n = args
-                        .get("tail_n")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(50) as usize;
-                    crate::act::job_manager::read_job_log(job_id, tail_n)
-                        .map_err(|e| format!("cortex_job_manager(logs) failed: {}", e))
-                }
-                other => Err(format!(
-                    "cortex_job_manager: unknown action '{}'. Use: start | poll | kill | list | logs",
-                    other
-                )),
-            }
-        }
-
-        // ── Compat shims: cortex_act_run_async / cortex_check_job / cortex_kill_job → cortex_job_manager ──
-        "cortex_act_run_async" => {
-            let command = req_str!("command").to_string();
-            let cwd = args
-                .get("cwd")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let timeout_secs = args
-                .get("timeout_secs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(300);
-
-            crate::act::job_manager::spawn_job(command, cwd, timeout_secs)
-                .map(|r| serde_json::to_string(&r).unwrap_or_default())
-                .map_err(|e| format!("cortex_act_run_async failed: {}", e))
-        }
-
-        "cortex_check_job" => {
-            let job_id = req_str!("job_id");
-            crate::act::job_manager::check_job(job_id)
-                .map(|r| serde_json::to_string(&r).unwrap_or_default())
-                .map_err(|e| format!("cortex_check_job failed: {}", e))
-        }
-
-        "cortex_kill_job" => {
-            let job_id = req_str!("job_id");
-            crate::act::job_manager::kill_job(job_id)
-                .map_err(|e| format!("cortex_kill_job failed: {}", e))
-        }
-
         // ── Data Graph Editor (JSON / YAML / TOML) ─────────────────────────
         "cortex_act_edit_data_graph" => {
             let file_str = req_str!("file");
@@ -366,73 +249,25 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .map_err(|e| format!("cortex_act_shell_exec failed: {}", e))
         }
 
-        // ── Unknown ───────────────────────────────────────────────────────
-        "cortex_memory_retriever" => crate::act::memory_retriever::run(args)
-            .map_err(|e| format!("cortex_memory_retriever failed: {e}")),
-
+        // ── Search / query helpers ────────────────────────────────────────
         "cortex_semantic_code_search" => crate::act::semantic_search::run(args)
             .map_err(|e| format!("cortex_semantic_code_search failed: {e}")),
 
         "cortex_search_exact" => crate::act::search_exact::run(args)
             .map_err(|e| format!("cortex_search_exact failed: {e}")),
 
-        "cortex_learn_rule" => crate::act::learn_rule::run(args)
-            .map_err(|e| format!("cortex_learn_rule failed: {e}")),
-
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
             .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
-        // Compat shim: old name still routed to same handler
-        "cortex_mcp_refresh_tools" => crate::act::hot_reload::run(args)
-            .map_err(|e| format!("cortex_mcp_refresh_tools (deprecated) failed: {e}")),
-
-        // ── TDD Test Runner ───────────────────────────────────────
-        "cortex_test_runner" => crate::act::test_runner::run(args)
-            .map_err(|e| format!("cortex_test_runner failed: {e}")),
 
         // ── Safe FS operations ─────────────────────────────────
         "cortex_fs_manage" => crate::act::fs_manage::run(args)
             .map_err(|e| format!("cortex_fs_manage failed: {e}")),
 
-        // Compat shims — old standalone tools; now handled by cortex_fs_manage.
-        // cortex_patch_file shim lives higher up in this match.
-        "cortex_write_file" => {
-            // Compat shim: remap file_path → path, inject action=write
-            let mut remapped = args.clone();
-            if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
-                remapped["path"] = serde_json::Value::String(fp.to_string());
-            }
-            remapped["action"] = serde_json::Value::String("write".to_string());
-            crate::act::fs_manage::run(&remapped)
-                .map_err(|e| format!("cortex_write_file (shim) failed: {e}"))
-        },
-
-        // ── LSP type-inference bridge ─────────────────────────────────────
-        "cortex_lsp_hover" => crate::act::lsp_client::run_hover(args)
-            .map_err(|e| format!("cortex_lsp_hover failed: {e}")),
-
-        "cortex_lsp_goto_def" => crate::act::lsp_client::run_goto_def(args)
-            .map_err(|e| format!("cortex_lsp_goto_def failed: {e}")),
-
-        // ── Self-review diff (structured, token-efficient) ────────────────
-        "cortex_review_diff" => crate::act::review_diff::run(args)
-            .map_err(|e| format!("cortex_review_diff failed: {e}")),
-
-        // ── Second Brain — vector checkpoint system ───────────────────────
-        "cortex_save_checkpoint" => crate::act::checkpoint::run_save(args)
-            .map_err(|e| format!("cortex_save_checkpoint failed: {e}")),
-
-        "cortex_search_checkpoint" => crate::act::checkpoint::run_search(args)
-            .map_err(|e| format!("cortex_search_checkpoint failed: {e}")),
-
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_fs_manage, \
-             cortex_job_manager, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
-             cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
-             cortex_learn_rule, cortex_mcp_hot_reload, \
-             cortex_lsp_hover, cortex_lsp_goto_def, \
-             cortex_save_checkpoint, cortex_search_checkpoint",
+             cortex_semantic_code_search, cortex_search_exact, cortex_mcp_hot_reload",
             other
         )),
     }

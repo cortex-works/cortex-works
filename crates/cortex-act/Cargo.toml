@@ -14,20 +14,11 @@ repository.workspace = true
 name = "cortex_act"
 path = "src/lib.rs"
 
-[[bin]]
-name = "cortex-act"
-path = "src/main.rs"
-required-features = ["standalone"]
-
 [dependencies]
-clap.workspace          = true
 serde.workspace         = true
 serde_json.workspace    = true
 anyhow.workspace        = true
-dirs.workspace          = true
 regex.workspace         = true
-toml.workspace          = true
-tokio.workspace         = true
 ureq.workspace          = true
 tracing.workspace       = true
 strip-ansi-escapes      = "0.2"
@@ -53,7 +44,3 @@ ignore.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-
-[features]
-default    = []
-standalone = []

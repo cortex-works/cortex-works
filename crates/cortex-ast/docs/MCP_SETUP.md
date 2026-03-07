@@ -68,7 +68,7 @@ Restart your MCP client after editing the config.
 
 ### Reloading after binary update (Seamless Rebirth)
 
-After rebuilding (`cargo build --release`) or downloading a new binary, call `cortex_mcp_hot_reload` from the agent. The worker exits with code 42, supervisor restarts the new binary, and the server emits `notifications/tools/list_changed` so the IDE refreshes schema automatically.
+After rebuilding (`cargo build --release`) or downloading a new binary, call `cortex_mcp_hot_reload` from the agent. The worker exits with code 42 and the supervisor restarts the new binary on the same stdio channel. After restart, call `initialize` again and refresh `tools/list` if the client needs the latest schema.
 
 If you still hit stale-schema errors like **"must be equal to one of the allowed values"**, use VS Code Command Palette → **"MCP: Restart Server"** as fallback. `Developer: Reload Window` is last resort only.
 

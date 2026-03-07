@@ -15,7 +15,7 @@
 //!   function returns `None` so callers can fall back to keyword search.
 //! * The query is prefixed with `"query: "` — the asymmetric counterpart
 //!   to the `"passage: "` prefix used when *storing* embedded records in
-//!   `cortex-sync`'s writer. This matches the retrieval conventions of
+//!   the local semantic index. This matches the retrieval conventions of
 //!   `potion-retrieval-32M`.
 //!
 //! ## Model ID
@@ -27,8 +27,8 @@ use std::sync::OnceLock;
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-/// Default HuggingFace Hub model ID.  Must match the model used at write-time
-/// in `cortex-sync` so that query and document vectors are in the same space.
+/// Default HuggingFace Hub model ID. Must match the model used at write-time
+/// for semantic code indexing so that query and document vectors are in the same space.
 pub const DEFAULT_MODEL_ID: &str = "minishlab/potion-retrieval-32M";
 
 /// Expected output dimension from the default model.

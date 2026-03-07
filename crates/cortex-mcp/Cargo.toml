@@ -32,3 +32,7 @@ tracing-subscriber.workspace = true
 cortexast  = { path = "../cortex-ast" }
 cortex-act = { path = "../cortex-act" }
 
+[dev-dependencies]
+tempfile.workspace = true
+cortex-db = { path = "../cortex-db" }
+

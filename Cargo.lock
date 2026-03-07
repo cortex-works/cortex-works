@@ -1302,10 +1302,8 @@ name = "cortex-act"
 version = "2.0.0"
 dependencies = [
  "anyhow",
- "clap",
  "cortex-db",
  "cortexast",
- "dirs",
  "glob",
  "ignore",
  "regex",
@@ -1315,8 +1313,6 @@ dependencies = [
  "sqlparser 0.44.0",
  "strip-ansi-escapes",
  "tempfile",
- "tokio",
- "toml",
  "tracing",
  "tree-sitter",
  "tree-sitter-html",
@@ -1354,8 +1350,10 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "cortex-act",
+ "cortex-db",
  "cortexast",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

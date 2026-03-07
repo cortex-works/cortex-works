@@ -1,90 +1,91 @@
-# Cortex-Works — Agent Rules
+# Cortex-Works — Minimal Branch Rules
 
 ## Workspace Structure
 
 ```
 crates/
-  cortex-ast/     # Tree-sitter AST analysis
-  cortex-act/     # File mutations + shell execution
-  cortex-sync/    # Chat history + vector DB (LanceDB)
-  cortex-db/      # Shared DB connection pool
-  cortex-mcp/     # MCP gateway binary (IDE entry point)
-  cortex-proxy/   # Local GGUF LLM HTTP proxy (llama-cpp-2)
-  cortex-mesh/    # Cross-project IPC router
-  cortex-scout/   # Web fetch / search / deep-research
-apps/
-  cortex-studio/  # React + Tauri v2 dashboard
-  cortex-daemon/  # System tray: manages cortex-sync + cortex-proxy
-apps/cortex-chat-ext/   # VS Code extension — Thai→English compression + Copilot injection
-  extension.js          # Main logic: compress prompt → inject into Copilot
-  release.sh            # Auto bump version + build + install  (./release.sh)
-  install-local.sh      # Build + install to all detected IDEs
+  cortex-ast/    # Read-only code intelligence: map, symbol analysis, chronos, grammar loading
+  cortex-act/    # Surgical edits, shell execution, exact search, semantic search, filesystem ops
+  cortex-db/     # SQLite + LanceDB helpers used by semantic search and indexing
+  cortex-mcp/    # Single MCP gateway binary exposed to the IDE
 ```
+
+This branch is intentionally minimal.
+
+- No UI apps
+- No `cortex-sync`
+- No `cortex-mesh`
+- No `cortex-proxy`
+- No `cortex-scout`
+- No hidden boot-sequence or mutation-gate workflow
 
 ## Tool Map
 
-| Task | Tool |
-|------|------|
-| Read / explore code | `cortex_code_explorer`, `cortex_symbol_analyzer` |
-| Time-aware file context | `cortex_chronos` |
-| Edit Rust/JS (by symbol) | `cortex_act_edit_ast` — never by line number |
-| File write / patch / delete | `cortex_fs_manage` (actions: `write`, `patch`, `mkdir`, `delete`, `rename`, `move`, `copy`) |
-| Edit JSON / YAML / TOML | `cortex_act_edit_data_graph` |
-| Edit Markdown / HTML / XML | `cortex_act_edit_markup` |
-| SQL schema changes | `cortex_act_sql_surgery` |
-| Shell commands / builds | `cortex_act_shell_exec` — always `run_diagnostics=true` for Rust builds |
-| Batch independent ops | `cortex_act_batch_execute` |
-| Semantic code search | `cortex_semantic_code_search` |
-| Exact / regex search | `cortex_search_exact` |
-| Install language parsers | `cortex_manage_ast_languages` |
-| Reload MCP worker | `cortex_mcp_hot_reload` |
+| Task | Preferred Tool |
+|------|----------------|
+| First look at a repo | `cortex_code_explorer(action=map_overview)` |
+| Read exact source before editing | `cortex_symbol_analyzer(action=read_source)` |
+| Find callers / references | `cortex_symbol_analyzer(action=find_usages)` |
+| Check rename/delete impact | `cortex_symbol_analyzer(action=blast_radius)` |
+| Save before risky refactor | `cortex_chronos(action=save_checkpoint)` |
+| Edit Rust/TS/Python symbol | `cortex_act_edit_ast` |
+| Edit JSON / YAML structurally | `cortex_act_edit_data_graph` |
+| Edit Markdown / HTML / XML structurally | `cortex_act_edit_markup` |
+| Edit SQL schema by statement | `cortex_act_sql_surgery` |
+| Run bounded command or diagnostics | `cortex_act_shell_exec` |
+| Batch independent operations | `cortex_act_batch_execute` |
+| Search by concept | `cortex_semantic_code_search` |
+| Search by exact text / regex | `cortex_search_exact` |
+| File / directory operations | `cortex_fs_manage` |
+| Install non-core parsers | `cortex_manage_ast_languages` |
+| Reload rebuilt MCP binary | `cortex_mcp_hot_reload` |
 
-## Workflow
+## Best-Practice Workflow
 
 ```
-1. cortex_code_explorer           — map structure
-2. edit via correct tool above
-3. cortex_act_shell_exec          — verify: cargo build / diagnostics
+1. cortex_code_explorer(action=map_overview)    # orient in the repo
+2. cortex_symbol_analyzer(action=read_source)   # inspect exact code before changing it
+3. cortex_chronos(action=save_checkpoint)       # before risky refactors
+4. use the narrowest edit tool that matches the file type
+5. cortex_act_shell_exec(run_diagnostics=true)  # verify after edits
 ```
 
-## Rules
+## Behavioral Rules
 
-- **Edit by symbol, not line.** Use `cortex_act_edit_ast` with symbol names.
-- **Batch reads.** Combine independent reads in one `cortex_act_batch_execute`.
-- **Always verify.** After any Rust change: `cortex_act_shell_exec` with `run_diagnostics=true`.
-- **No explanations of tools.** Just execute — skip preamble like "I will now use...".
-- **Fail fast.** If blocked, state the exact constraint immediately.
+- Prefer `cortex_code_explorer` and `cortex_symbol_analyzer` over blind grep-style exploration.
+- Use `cortex_search_exact` only when the search term is literal or regex-shaped.
+- Use `cortex_semantic_code_search` only when you need concept-based lookup and a local semantic index exists.
+- Use `cortex_act_edit_ast` only for Rust, TypeScript, and Python source edits by symbol.
+- Use `cortex_act_edit_data_graph` for JSON and YAML only. For TOML rewrites, use `cortex_fs_manage(action=write)`.
+- Use `cortex_fs_manage` for physical file operations, not structural code edits.
+- For `cortex_fs_manage(action=patch)`, keep the top-level `action` as `patch` and use `patch_action=set|delete` for the key mutation. If `patch_action` is omitted, the tool defaults to `set`.
+- `cortex_act_shell_exec` is synchronous and bounded. Do not use it for long-running servers or watch mode.
+- `cortex_act_batch_execute` runs sequentially and can mix AST and ACT tools in one round-trip. Do not nest batch calls.
+- `cortex_manage_ast_languages(action=add)` downloads Wasm grammars from GitHub tree-sitter releases into `~/.cortex-works/grammars/` and hot-reloads them.
+- `cortex_mcp_hot_reload` restarts the worker through the supervisor on the same stdio channel. After restart, re-run `initialize` and refresh `tools/list` if the client needs updated schema.
+- Do not reference removed services, removed tools, or old boot-order requirements in this branch.
 
-## Running the Stack
+## Release Validation
+
+```text
+1. cargo build --release -p cortex-mcp
+2. run MCP smoke tests against target/release/cortex-mcp
+3. verify cortex_manage_ast_languages(action=add) with a clean HOME when touching grammar loading
+4. after rebuilding the binary, call cortex_mcp_hot_reload and re-initialize the client before checking tools/list
+```
+
+## Running The Stack
 
 ```bash
-# Full stack (proxy embedded):
+# Build the only IDE entry point
+cargo build --release -p cortex-mcp
+
+# Run the MCP gateway directly
 cargo run --release -p cortex-mcp
-
-# Proxy only (standalone daemon):
-cargo run --release -p cortex-proxy
-
-# Rebuild + deploy cortex-proxy after source changes:
-cargo build --release -p cortex-proxy
-cp target/release/cortex-proxy ~/.cortex/bin/cortex-proxy
-codesign -s - --force ~/.cortex/bin/cortex-proxy
-kill $(pgrep -f cortex-proxy) && ~/.cortex/bin/cortex-proxy &
-
-# Tray daemon (dev):
-cargo tauri dev --manifest-path apps/cortex-daemon/Cargo.toml
 ```
 
-## cortex-chat-ext
+## Notes For Agents
 
-- Compression prompt style: **Minimal Translator** — direct translation, no semantic extraction.
-- System: `"You are a translator."` | Post-prompted RULES after TEXT block.
-- Release: `cd apps/cortex-chat-ext && ./release.sh` (auto-bumps patch, builds, installs).
-- Flags: `--minor`, `--major`, `--build-only`, `--no-bump`.
-- Port scan: `8080–8089` for local proxy endpoint.
-
-## LLM Proxy
-
-- Binary: `~/.cortex/bin/cortex-proxy`  |  Port: `8080–8089` (env `CORTEX_PROXY_PORT`)
-- Endpoint: `POST /v1/local/chat/completions`
-- Model dir: `~/.cortex/models/`  |  GPU-first (Metal/CUDA) → CPU fallback
-- `LlamaBatch` sized to `tokens.len().max(512)` — do not hardcode 1024.
+- The public surface is the 14 active tools only.
+- If semantic search returns no results, assume the local vector index is missing or stale.
+- If a non-core language parser is missing, call `cortex_manage_ast_languages` instead of guessing parser support.

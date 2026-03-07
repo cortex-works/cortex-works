@@ -1,10 +1,9 @@
 //! # cortex-db — LanceDB known_projects store
 //!
-//! Persistent map of all Cortex Mesh projects — auto-discovered and manually
-//! tracked — backed by the shared LanceDB store.
+//! Persistent map of known projects backed by the shared LanceDB store.
 //!
 //! The public API is intentionally synchronous (using the `block()` helper)
-//! so call-sites in `cortex-mesh` and `cortex-mcp` (both synchronous) need
+//! so synchronous callers in `cortex-mcp` and related tooling need
 //! no changes to work with the new backend.
 
 use anyhow::Result;
