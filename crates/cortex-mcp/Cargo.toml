@@ -1,15 +1,15 @@
 # ═══════════════════════════════════════════════════════════════════════════
-# cortex-mcp — The Unified MCP Gateway  ⭐
+# cortex-mcp — Minimal MCP Gateway  (14 tools)
 #
-# Single binary that wraps every Cortex-Works capability behind one stdio
-# MCP connection.  IDE (Cursor/VS Code/Windsurf) spawns exactly ONE process.
+# Lean single-binary MCP server: AST analysis + code/file actions.
+# No sync daemon, no proxy, no mesh — just the tool engine.
 #
 # Build:   cargo build --release -p cortex-mcp
 # Binary:  target/release/cortex-mcp
 # ═══════════════════════════════════════════════════════════════════════════
 [package]
 name        = "cortex-mcp"
-description = "Unified MCP Gateway — AST + Act + Sync + Mesh in one binary."
+description = "Minimal MCP Gateway — AST + Act in one binary (14 tools)."
 keywords    = ["llm", "mcp", "rust", "ai", "gateway"]
 categories  = ["command-line-utilities", "development-tools"]
 
@@ -24,39 +24,11 @@ name = "cortex-mcp"
 path = "src/main.rs"
 
 [dependencies]
-# Workspace-managed
-serde_json.workspace          = true
-anyhow.workspace              = true
-tokio.workspace               = true   # for cortex-sync's dedicated runtime thread
+serde_json.workspace         = true
+anyhow.workspace             = true
+tracing.workspace            = true
+tracing-subscriber.workspace = true
 
-# Structured logging — cortex-mcp is the single subscriber for the whole process.
-tracing.workspace             = true
-tracing-subscriber.workspace  = true
+cortexast  = { path = "../cortex-ast" }
+cortex-act = { path = "../cortex-act" }
 
-# Sync HTTP client — used by cortex_prompt_compressor
-ureq.workspace                = true
-
-# ── Internal library crates ─────────────────────────────────────────────────
-# Note: Cargo uses the dep *key* as the local alias (hyphens → underscores in
-# Rust code). Where the actual package name differs, we add `package = "..."`.
-
-# Package = "cortexast"  →  use cortexast::server::ServerState
-cortexast   = { path = "../cortex-ast" }
-
-# Package = "cortex-act"  →  use cortex_act::act::dispatch::execute_single
-cortex-act  = { path = "../cortex-act" }
-
-# Package = "cortex_sync"  →  use cortex_sync::run_daemon
-cortex-sync = { path = "../cortex-sync", package = "cortex_sync" }
-
-# Package = "cortex-mesh"  →  use cortex_mesh::dispatch
-cortex-mesh = { path = "../cortex-mesh" }
-
-# Package = "cortex-db"   →  project_store + memory_store used directly in main.rs
-cortex-db   = { path = "../cortex-db" }
-
-# Package = "cortex-scout"  →  web fetch, search, deep-research (7 tools)
-cortex-scout = { path = "../cortex-scout" }
-
-# Package = "cortex-proxy"  →  embedded True Middleware LLM gateway
-cortex-proxy = { path = "../cortex-proxy" }
