@@ -5,12 +5,11 @@
 # ─── Rust build artefacts ──────────────────────────────────────────────────
 /target/
 **/target/
-Cargo.lock            # library crates — lock managed at workspace root only
 
 # ─── Node.js / frontend ────────────────────────────────────────────────────
 node_modules/
 **/node_modules/
-**/*.vsix             # packaged VS Code extensions
+*.vsix
 
 # ─── Build / distribution outputs ─────────────────────────────────────────
 /dist/
@@ -19,7 +18,7 @@ node_modules/
 **/build/
 /out/
 **/out/
-
+.cortexast
 # ─── Tauri generated files ─────────────────────────────────────────────────
 apps/cortex-studio/src-tauri/target/
 apps/cortex-studio/src-tauri/gen/
