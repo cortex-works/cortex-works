@@ -5,12 +5,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-}"
 
 if [[ -z "$TARGET" ]]; then
-  echo "Usage: $0 <daemon|sync|studio>"
+  echo "Usage: $0 <daemon|studio>"
   exit 1
 fi
 
 case "$TARGET" in
-  daemon|sync)
+  daemon)
     APP_NAME="CortexDaemon.app"
     BUILD_CMD="./scripts/build_cortexdaemon_macos.sh"
     ;;
@@ -19,7 +19,7 @@ case "$TARGET" in
     BUILD_CMD="./scripts/build_cortexstudio_macos.sh"
     ;;
   *)
-    echo "Unknown target: $TARGET (expected: daemon | sync | studio)"
+    echo "Unknown target: $TARGET (expected: daemon | studio)"
     exit 1
     ;;
 esac
@@ -38,8 +38,44 @@ for candidate in "${CANDIDATES[@]}"; do
 done
 
 if [[ -z "$APP_PATH" ]]; then
-  echo "$APP_NAME not found. Build first with: $BUILD_CMD"
+  echo "==> Bundle not found — building first with: $BUILD_CMD"
+  cd "$ROOT_DIR"
+  "$BUILD_CMD"
+  for candidate in "${CANDIDATES[@]}"; do
+    if [[ -d "$candidate" ]]; then
+      APP_PATH="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -z "$APP_PATH" ]]; then
+  echo "ERROR: build finished but $APP_NAME was not found."
   exit 1
+fi
+
+if [[ "$TARGET" == "daemon" ]]; then
+  PROXY_BIN="$ROOT_DIR/target/release/cortex-proxy"
+  if [[ ! -f "$PROXY_BIN" ]]; then
+    echo "==> Building cortex-proxy..."
+    cd "$ROOT_DIR" && cargo build --release -p cortex-proxy
+  fi
+  if [[ -f "$PROXY_BIN" ]]; then
+    mkdir -p "$HOME/.cortex/bin"
+    cp "$PROXY_BIN" "$HOME/.cortex/bin/cortex-proxy"
+    echo "==> Installed cortex-proxy -> ~/.cortex/bin/cortex-proxy"
+    codesign -s - --force "$HOME/.cortex/bin/cortex-proxy" 2>/dev/null && \
+      echo "==> Codesigned cortex-proxy (ad-hoc)" || true
+  fi
+
+  MCP_BIN="$ROOT_DIR/target/release/cortex-mcp"
+  if [[ -f "$MCP_BIN" ]]; then
+    mkdir -p "$HOME/.cortex/bin"
+    cp "$MCP_BIN" "$HOME/.cortex/bin/cortex-mcp"
+    echo "==> Installed cortex-mcp   -> ~/.cortex/bin/cortex-mcp (proxy fallback)"
+    codesign -s - --force "$HOME/.cortex/bin/cortex-mcp" 2>/dev/null && \
+      echo "==> Codesigned cortex-mcp (ad-hoc)" || true
+  fi
 fi
 
 DEST_DIR="/Applications"

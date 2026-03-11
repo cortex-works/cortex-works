@@ -7,12 +7,12 @@ echo "[1/4] Build CortexDaemon bundle"
 "$ROOT_DIR/scripts/build_cortexdaemon_macos.sh"
 
 echo "[2/4] Install CortexDaemon.app"
-"$ROOT_DIR/scripts/install_cortexdaemon_macos.sh"
+"$ROOT_DIR/scripts/install_macos_app.sh" daemon
 
 echo "[3/4] Build CortexStudio bundle"
 "$ROOT_DIR/scripts/build_cortexstudio_macos.sh"
 
 echo "[4/4] Install cortex-studio.app"
-"$ROOT_DIR/scripts/install_cortexstudio_macos.sh"
+"$ROOT_DIR/scripts/install_macos_app.sh" studio
 
 echo "Done: CortexDaemon + CortexStudio installed to /Applications"

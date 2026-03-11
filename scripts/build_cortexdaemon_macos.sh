@@ -30,5 +30,5 @@ fi
 echo "==> Bundle ready: $APP_PATH"
 
 if [[ "$INSTALL" == true ]]; then
-  "$ROOT_DIR/scripts/install_cortexdaemon_macos.sh"
+  "$ROOT_DIR/scripts/install_macos_app.sh" daemon
 fi
