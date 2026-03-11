@@ -54,18 +54,12 @@ export default function Layout() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-surface-0 text-white font-sans">
 
-      {/* ── macOS drag region (top 28 px) ─────────────────────────────────── */}
-      <div
-        className="fixed inset-x-0 top-0 h-7 z-50 flex items-center justify-end px-4"
-        data-tauri-drag-region
-      >
-        {/* Centre: drag hint (zero pointer-events so it doesn't block drag) */}
-        <div className="absolute inset-x-0 top-0 h-7" data-tauri-drag-region />
+      {/* ── Global drag region across the top edge ────────────────────────── */}
+      <div className="fixed inset-x-0 top-0 h-7 z-50" data-tauri-drag-region />
 
-        {/* Right: live sync status */}
-        <div className="pointer-events-none ml-auto">
-          <SyncBadge />
-        </div>
+      {/* ── Status pill pinned to the screen edge ─────────────────────────── */}
+      <div className="fixed top-2 right-4 z-[60] pointer-events-none">
+        <SyncBadge />
       </div>
 
       {/* ── Sidebar ─────────────────────────────────────────────────────────── */}
