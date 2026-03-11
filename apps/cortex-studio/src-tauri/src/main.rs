@@ -78,6 +78,10 @@ pub struct FrontendEntry {
     pub timestamp:     String,
     pub tags:          Vec<String>,
     pub files_touched: Vec<String>,
+    pub machine_name:  String,
+    pub os_user:       String,
+    pub agent_model:   Option<String>,
+    pub is_manual:     bool,
 }
 
 /// Live progress snapshot emitted as a Tauri event during full sync.
@@ -143,6 +147,64 @@ pub struct RulesBootstrapSettingsPayload {
     pub enabled: bool,
     pub disabled_ides: Vec<String>,
     pub disabled_codebases: Vec<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct RulesEngineIdeProfilePayload {
+    pub content: String,
+    pub content_json: String,
+    pub is_dual_view: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct RulesEngineRuleBlockPayload {
+    pub id: String,
+    pub category: String,
+    pub content: String,
+    pub content_json: String,
+    pub is_dual_view: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct RulesEngineCodebasePayload {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub status: String,
+    pub template: String,
+    pub rule_blocks: Vec<RulesEngineRuleBlockPayload>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct RulesEngineStatePayload {
+    pub rules_engine_enabled: bool,
+    pub super_global_enabled: bool,
+    pub super_global_content: String,
+    pub super_global_json: String,
+    pub super_global_dual: bool,
+    pub ide_data: HashMap<String, RulesEngineIdeProfilePayload>,
+    pub codebases: Vec<RulesEngineCodebasePayload>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct StudioSettingsPayload {
+    pub offline_mode: bool,
+    pub anonymize_paths: bool,
+    pub auto_cleanup: bool,
+    pub debounce_seconds: u64,
+    pub exclude_pattern: String,
+    pub team_cloud_sync: bool,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct SeedAgentRulesResultPayload {
+    pub created: usize,
+    pub updated: usize,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct AdapterResetResultPayload {
+    pub removed: usize,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -242,6 +304,14 @@ fn lance_snapshot_path() -> PathBuf {
 
 fn import_backup_root() -> PathBuf {
     cortexast_dir().join("import-backups")
+}
+
+fn rules_engine_state_path() -> PathBuf {
+    cortex_sync::config::rules_engine_state_path()
+}
+
+fn studio_settings_path() -> PathBuf {
+    cortex_sync::config::studio_settings_path()
 }
 
 fn read_text_or_default(path: &Path) -> String {
@@ -471,6 +541,69 @@ fn current_llm_config_location(path: &Path) -> Option<String> {
     }
 }
 
+fn default_rules_engine_state() -> RulesEngineStatePayload {
+    let mut ide_data = HashMap::new();
+    let default_sync_rules = get_default_sync_rules();
+    for ide in [
+        "Antigravity",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Droid",
+        "Gemini",
+        "VS Code Copilot",
+        "Windsurf",
+    ] {
+        ide_data.insert(
+            ide.to_string(),
+            RulesEngineIdeProfilePayload {
+                content: default_sync_rules.clone(),
+                content_json: String::new(),
+                is_dual_view: false,
+            },
+        );
+    }
+
+    RulesEngineStatePayload {
+        rules_engine_enabled: true,
+        super_global_enabled: true,
+        super_global_content: "# SUPER GLOBAL RULES\n[FORMAT]: Robot-only.\n[FIRST]: memory_retriever -> cortex_get_rules -> code_explorer(map_overview).\n[ROUTE]: symbol=>act_edit_ast ; data=>act_edit_data_graph ; markup=>act_edit_markup ; env/docs=>patch_file.\n[SAFE]: blast_radius+chronos before destructive refactor.\n[VERIFY]: run_diagnostics after edits.\n[END]: cortex_remember.".to_string(),
+        super_global_json: String::new(),
+        super_global_dual: false,
+        ide_data,
+        codebases: vec![],
+    }
+}
+
+fn load_rules_engine_state() -> RulesEngineStatePayload {
+    let path = rules_engine_state_path();
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<RulesEngineStatePayload>(&content).ok())
+        .unwrap_or_else(default_rules_engine_state)
+}
+
+fn save_rules_engine_state(payload: &RulesEngineStatePayload) -> Result<(), String> {
+    write_json_file(&rules_engine_state_path(), payload)
+}
+
+fn multilingual_agent_rule_defaults() -> [(&'static str, &'static str); 3] {
+    [
+        (
+            "compressor",
+            "Multilingual Input To Minimal English\nDetect the source language automatically and rewrite the user prompt into minimal English for a coding assistant. Preserve code, file paths, commands, flags, API names, versions, identifiers, stack traces, and quoted error text exactly. Remove conversational filler and repetition. Do not summarize away technical intent. If the input is already concise English, lightly normalize only. Output plain text only.",
+        ),
+        (
+            "responder",
+            "Robot Payload To Natural Language\nConvert Robot Language or compressed technical payloads into clear natural language for the user. Match the user's apparent language when it is obvious from the latest context; otherwise default to clear English. Preserve file names, commands, identifiers, versions, and error text exactly. Do not invent missing facts. Keep formatting compact and readable.",
+        ),
+        (
+            "cloud_enforce",
+            "Cloud Model Consumes Minimal English\nTreat the latest user-facing prompt as already normalized into minimal English. Execute the technical intent exactly. Do not spend tokens translating the prompt again. Preserve all code literals, paths, flags, identifiers, and error text exactly. Prefer direct execution, concrete edits, and concise technical responses.",
+        ),
+    ]
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Tauri commands
 // ─────────────────────────────────────────────────────────────────────────────
@@ -545,6 +678,10 @@ fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntr
                 timestamp:     e.timestamp.to_rfc3339(),
                 tags:          e.tags,
                 files_touched: e.files_touched,
+                machine_name:  e.machine_name,
+                os_user:       e.os_user,
+                agent_model:   e.agent_model,
+                is_manual:     e.is_manual,
             }
         })
         .collect()
@@ -723,76 +860,44 @@ fn compile_rules(
     }
 
     let use_bootloader = cortex_sync::rules_compiler::is_cortexast_installed(&ide_key) || mode == "bootloader";
-    let _ = (&super_global_rules, &ide_specific_rules, &codebase_tech_rules);
-    let content = "[CRITICAL] You are operating under Cortex-Works. BEFORE any code changes, you MUST read active DB rules via ONE of: 'cortex_memory_retriever' OR 'cortex_get_rules' OR resource read 'cortex://rules/active'. The rules in the DB are your ONLY source of truth.".to_string();
+    let content = if use_bootloader {
+        cortex_sync::rules_compiler::generate_bootloader(&super_global_rules, &ide_specific_rules)
+    } else {
+        cortex_sync::rules_compiler::generate_standalone(
+            &super_global_rules,
+            &ide_specific_rules,
+            &codebase_tech_rules,
+        )
+    };
 
-    let mut project_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let selected_path = project_path.trim().to_string();
-    if !selected_path.is_empty() {
-        project_paths.insert(selected_path);
-    }
-    if let Ok(pool) = cortex_db::LanceDb::open_default_sync() {
-        if let Ok(rows) = cortex_db::memory_store::load_all_json(&pool) {
-            for raw in rows {
-                let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(&raw) else {
-                    continue;
-                };
-                let p = entry.project_path.trim();
-                if !p.is_empty() {
-                    project_paths.insert(p.to_string());
-                }
-            }
-        }
+    let selected_path = project_path.trim();
+    if selected_path.is_empty() {
+        return Err("projectPath is required".to_string());
     }
 
-    let mut pushed = 0usize;
-    let mut skipped_disabled = 0usize;
-    let mut skipped_missing = 0usize;
-    let mut errors: Vec<String> = Vec::new();
+    let disabled = bootstrap_settings.disabled_codebases.iter().any(|v| {
+        let val = v.trim();
+        !val.is_empty() && (val == selected_path || std::path::Path::new(val) == std::path::Path::new(selected_path))
+    });
+    if disabled {
+        return Ok(format!("Codebase '{selected_path}' has sync rules disabled. No files were pushed."));
+    }
 
-    for path_str in project_paths {
-        let disabled = bootstrap_settings.disabled_codebases.iter().any(|v| {
-            let val = v.trim();
-            !val.is_empty() && (val == path_str || std::path::Path::new(val) == std::path::Path::new(&path_str))
-        });
-        if disabled {
-            skipped_disabled += 1;
-            continue;
-        }
-
-        let path = std::path::Path::new(&path_str);
-        if !path.exists() {
-            skipped_missing += 1;
-            continue;
-        }
-
-        match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
-            Ok(_) => pushed += 1,
-            Err(e) => errors.push(format!("{}: {}", path_str, e)),
-        }
+    let path = std::path::Path::new(selected_path);
+    if !path.exists() {
+        return Ok(format!("Project path '{selected_path}' does not exist. No files were pushed."));
     }
 
     let mode_str = if use_bootloader { "Bootloader" } else { "Standalone" };
-    if errors.is_empty() {
-        Ok(format!(
-            "Pushed {} project(s) for {} in {} mode (disabled: {}, missing: {})",
-            pushed,
-            ide_key,
-            mode_str,
-            skipped_disabled,
-            skipped_missing
-        ))
-    } else {
-        Ok(format!(
-            "Pushed {} project(s) for {} in {} mode (disabled: {}, missing: {}, errors: {}). Sample: {}",
-            pushed,
-            ide_key,
-            mode_str,
-            skipped_disabled,
-            skipped_missing,
-            errors.len(),
-            errors.into_iter().take(2).collect::<Vec<_>>().join(" | ")
-        ))
+    match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
+        Ok(_) => Ok(format!(
+            "Pushed rules for {} to {} in {} mode",
+            ide_key, selected_path, mode_str
+        )),
+        Err(e) => Ok(format!(
+            "Failed to push rules for {} to {} in {} mode: {}",
+            ide_key, selected_path, mode_str, e
+        )),
     }
 }
 
@@ -866,9 +971,46 @@ fn create_agent_rule(scope: String, rule: String) -> Result<AgentRulePayload, St
 }
 
 #[tauri::command]
+fn update_agent_rule(id: String, scope: String, rule: String) -> Result<AgentRulePayload, String> {
+    let pool = cortex_db::LanceDb::open_default_sync().map_err(|e| e.to_string())?;
+    cortex_db::rules_store::update_rule(&pool, &id, scope.trim(), rule.trim())
+        .map_err(|e| e.to_string())?;
+    Ok(AgentRulePayload {
+        id,
+        scope,
+        rule,
+        ts: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+#[tauri::command]
 fn delete_agent_rule(id: String) -> Result<(), String> {
     let pool = cortex_db::LanceDb::open_default_sync().map_err(|e| e.to_string())?;
     cortex_db::rules_store::delete_rule(&pool, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn seed_multilingual_agent_rules() -> Result<SeedAgentRulesResultPayload, String> {
+    let pool = cortex_db::LanceDb::open_default_sync().map_err(|e| e.to_string())?;
+    let existing = cortex_db::rules_store::list_all_rules(&pool).map_err(|e| e.to_string())?;
+
+    let mut created = 0usize;
+    let mut updated = 0usize;
+
+    for (scope, body) in multilingual_agent_rule_defaults() {
+        if let Some(current) = existing.iter().find(|row| row.scope == scope) {
+            if current.rule.trim() != body.trim() {
+                cortex_db::rules_store::update_rule(&pool, &current.id, scope, body)
+                    .map_err(|e| e.to_string())?;
+                updated += 1;
+            }
+        } else {
+            cortex_db::rules_store::insert_rule(&pool, scope, body).map_err(|e| e.to_string())?;
+            created += 1;
+        }
+    }
+
+    Ok(SeedAgentRulesResultPayload { created, updated })
 }
 
 #[tauri::command]
@@ -1010,15 +1152,94 @@ fn get_codebase_sync_snapshot() -> Vec<CodebaseSyncSnapshotPayload> {
     out
 }
 
-/// AI Optimize to JSON mock endpoint
 #[tauri::command]
 fn optimize_rule_to_json(text: String) -> Result<String, String> {
-    // Mock implementation for the UI.
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok("{}".to_string());
+    }
+
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string());
+    }
+
+    let lines: Vec<String> = trimmed
+        .lines()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .map(|line| line.trim_start_matches('#').trim().to_string())
+        .collect();
+
+    let sys = lines.first().cloned().unwrap_or_else(|| "rule-set".to_string());
+    let banned: Vec<String> = lines
+        .iter()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("avoid") || lower.contains("never") || lower.contains("do not") || lower.contains("forbid")
+        })
+        .cloned()
+        .collect();
+    let required_tools: Vec<String> = lines
+        .iter()
+        .flat_map(|line| {
+            line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .filter(|token| token.starts_with("cortex_"))
+                .map(|token| token.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+
     let json = serde_json::json!({
-        "sys": "auto-optimized rule via cortex-studio AI adapter",
-        "rules": text.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>()
+        "sys": sys,
+        "rules": lines,
+        "banned": banned,
+        "required_tools": required_tools,
     });
-    Ok(serde_json::to_string(&json).unwrap_or_else(|_| "{}".to_string()))
+    serde_json::to_string_pretty(&json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_rules_engine_state() -> RulesEngineStatePayload {
+    load_rules_engine_state()
+}
+
+#[tauri::command]
+fn set_rules_engine_state(payload: RulesEngineStatePayload) -> Result<(), String> {
+    save_rules_engine_state(&payload)
+}
+
+#[tauri::command]
+fn get_studio_settings() -> StudioSettingsPayload {
+    let settings = cortex_sync::config::load_studio_settings();
+    StudioSettingsPayload {
+        offline_mode: settings.offline_mode,
+        anonymize_paths: settings.anonymize_paths,
+        auto_cleanup: settings.auto_cleanup,
+        debounce_seconds: settings.debounce_seconds,
+        exclude_pattern: settings.exclude_pattern,
+        team_cloud_sync: settings.team_cloud_sync,
+    }
+}
+
+#[tauri::command]
+fn set_studio_settings(payload: StudioSettingsPayload) -> Result<(), String> {
+    let settings = cortex_sync::config::StudioSettings {
+        offline_mode: payload.offline_mode,
+        anonymize_paths: payload.anonymize_paths,
+        auto_cleanup: payload.auto_cleanup,
+        debounce_seconds: payload.debounce_seconds,
+        exclude_pattern: payload.exclude_pattern,
+        team_cloud_sync: payload.team_cloud_sync,
+    };
+    cortex_sync::config::save_studio_settings(&settings).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reset_adapter_states() -> Result<AdapterResetResultPayload, String> {
+    let removed = cortex_sync::config::reset_adapter_state_files().map_err(|e| e.to_string())?;
+    Ok(AdapterResetResultPayload { removed })
 }
 
 #[tauri::command]
@@ -1157,6 +1378,10 @@ fn get_memory_timeline(limit: Option<usize>) -> Vec<FrontendEntry> {
                 timestamp:     e.timestamp.to_rfc3339(),
                 tags:          e.tags,
                 files_touched: e.files_touched,
+                machine_name:  e.machine_name,
+                os_user:       e.os_user,
+                agent_model:   e.agent_model,
+                is_manual:     e.is_manual,
             })
         })
         .collect()
@@ -1299,6 +1524,15 @@ fn export_system_bundle() -> Result<SystemExportResultPayload, String> {
     )?;
     included_files.push("default_sync_rules.md".to_string());
 
+    write_json_file(&bundle_dir.join("rules_engine_state.json"), &load_rules_engine_state())?;
+    included_files.push("rules_engine_state.json".to_string());
+
+    write_json_file(
+        &bundle_dir.join("studio_settings.json"),
+        &cortex_sync::config::load_studio_settings(),
+    )?;
+    included_files.push("studio_settings.json".to_string());
+
     let llm_config_path = select_llm_config_path(None);
     let llm_config_location = current_llm_config_location(&llm_config_path);
     if llm_config_path.exists() {
@@ -1413,6 +1647,20 @@ fn import_system_bundle() -> Result<SystemImportResultPayload, String> {
         bundle_dir.join("rules_bootstrap_settings.json"),
         cortex_sync::bootstrapper::settings_path(),
         "rules_bootstrap_settings.json",
+        &mut restored_files,
+        &backup_root,
+    )?;
+    restore_file(
+        bundle_dir.join("rules_engine_state.json"),
+        rules_engine_state_path(),
+        "rules_engine_state.json",
+        &mut restored_files,
+        &backup_root,
+    )?;
+    restore_file(
+        bundle_dir.join("studio_settings.json"),
+        studio_settings_path(),
+        "studio_settings.json",
         &mut restored_files,
         &backup_root,
     )?;
@@ -1538,6 +1786,8 @@ fn main() {
             import_memories,
             compile_rules,
             optimize_rule_to_json,
+            get_rules_engine_state,
+            set_rules_engine_state,
             get_project_map,
             get_memory_timeline,
             get_tool_stats,
@@ -1547,12 +1797,17 @@ fn main() {
             import_system_bundle,
             list_agent_rules,
             create_agent_rule,
+            update_agent_rule,
             delete_agent_rule,
+            seed_multilingual_agent_rules,
             get_codebase_sync_snapshot,
             get_default_sync_rules,
             set_default_sync_rules,
             get_rules_bootstrap_settings,
             set_rules_bootstrap_settings,
+            get_studio_settings,
+            set_studio_settings,
+            reset_adapter_states,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {

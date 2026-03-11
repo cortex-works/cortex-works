@@ -26,6 +26,11 @@ interface AgentRuleRow {
   ts: string;
 }
 
+interface SeedAgentRulesResult {
+  created: number;
+  updated: number;
+}
+
 function scopeToCodebase(scope: string): string {
   if (!scope) return "All";
   if (scope.includes("/")) {
@@ -74,8 +79,6 @@ function mapAgentRule(row: AgentRuleRow): Rule {
     updatedAt: toRelative(row.ts),
   };
 }
-
-// ── Mock data ─────────────────────────────────────────────────────────────────
 
 const INITIAL_RULES: Rule[] = [];
 
@@ -403,23 +406,24 @@ export default function AstManagerPage() {
   const [filterCB,      setFilterCB]      = useState("All Codebases");
   const [filterCat,     setFilterCat]     = useState("All Categories");
   const [modalRule,     setModalRule]     = useState<Partial<Rule> | null | false>(false);
+  const [notice,        setNotice]        = useState<string>("");
   // false = closed, null = new rule, Rule = editing
 
-  useEffect(() => {
-    let mounted = true;
-    invoke<AgentRuleRow[]>("list_agent_rules")
-      .then((rows) => {
-        if (!mounted) return;
-        setRules((rows ?? []).map(mapAgentRule).reverse());
-      })
-      .catch(() => {
-        if (!mounted) return;
-        setRules([]);
-      });
+  const reloadRules = useMemo(() => {
     return () => {
-      mounted = false;
+      invoke<AgentRuleRow[]>("list_agent_rules")
+        .then((rows) => {
+          setRules((rows ?? []).map(mapAgentRule).reverse());
+        })
+        .catch(() => {
+          setRules([]);
+        });
     };
   }, []);
+
+  useEffect(() => {
+    reloadRules();
+  }, [reloadRules]);
 
   const codebaseOptions = useMemo(
     () => ["All Codebases", ...Array.from(new Set(rules.map((r) => r.codebase))).sort()],
@@ -441,14 +445,23 @@ export default function AstManagerPage() {
 
   const saveRule = (data: Omit<Rule, "id" | "actor" | "model" | "updatedAt">) => {
     if (modalRule && (modalRule as Rule).id) {
-      // edit
+      const currentId = (modalRule as Rule).id;
       setRules(rs => rs.map(r =>
-        r.id === (modalRule as Rule).id
+        r.id === currentId
           ? { ...r, ...data, updatedAt: "just now" }
           : r
       ));
+      invoke<AgentRuleRow>("update_agent_rule", {
+        id: currentId,
+        scope: data.codebase,
+        rule: `${data.title}\n${data.content}`,
+      }).then((updated) => {
+        setRules(rs => rs.map(r => r.id === currentId ? mapAgentRule(updated) : r));
+        setNotice("Rule updated.");
+      }).catch(() => {
+        setNotice("Rule updated locally, but backend save failed.");
+      });
     } else {
-      // add
       const tempId = `tmp-${Date.now()}`;
       setRules(rs => [{
         id:        tempId,
@@ -465,9 +478,20 @@ export default function AstManagerPage() {
           const filtered = rs.filter(r => r.id !== tempId);
           return [mapAgentRule(created), ...filtered];
         });
+        setNotice("Rule created.");
       }).catch(() => {
-        // no-op: optimistic local row is kept
+        setNotice("Rule created locally, but backend save failed.");
       });
+    }
+  };
+
+  const seedRules = async () => {
+    try {
+      const result = await invoke<SeedAgentRulesResult>("seed_multilingual_agent_rules");
+      reloadRules();
+      setNotice(`Seeded multilingual defaults: ${result.created} created, ${result.updated} updated.`);
+    } catch (error) {
+      setNotice(`Seed failed: ${String(error)}`);
     }
   };
 
@@ -480,8 +504,17 @@ export default function AstManagerPage() {
           <p className="mt-0.5 text-[12px] text-zinc-500">
             {rules.length} rules across {[...new Set(rules.map(r => r.codebase))].length} codebases
           </p>
+          {notice && (
+            <p className="mt-1 text-[11px] text-zinc-500">{notice}</p>
+          )}
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => void seedRules()}
+            className="px-3 py-1.5 rounded-md border border-border bg-surface-2 text-[12px] text-zinc-300 hover:bg-surface-3 transition-colors"
+          >
+            Seed Multilingual Rules
+          </button>
           {/* codebase filter */}
           <Dropdown
             value={filterCB === "All Codebases" ? "" : filterCB}

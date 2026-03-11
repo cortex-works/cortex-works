@@ -10,11 +10,26 @@ const IconEye = () => <svg className="w-4 h-4" flex-shrink-0="true" fill="none" 
 const IconPlus = () => <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>;
 const IconSparkles = () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" /></svg>;
 
-// ── Mock Data ─────────────────────────────────────────────────────────────
 type RuleBlock = { id: string; category: string; content: string; contentJson?: string; isDualView?: boolean };
 type Codebase = { id: string; name: string; path: string; status: string; template: string; ruleBlocks: RuleBlock[] };
 type SnapshotCodebase = { project_path: string; name: string; status: string };
 type RulesBootstrapSettings = { enabled: boolean; disabled_ides: string[]; disabled_codebases: string[] };
+type RulesEngineState = {
+    rules_engine_enabled: boolean;
+    super_global_enabled: boolean;
+    super_global_content: string;
+    super_global_json: string;
+    super_global_dual: boolean;
+    ide_data: Record<string, { content: string; content_json: string; is_dual_view: boolean }>;
+    codebases: Array<{
+        id: string;
+        name: string;
+        path: string;
+        status: string;
+        template: string;
+        rule_blocks: Array<{ id: string; category: string; content: string; content_json: string; is_dual_view: boolean }>;
+    }>;
+};
 
 const DualEditor = ({
     content,
@@ -85,7 +100,7 @@ const TEMPLATES = ["None", "Rust + Tauri", "Next.js + TS", "Flutter", "Python Da
 const IDE_PROFILES = ["Antigravity", "Claude Code", "Codex", "Cursor", "Droid", "Gemini", "VS Code Copilot", "Windsurf"];
 const RULES_ENGINE_STORAGE_KEY = "cortex_studio_rules_engine_state_v1";
 
-function loadRulesEngineState(): Partial<{
+function loadRulesEngineCacheState(): Partial<{
     superGlobalEnabled: boolean;
     superGlobalContent: string;
     superGlobalDual: boolean;
@@ -102,8 +117,8 @@ function loadRulesEngineState(): Partial<{
 }
 
 export default function RulesEnginePage() {
-    const persisted = loadRulesEngineState();
-    const [rulesEngineEnabled, setRulesEngineEnabled] = useState(true);
+    const persisted = loadRulesEngineCacheState();
+    const [rulesEngineEnabled, setRulesEngineEnabled] = useState(persisted.rulesEngineEnabled ?? true);
     const [activeTab, setActiveTab] = useState<"super" | "ide" | "codebase" | "sync-default">("super");
     const [superGlobalEnabled, setSuperGlobalEnabled] = useState(persisted.superGlobalEnabled ?? true);
     const [superGlobalContent, setSuperGlobalContent] = useState(persisted.superGlobalContent ?? "# SUPER GLOBAL RULES\n[FORMAT]: Robot-only.\n[FIRST]: memory_retriever -> cortex_get_rules -> code_explorer(map_overview).\n[ROUTE]: symbol=>act_edit_ast ; data=>act_edit_data_graph ; markup=>act_edit_markup ; env/docs=>patch_file.\n[SAFE]: blast_radius+chronos before destructive refactor.\n[VERIFY]: run_diagnostics after edits.\n[END]: cortex_remember.");
@@ -125,6 +140,44 @@ export default function RulesEnginePage() {
     });
 
     useEffect(() => {
+        invoke<RulesEngineState>("get_rules_engine_state")
+            .then((state) => {
+                setRulesEngineEnabled(state.rules_engine_enabled);
+                setSuperGlobalEnabled(state.super_global_enabled);
+                setSuperGlobalContent(state.super_global_content);
+                setSuperGlobalJson(state.super_global_json);
+                setSuperGlobalDual(state.super_global_dual);
+                const normalizedIdeData = Object.fromEntries(
+                    Object.entries(state.ide_data || {}).map(([key, value]) => [key, {
+                        content: value.content,
+                        contentJson: value.content_json,
+                        isDualView: value.is_dual_view,
+                    }])
+                );
+                setIdeData(normalizedIdeData);
+                if ((state.codebases || []).length > 0) {
+                    const mappedCodebases = state.codebases.map((codebase) => ({
+                        id: codebase.id,
+                        name: codebase.name,
+                        path: codebase.path,
+                        status: codebase.status,
+                        template: codebase.template,
+                        ruleBlocks: (codebase.rule_blocks || []).map((block) => ({
+                            id: block.id,
+                            category: block.category,
+                            content: block.content,
+                            contentJson: block.content_json,
+                            isDualView: block.is_dual_view,
+                        })),
+                    }));
+                    setCodebases(mappedCodebases);
+                    setSelectedCodebaseId(mappedCodebases[0]?.id ?? "");
+                }
+            })
+            .catch(() => {
+                // keep local fallback
+            });
+
         invoke<string>("get_default_sync_rules")
             .then((rules) => {
                 if (rules && rules.trim().length > 0) {
@@ -229,27 +282,54 @@ export default function RulesEnginePage() {
     const [selectedCodebaseId, setSelectedCodebaseId] = useState((persisted.codebases?.[0]?.id) ?? INITIAL_CODEBASES[0].id);
     const selectedCodebase = codebases.find(c => c.id === selectedCodebaseId);
 
-    const persistRulesEngineState = () => {
+    const persistRulesEngineState = async () => {
+        const payload = {
+            rules_engine_enabled: rulesEngineEnabled,
+            super_global_enabled: superGlobalEnabled,
+            super_global_content: superGlobalContent,
+            super_global_json: superGlobalJson,
+            super_global_dual: superGlobalDual,
+            ide_data: Object.fromEntries(
+                Object.entries(ideData).map(([key, value]) => [key, {
+                    content: value.content,
+                    content_json: value.contentJson,
+                    is_dual_view: value.isDualView,
+                }])
+            ),
+            codebases: codebases.map((codebase) => ({
+                id: codebase.id,
+                name: codebase.name,
+                path: codebase.path,
+                status: codebase.status,
+                template: codebase.template,
+                rule_blocks: codebase.ruleBlocks.map((block) => ({
+                    id: block.id,
+                    category: block.category,
+                    content: block.content,
+                    content_json: block.contentJson || "",
+                    is_dual_view: Boolean(block.isDualView),
+                })),
+            })),
+        };
         try {
             localStorage.setItem(
                 RULES_ENGINE_STORAGE_KEY,
                 JSON.stringify({
+                    rulesEngineEnabled,
                     superGlobalEnabled,
                     superGlobalContent,
+                    superGlobalJson,
                     superGlobalDual,
                     ideData,
                     codebases,
                 })
             );
+            await invoke("set_rules_engine_state", { payload });
             return true;
         } catch {
             return false;
         }
     };
-
-    useEffect(() => {
-        persistRulesEngineState();
-    }, [superGlobalEnabled, superGlobalContent, superGlobalDual, ideData, codebases]);
 
     // Preview Modal State
     const [showPreview, setShowPreview] = useState(false);
@@ -368,8 +448,9 @@ export default function RulesEnginePage() {
                             <div className="flex items-center gap-4">
                                 <button
                                     onClick={() => {
-                                        const ok = persistRulesEngineState();
-                                        setSuperSaveNotice(ok ? "Saved Super Global rules." : "Save failed.");
+                                        void persistRulesEngineState().then((ok) => {
+                                            setSuperSaveNotice(ok ? "Saved Super Global rules." : "Save failed.");
+                                        });
                                     }}
                                     className="px-3 py-1.5 rounded-md text-[12px] font-medium bg-accent hover:bg-accent-light text-white"
                                 >
@@ -446,8 +527,9 @@ export default function RulesEnginePage() {
                                 </div>
                                 <button
                                     onClick={() => {
-                                        const ok = persistRulesEngineState();
-                                        setIdeSaveNotice(ok ? `Saved ${activeIde} rules.` : "Save failed.");
+                                        void persistRulesEngineState().then((ok) => {
+                                            setIdeSaveNotice(ok ? `Saved ${activeIde} rules.` : "Save failed.");
+                                        });
                                     }}
                                     className="px-3 py-1.5 rounded-md text-[12px] font-medium bg-accent hover:bg-accent-light text-white"
                                 >
@@ -589,8 +671,9 @@ export default function RulesEnginePage() {
                                     <div className="shrink-0 flex items-center gap-2">
                                         <button
                                             onClick={() => {
-                                                const ok = persistRulesEngineState();
-                                                setCodebaseSaveNotice(ok ? `Saved ${selectedCodebase.name} rules.` : "Save failed.");
+                                                void persistRulesEngineState().then((ok) => {
+                                                    setCodebaseSaveNotice(ok ? `Saved ${selectedCodebase.name} rules.` : "Save failed.");
+                                                });
                                             }}
                                             className="px-3 py-2 rounded-md text-[12px] font-medium bg-accent hover:bg-accent-light text-white"
                                         >
@@ -598,7 +681,11 @@ export default function RulesEnginePage() {
                                         </button>
                                         <select
                                             className="bg-surface-1 border border-border text-zinc-300 text-[12px] font-medium rounded-md px-3 py-2 cursor-pointer focus:outline-none focus:border-accent/50"
-                                            defaultValue={selectedCodebase.template}
+                                            value={selectedCodebase.template}
+                                            onChange={(event) => {
+                                                const nextTemplate = event.target.value;
+                                                setCodebases((prev) => prev.map((cb) => cb.id === selectedCodebase.id ? { ...cb, template: nextTemplate } : cb));
+                                            }}
                                         >
                                             {TEMPLATES.map(t => <option key={t} value={t}>Template: {t}</option>)}
                                         </select>

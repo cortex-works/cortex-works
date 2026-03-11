@@ -146,6 +146,40 @@ pub fn delete_rule(db: &LanceDb, id: &str) -> Result<()> {
     })
 }
 
+/// Update a single rule by `id` while preserving its original timestamp.
+pub fn update_rule(db: &LanceDb, id: &str, scope: &str, rule: &str) -> Result<()> {
+    let existing = list_all_rules(db)?;
+    let Some(current) = existing.into_iter().find(|entry| entry.id == id) else {
+        anyhow::bail!("rule not found: {id}");
+    };
+
+    delete_rule(db, id)?;
+
+    let id_owned = current.id;
+    let ts = current.ts;
+    let scope_owned = scope.to_string();
+    let rule_owned = rule.to_string();
+
+    block(async move {
+        let table = get_table(db).await?;
+        let schema = rules_schema();
+
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec![id_owned.as_str()]))    as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![scope_owned.as_str()])) as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![rule_owned.as_str()]))  as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![ts.as_str()]))          as Arc<dyn Array>,
+            ],
+        )?;
+
+        let reader = RecordBatchIterator::new(vec![Ok(batch)], schema);
+        table.add(reader).execute().await?;
+        Ok(())
+    })
+}
+
 /// Return rules matching any of the given scopes, sorted by `ts` ascending.
 ///
 /// Designed for the scope-aware session injection pattern:

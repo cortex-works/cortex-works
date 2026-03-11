@@ -397,7 +397,7 @@ export default function Sidebar() {
           <NavItem to="/dashboard" icon={<IconDashboard />} label="Analytics" />
           <NavItem to="/timeline" icon={<IconTimeline />} label="Timeline" />
           <NavItem to="/topics" icon={<IconChat />} label="Conversations" />
-          <NavItem to="/device" icon={<IconDevice />} label="By Device" isPhase2 />
+          <NavItem to="/device" icon={<IconDevice />} label="By Device" />
         </Section>
 
         {/* ── Live project map from cortex-db ──────────────────────── */}
@@ -405,8 +405,8 @@ export default function Sidebar() {
 
         <Section label="Data">
           <NavItem to="/projects" icon={<IconFolder />} label="Project Map" />
-          <NavItem to="/codebases" icon={<IconDatabase />} label="Codebase Manager" isPhase2 />
-          <NavItem to="/import-export" icon={<IconTransfer />} label="Import / Export" isPhase2 />
+          <NavItem to="/codebases" icon={<IconDatabase />} label="Codebase Manager" />
+          <NavItem to="/import-export" icon={<IconTransfer />} label="Import / Export" />
         </Section>
 
         <Section label="AST Orchestration">
@@ -414,8 +414,8 @@ export default function Sidebar() {
           <NavItem to="/ast/manager" icon={<IconAstManager />} label="AST Manager" />
           <NavItem to="/ast/codebase-sync" icon={<IconCodebaseSync />} label="Codebase Sync" />
           <NavItem to="/ast/rules" icon={<IconRules />} label="Rules Engine" />
-          <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" isPhase2 />
-          <NavItem to="/code-index" icon={<IconCodeIndex />} label="Code Index" isPhase2 />
+          <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" />
+          <NavItem to="/code-index" icon={<IconCodeIndex />} label="Code Index" />
         </Section>
 
         {/* ── Bottom divider + Settings ───────────────────────────────── */}

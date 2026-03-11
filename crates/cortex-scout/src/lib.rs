@@ -1,6 +1,6 @@
 pub mod core;
 pub mod features;
-pub mod history;   // stub — real memory lives in cortex-db
+pub mod history;
 pub mod mcp;
 pub mod nlp;
 pub mod scraping;

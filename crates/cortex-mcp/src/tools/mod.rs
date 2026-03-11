@@ -247,6 +247,8 @@ pub fn execute_tool(
     let (registry, _) = get_registry();
 
     if let Some(tool) = registry.get(name) {
+        let _mutation_gate_metadata = tool.is_mutation;
+
         // ── Dispatch ──────────────────────────────────────────────────────
         let result = match &tool.handler {
             ToolHandler::Sync(f) => f(name, args),

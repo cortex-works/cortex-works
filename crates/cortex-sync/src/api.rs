@@ -188,6 +188,12 @@ struct ProxyMetricsBridgeResponse {
     metrics: serde_json::Value,
 }
 
+#[derive(Serialize)]
+struct AdapterResetResponse {
+    ok: bool,
+    removed: usize,
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -228,7 +234,11 @@ fn entry_to_frontend_json(entry: &MemoryEntry) -> serde_json::Value {
         "ide": ide,
         "timestamp": entry.timestamp.to_rfc3339(),
         "tags": entry.tags,
-        "files_touched": entry.files_touched
+        "files_touched": entry.files_touched,
+        "machine_name": entry.machine_name,
+        "os_user": entry.os_user,
+        "agent_model": entry.agent_model,
+        "is_manual": entry.is_manual
     })
 }
 
@@ -683,6 +693,37 @@ async fn handle_format_journal(State(state): State<AppState>) -> impl IntoRespon
     }
 }
 
+/// `GET /api/settings` — Return persisted Studio settings.
+async fn handle_get_studio_settings() -> impl IntoResponse {
+    Json(crate::config::load_studio_settings()).into_response()
+}
+
+/// `POST /api/settings` — Persist Studio settings.
+async fn handle_set_studio_settings(
+    Json(payload): Json<crate::config::StudioSettings>,
+) -> impl IntoResponse {
+    match crate::config::save_studio_settings(&payload) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "settings": payload })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to save studio settings: {e}"),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/settings/reset-adapters` — Remove persisted adapter state files.
+async fn handle_reset_adapter_states() -> impl IntoResponse {
+    match crate::config::reset_adapter_state_files() {
+        Ok(removed) => Json(AdapterResetResponse { ok: true, removed }).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to reset adapter state files: {e}"),
+        )
+            .into_response(),
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Topic Sync Engine
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1026,6 +1067,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         // ── Settings ────────────────────────────────────────────────
         .route("/api/settings/format", post(handle_format_journal))
+        .route("/api/settings", get(handle_get_studio_settings))
+        .route("/api/settings", post(handle_set_studio_settings))
+        .route("/api/settings/reset-adapters", post(handle_reset_adapter_states))
         .route("/api/llm-config", get(handle_get_llm_config))
         .route("/api/llm-config", post(handle_set_llm_config))
         .route("/api/proxy/metrics", get(handle_proxy_metrics_bridge))

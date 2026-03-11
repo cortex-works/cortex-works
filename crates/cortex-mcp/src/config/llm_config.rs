@@ -39,7 +39,6 @@
 //! `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `DEEP_RESEARCH_LLM_MODEL`
 //! env vars are used so existing setups are never broken.
 
-#[allow(unused_imports)]
 pub use cortex_scout::core::llm_config::{
     load_config,
     load_profile,

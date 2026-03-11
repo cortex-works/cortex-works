@@ -18,14 +18,13 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Structs
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Root of `.cortexast.json`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CortexastConfig {
     #[serde(default)]
@@ -33,7 +32,6 @@ pub struct CortexastConfig {
 }
 
 /// `rules_engine` block inside `.cortexast.json`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct RulesEngineConfig {
     /// When `false`, Tier 2 (team/cluster) rules are skipped entirely.
@@ -55,9 +53,28 @@ impl Default for RulesEngineConfig {
     }
 }
 
-#[allow(dead_code)]
 fn default_true() -> bool {
     true
+}
+
+fn default_debounce_seconds() -> u64 {
+    3
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StudioSettings {
+    #[serde(default)]
+    pub offline_mode: bool,
+    #[serde(default)]
+    pub anonymize_paths: bool,
+    #[serde(default)]
+    pub auto_cleanup: bool,
+    #[serde(default = "default_debounce_seconds")]
+    pub debounce_seconds: u64,
+    #[serde(default)]
+    pub exclude_pattern: String,
+    #[serde(default)]
+    pub team_cloud_sync: bool,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -69,7 +86,6 @@ impl CortexastConfig {
     ///
     /// Returns `CortexastConfig::default()` if the file does not exist or
     /// cannot be parsed — callers should treat absence as "use all defaults".
-    #[allow(dead_code)]
     pub fn load(project_dir: &Path) -> Self {
         let path = project_dir.join(".cortexast.json");
         if !path.exists() {
@@ -110,6 +126,57 @@ pub fn cortexast_dir() -> PathBuf {
 /// `cortex_sync` creates this at startup; `cortex_get_rules` reads from it.
 pub fn cortexast_cluster_dir() -> PathBuf {
     cortexast_dir().join("cluster")
+}
+
+pub fn studio_settings_path() -> PathBuf {
+    cortexast_dir().join("studio_settings.json")
+}
+
+pub fn rules_engine_state_path() -> PathBuf {
+    cortexast_dir().join("rules_engine_state.json")
+}
+
+pub fn adapter_state_dir() -> PathBuf {
+    cortexast_dir().join("state")
+}
+
+pub fn load_studio_settings() -> StudioSettings {
+    let path = studio_settings_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<StudioSettings>(&content).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_studio_settings(settings: &StudioSettings) -> std::io::Result<()> {
+    let path = studio_settings_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let data = serde_json::to_string_pretty(settings)
+        .unwrap_or_else(|_| "{}".to_string());
+    std::fs::write(path, data)
+}
+
+pub fn reset_adapter_state_files() -> std::io::Result<usize> {
+    let dir = adapter_state_dir();
+    if !dir.exists() {
+        return Ok(0);
+    }
+
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+            removed += 1;
+        } else {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -37,6 +37,20 @@ interface RulesBootstrapSettings {
   disabled_codebases: string[];
 }
 
+interface StudioSettings {
+  offline_mode: boolean;
+  anonymize_paths: boolean;
+  auto_cleanup: boolean;
+  debounce_seconds: number;
+  exclude_pattern: string;
+  team_cloud_sync: boolean;
+}
+
+interface AdapterResetResponse {
+  ok: boolean;
+  removed: number;
+}
+
 // ── Icons ──────────────────────────────────────────────────────────────────
 
 const IconSync = ({ spin = false }: { spin?: boolean }) => (
@@ -146,22 +160,16 @@ function Toggle({ checked, onChange, disabled = false }: {
 
 // ── SettingRow ─────────────────────────────────────────────────────────────
 
-function SettingRow({ label, description, control, mock }: {
+function SettingRow({ label, description, control }: {
   label:       string;
   description?: string;
   control:     React.ReactNode;
-  mock?:       boolean;
 }) {
   return (
     <div className="flex items-center justify-between gap-4 py-3.5 border-b border-border last:border-0">
       <div className="flex flex-col gap-0.5 min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-[13px] font-medium text-zinc-200">{label}</span>
-          {mock && (
-            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider bg-zinc-700 text-zinc-500">
-              Soon
-            </span>
-          )}
         </div>
         {description && (
           <span className="text-[11px] text-zinc-600 leading-relaxed">{description}</span>
@@ -309,14 +317,17 @@ export default function SettingsPage() {
     disabled_ides: [],
     disabled_codebases: [],
   });
-
-  // Mock toggles (UI only until backend support landing)
-  const [offlineMode,     setOfflineMode]     = useState(false);
-  const [anonymizePaths,  setAnonymizePaths]  = useState(false);
-  const [autoCleanup,     setAutoCleanup]     = useState(false);
-  const [debounceSeconds, setDebounceSeconds] = useState(3);
-  const [excludePattern,  setExcludePattern]  = useState("");
-  const [teamCloudSync,   setTeamCloudSync]   = useState(false);
+  const [studioSettings, setStudioSettings] = useState<StudioSettings>({
+    offline_mode: false,
+    anonymize_paths: false,
+    auto_cleanup: false,
+    debounce_seconds: 3,
+    exclude_pattern: "",
+    team_cloud_sync: false,
+  });
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [resettingAdapters, setResettingAdapters] = useState(false);
 
   // ── Load status ────────────────────────────────────────────────────────────
 
@@ -379,6 +390,37 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const fetchStudioSettings = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/api/settings`);
+      if (!res.ok) return;
+      const data = await res.json() as StudioSettings;
+      setStudioSettings(data);
+    } catch {
+      // keep fallback
+    }
+  }, []);
+
+  const saveStudioSettings = useCallback(async (next: StudioSettings) => {
+    setStudioSettings(next);
+    setSettingsSaving(true);
+    setSettingsNotice(null);
+    try {
+      const res = await fetch(`${API}/api/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setSettingsNotice("Settings saved.");
+      setTimeout(() => setSettingsNotice(null), 1800);
+    } catch (error) {
+      setSettingsNotice(`Save failed: ${String(error)}`);
+    } finally {
+      setSettingsSaving(false);
+    }
+  }, []);
+
   const saveBootstrapSettings = useCallback(async (next: RulesBootstrapSettings) => {
     setBootstrapSettings(next);
     try {
@@ -419,7 +461,8 @@ export default function SettingsPage() {
     fetchLlmConfig();
     fetchProxyMetrics();
     fetchBootstrapSettings();
-  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings]);
+    fetchStudioSettings();
+  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings]);
 
   // ── Toggle pause ───────────────────────────────────────────────────────────
 
@@ -452,6 +495,25 @@ export default function SettingsPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const updateStudioSetting = <K extends keyof StudioSettings>(key: K, value: StudioSettings[K]) => {
+    void saveStudioSettings({ ...studioSettings, [key]: value });
+  };
+
+  const resetAdapterStates = async () => {
+    setResettingAdapters(true);
+    setSettingsNotice(null);
+    try {
+      const res = await fetch(`${API}/api/settings/reset-adapters`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json() as AdapterResetResponse;
+      setSettingsNotice(`Reset ${data.removed} adapter state file(s).`);
+    } catch (error) {
+      setSettingsNotice(`Reset failed: ${String(error)}`);
+    } finally {
+      setResettingAdapters(false);
+    }
+  };
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   const paused = status?.paused ?? false;
@@ -474,6 +536,9 @@ export default function SettingsPage() {
         <p className="mt-1 text-[13px] text-zinc-500">
           Configure sync behaviour, storage, and privacy preferences.
         </p>
+        {settingsNotice && (
+          <p className="mt-2 text-[11px] text-zinc-500">{settingsNotice}</p>
+        )}
       </div>
 
       <div className="flex flex-col gap-4">
@@ -504,8 +569,8 @@ export default function SettingsPage() {
                 type="number"
                 min={1}
                 max={30}
-                value={debounceSeconds}
-                onChange={(e) => setDebounceSeconds(Math.max(1, Math.min(30, Number(e.target.value) || 3)))}
+                value={studioSettings.debounce_seconds}
+                onChange={(e) => updateStudioSetting("debounce_seconds", Math.max(1, Math.min(30, Number(e.target.value) || 3)))}
                 className="w-16 px-2.5 py-1 bg-surface-3 border border-border rounded text-[11px] font-mono text-zinc-300"
               />
             }
@@ -538,15 +603,15 @@ export default function SettingsPage() {
             description="Block all outbound network requests. Useful in air-gapped environments. Embeddings still run locally."
             control={
               <Toggle
-                checked={offlineMode}
-                onChange={setOfflineMode}
+                checked={studioSettings.offline_mode}
+                onChange={(value) => updateStudioSetting("offline_mode", value)}
               />
             }
           />
           <SettingRow
             label="Team Cloud sync"
             description="Sync memories to a shared team vault. Requires cortex-studio Cloud (coming soon)."
-            control={<Toggle checked={teamCloudSync} onChange={setTeamCloudSync} />}
+            control={<Toggle checked={studioSettings.team_cloud_sync} onChange={(value) => updateStudioSetting("team_cloud_sync", value)} />}
           />
 
           <div className="py-3.5 border-b border-border">
@@ -634,8 +699,8 @@ export default function SettingsPage() {
             description="Replace absolute paths with relative equivalents before writing to the journal."
             control={
               <Toggle
-                checked={anonymizePaths}
-                onChange={setAnonymizePaths}
+                checked={studioSettings.anonymize_paths}
+                onChange={(value) => updateStudioSetting("anonymize_paths", value)}
               />
             }
           />
@@ -644,8 +709,8 @@ export default function SettingsPage() {
             description="Glob patterns for files or directories to never capture (e.g. **/secrets/**)."
             control={
               <input
-                value={excludePattern}
-                onChange={(e) => setExcludePattern(e.target.value)}
+                value={studioSettings.exclude_pattern}
+                onChange={(e) => updateStudioSetting("exclude_pattern", e.target.value)}
                 placeholder="**/secrets/**"
                 className="w-44 px-2.5 py-1 bg-surface-3 border border-border rounded text-[11px] text-zinc-300"
               />
@@ -656,8 +721,8 @@ export default function SettingsPage() {
             description="Automatically remove journal entries older than a retention window."
             control={
               <Toggle
-                checked={autoCleanup}
-                onChange={setAutoCleanup}
+                checked={studioSettings.auto_cleanup}
+                onChange={(value) => updateStudioSetting("auto_cleanup", value)}
               />
             }
           />
@@ -748,10 +813,11 @@ export default function SettingsPage() {
             description="Clear all persisted session hashes and sticky values. Adapters will re-emit all known sessions on next startup."
             control={
               <button
-                onClick={() => void saveBootstrapSettings({ enabled: true, disabled_ides: [], disabled_codebases: [] })}
+                onClick={() => void resetAdapterStates()}
+                disabled={resettingAdapters || settingsSaving}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-surface-3 hover:bg-zinc-700 border border-border text-zinc-300 hover:text-zinc-100 transition-colors"
               >
-                Reset
+                {resettingAdapters ? "Resetting..." : "Reset"}
               </button>
             }
           />
