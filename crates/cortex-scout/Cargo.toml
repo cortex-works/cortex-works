@@ -72,6 +72,9 @@ which         = "8.0"
 
 # ── Workspace memory / DB (replaces ShadowCrawl's own lancedb memory) ─────────
 cortex-db = { path = "../cortex-db" }
+lancedb.workspace = true
+arrow-schema.workspace = true
+arrow-array.workspace = true
 
 # ── Non-robot search (optional heavy deps) ────────────────────────────────────
 rodio             = { version = "0.21",  optional = true }
