@@ -78,6 +78,7 @@ The repository now separates release packaging into two tracks:
 
 - CLI track: `scripts/release.sh` cross-compiles and packages `cortex-mcp` and `cortex-proxy` from a macOS host.
 - Desktop track: `apps/cortex-daemon` and `apps/cortex-studio` are built natively on the target OS because Tauri packaging depends on local platform toolchains and system libraries.
+- CI fallback track: `.github/workflows/cli-native-build.yml` runs native builds on GitHub-hosted macOS, Ubuntu, and Windows runners for targets that the local macOS host cannot cross-link reliably today.
 
 The release script packages these CLI targets:
 
@@ -87,6 +88,10 @@ The release script packages these CLI targets:
 - `x86_64-pc-windows-gnullvm`
 
 Artifacts are emitted under `dist/` as `.tar.gz` for macOS/Linux and `.zip` for Windows.
+
+If the current host hits the known `lance` / `lancedb` AVX512 link failure on a specific cross-target, or the GNU cross-link step cannot resolve `libgomp`, `scripts/release.sh` now warns and skips only that target so the rest of the release can still be produced. The skipped target should then be built natively on matching hardware or in CI.
+
+The native CI workflow currently fills these gaps with host-matching runners instead of trying to force every target through the macOS release host.
 
 ## Cross-Platform Build Guide
 
@@ -168,6 +173,7 @@ Cargo aliases still available in `.cargo/config.toml`:
 - Keep version bumps aligned across gateway, tray app, Studio, and extensions.
 - Treat `crates/cortex-mcp/src/tools/mod.rs` as the public tool surface source of truth.
 - Prefer the root scripts over ad hoc per-app install wrappers.
+- Keep ignore rules centralized in the root `.gitignore` unless a nested tool truly requires local-only patterns that cannot be expressed from the workspace root.
 - Keep commits scoped by concern: UI, scripts, versioning, docs, runtime behavior.
 
 ## Related docs
