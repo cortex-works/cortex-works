@@ -4,6 +4,22 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-}"
 
+detect_platform() {
+  case "${OSTYPE:-$(uname | tr '[:upper:]' '[:lower:]')}" in
+    darwin*) echo "macos" ;;
+    msys*|cygwin*|win32*) echo "windows" ;;
+    linux*|linux-gnu*) echo "linux" ;;
+    *)
+      case "$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')" in
+        darwin) echo "macos" ;;
+        mingw*|msys*|cygwin*) echo "windows" ;;
+        linux) echo "linux" ;;
+        *) echo "unknown" ;;
+      esac
+      ;;
+  esac
+}
+
 if [[ -z "$TARGET" ]]; then
   echo "Usage: $0 <daemon|studio>"
   exit 1
@@ -12,17 +28,32 @@ fi
 case "$TARGET" in
   daemon)
     APP_NAME="CortexDaemon.app"
-    BUILD_CMD="./scripts/build_cortexdaemon_macos.sh"
+    BUILD_CMD="./scripts/build_daemon.sh"
     ;;
   studio)
     APP_NAME="cortex-studio.app"
-    BUILD_CMD="./scripts/build_cortexstudio_macos.sh"
+    BUILD_CMD="./scripts/build_studio.sh"
     ;;
   *)
     echo "Unknown target: $TARGET (expected: daemon | studio)"
     exit 1
     ;;
 esac
+
+PLATFORM="$(detect_platform)"
+if [[ "$PLATFORM" == "unknown" ]]; then
+  echo "ERROR: unsupported platform: ${OSTYPE:-unknown}"
+  exit 1
+fi
+
+if [[ "$PLATFORM" != "macos" ]]; then
+  echo "==> install_app.sh is a macOS app installer."
+  echo "==> Building $TARGET so platform artifacts are available..."
+  cd "$ROOT_DIR"
+  "$BUILD_CMD"
+  echo "==> Install step skipped on $PLATFORM. Use the generated package in target/release/bundle/."
+  exit 0
+fi
 
 CANDIDATES=(
   "$ROOT_DIR/target/release/bundle/macos/$APP_NAME"

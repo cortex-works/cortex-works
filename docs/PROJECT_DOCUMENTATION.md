@@ -75,10 +75,10 @@ cargo build --release -p cortex-proxy
 Desktop workflows:
 
 ```bash
-./scripts/build_cortexdaemon_macos.sh
-./scripts/build_cortexstudio_macos.sh
-./scripts/install_macos_app.sh daemon
-./scripts/install_macos_app.sh studio
+./scripts/build_daemon.sh
+./scripts/build_studio.sh
+./scripts/install_app.sh daemon
+./scripts/install_app.sh studio
 ./scripts/setup_macos_apps.sh
 ```
 

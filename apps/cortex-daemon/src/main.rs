@@ -447,7 +447,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                     }
                     None => {
                         eprintln!("[cortex_daemon] Neither cortex-proxy nor cortex-mcp found.");
-                        eprintln!("[cortex_daemon] Install with: ./scripts/install_macos_app.sh daemon");
+                        eprintln!("[cortex_daemon] Install with: ./scripts/install_app.sh daemon");
                     }
                 }
             }

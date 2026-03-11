@@ -48,14 +48,14 @@ codesign -s - --force ~/.cortex/bin/cortex-mcp ~/.cortex/bin/cortex-proxy
 
 ```bash
 # Tray app bundle
-./scripts/build_cortexdaemon_macos.sh
+./scripts/build_daemon.sh
 
 # Studio bundle
-./scripts/build_cortexstudio_macos.sh
+./scripts/build_studio.sh
 
 # Install built bundles to /Applications
-./scripts/install_macos_app.sh daemon
-./scripts/install_macos_app.sh studio
+./scripts/install_app.sh daemon
+./scripts/install_app.sh studio
 
 # Full local desktop setup
 ./scripts/setup_macos_apps.sh
