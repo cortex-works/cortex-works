@@ -4,11 +4,12 @@ Policy:
 - Keep changes under **Unreleased** during normal development.
 - `bash scripts/release.sh` automatically promotes `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` and commits the changelog before tagging.
 
-## v0.2.0-alpha (2026-03-11)
+## Unreleased
 
 ### Added
 
 - Cross-platform release automation for the CLI binaries now lives in `scripts/release.sh`, including automatic changelog promotion, multi-target packaging, and GitHub release uploads.
+- Native runner CI now covers the host-specific gaps in the CLI release matrix by building `cortex-mcp` and `cortex-proxy` on macOS x64, Linux x64, and Windows.
 
 ### Changed
 

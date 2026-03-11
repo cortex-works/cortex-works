@@ -18,6 +18,9 @@ TARGETS=(
   "x86_64-pc-windows-gnullvm"
 )
 
+BUILT_TARGETS=()
+SKIPPED_TARGETS=()
+
 BINARIES=(
   "cortex-mcp"
   "cortex-proxy"
@@ -81,17 +84,63 @@ repo_slug_from_origin() {
   return 1
 }
 
+ensure_rust_target() {
+  local target="$1"
+  if rustup target list --installed | grep -qx "$target"; then
+    return 0
+  fi
+
+  info "Installing missing Rust target $target"
+  rustup target add "$target"
+}
+
 build_target() {
   local target="$1"
+  local log_file
+  log_file="$(mktemp)"
   info "Building target $target"
+
+  set +e
   case "$target" in
     aarch64-apple-darwin|x86_64-apple-darwin)
-      cargo build --release --locked --target "$target" -p cortex-mcp -p cortex-proxy
+      cargo build --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
       ;;
     *)
-      cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy
+      cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
       ;;
   esac
+  local status=${PIPESTATUS[0]}
+  set -e
+
+  if [[ $status -eq 0 ]]; then
+    BUILT_TARGETS+=("$target")
+    rm -f "$log_file"
+    return 0
+  fi
+
+  if grep -Eq 'sum_4bit_dist_table_32bytes_batch_avx512|Undefined symbols.*avx512|AVX512' "$log_file"; then
+    warn "Skipping $target because the current LanceDB/Lance dependency graph cannot link the AVX512 search symbol for this cross-target on this host."
+    SKIPPED_TARGETS+=("$target:lance-avx512-link")
+    rm -f "$log_file"
+    return 0
+  fi
+
+  if grep -Eq "unable to find dynamic system library 'gomp'|libgomp\.so" "$log_file"; then
+    warn "Skipping $target because the host cross-linker cannot provide libgomp for this GNU target. Build this target on native Linux or in CI with the GNU runtime available."
+    SKIPPED_TARGETS+=("$target:missing-libgomp")
+    rm -f "$log_file"
+    return 0
+  fi
+
+  if grep -Eq "Failed to generate bindings: ClangDiagnostic\(|target triple 'x86_64-pc-windows-gnullvm' is invalid|version 'llvm' in target triple" "$log_file"; then
+    warn "Skipping $target because llama-cpp-sys bindgen cannot generate Windows gnullvm bindings on this host/toolchain combination. Build this target on Windows or on a CI runner with a matching Windows toolchain."
+    SKIPPED_TARGETS+=("$target:llama-bindgen-triple")
+    rm -f "$log_file"
+    return 0
+  fi
+
+  rm -f "$log_file"
+  return $status
 }
 
 package_tarball() {
@@ -142,6 +191,17 @@ package_zip() {
   pass "Packaged $label.zip"
 }
 
+package_target() {
+  local target="$1"
+  case "$target" in
+    aarch64-apple-darwin) package_tarball "$target" "macos-arm64" ;;
+    x86_64-apple-darwin) package_tarball "$target" "macos-x64" ;;
+    x86_64-unknown-linux-gnu) package_tarball "$target" "linux-x64" ;;
+    x86_64-pc-windows-gnullvm) package_zip "$target" "windows-x64" ;;
+    *) die "No packaging rule defined for target: $target" ;;
+  esac
+}
+
 VERSION="$(extract_workspace_version)"
 [[ -n "$VERSION" ]] || die "Failed to read workspace version from Cargo.toml"
 
@@ -162,6 +222,11 @@ for cmd in cargo cargo-zigbuild zig rustup python3 zip; do
 done
 pass "Required tooling is installed"
 
+for target in "${TARGETS[@]}"; do
+  ensure_rust_target "$target"
+done
+pass "Rust targets are installed"
+
 if ! $DRY_RUN; then
   command -v gh >/dev/null 2>&1 || die "Missing required command: gh"
   gh auth status -h github.com >/dev/null 2>&1 || die "GitHub CLI is not authenticated"
@@ -169,7 +234,11 @@ fi
 
 git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "Not a git repository"
 if [[ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]]; then
-  die "Working tree is dirty. Commit or stash changes before releasing."
+  if $DRY_RUN; then
+    warn "Working tree is dirty, but continuing because --dry-run only validates build and packaging."
+  else
+    die "Working tree is dirty. Commit or stash changes before releasing."
+  fi
 fi
 
 if ! grep -q '^## Unreleased[[:space:]]*$' "$CHANGELOG"; then
@@ -206,16 +275,23 @@ cd "$REPO_ROOT"
 for target in "${TARGETS[@]}"; do
   build_target "$target"
 done
-pass "Built cortex-mcp and cortex-proxy for all release targets"
+
+if [[ ${#BUILT_TARGETS[@]} -eq 0 ]]; then
+  die "No release targets were built successfully."
+fi
+
+pass "Built cortex-mcp and cortex-proxy for ${#BUILT_TARGETS[@]} target(s)"
+if [[ ${#SKIPPED_TARGETS[@]} -gt 0 ]]; then
+  warn "Skipped targets: ${SKIPPED_TARGETS[*]}"
+fi
 
 banner "Package"
 rm -rf "$DIST"
 mkdir -p "$DIST"
 
-package_tarball "aarch64-apple-darwin" "macos-arm64"
-package_tarball "x86_64-apple-darwin" "macos-x64"
-package_tarball "x86_64-unknown-linux-gnu" "linux-x64"
-package_zip "x86_64-pc-windows-gnullvm" "windows-x64"
+for target in "${BUILT_TARGETS[@]}"; do
+  package_target "$target"
+done
 
 info "Artifacts:"
 ls -lh "$DIST"
