@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — compress any language to minimal English and inject into Copilot transparently.",
-    "version": "1.0.22",
+    "version": "0.2.0-alpha",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",

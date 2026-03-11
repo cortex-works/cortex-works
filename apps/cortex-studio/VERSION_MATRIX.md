@@ -1,19 +1,17 @@
-# Cortex-Works Version Matrix & Lifecycle Rules
+# Cortex Works Version Matrix
 
-Due to the decoupled "Data Triad" architecture, modules within the Cortex-Works ecosystem operate independently but share strict dependency boundaries. AI Agents and Human Developers must respect these boundaries before issuing updates.
+This file tracks the current desktop-facing compatibility target for the local Cortex Works stack.
 
-## 📖 Current Compatibility
-Because `cortex-studio` acts as the unifying Graphical User Interface, it dictates the required daemon versions needed to parse its API calls correctly.
+## Current release line
 
-| Component (Repo) | Current Version | Role | Relationship |
-|---|---|---|---|
-| **cortex-studio** | `v1.0.0` | Frontend GUI | **The Anchor** |
-| **cortex-sync** | `v0.5.0` | Memory & IDE Daemon | *Required API backend* |
-| **cortex-ast** | `v2.0.4` | MCP Server (Omni-AST) | *Required context provider* |
+| Component | Version | Notes |
+|---|---|---|
+| `cortex-mcp` | `0.2.0-alpha` | Unified MCP gateway and tool registry |
+| `CortexDaemon` | `0.2.0-alpha` | Tray app for sync and proxy lifecycle |
+| `cortex-studio` | `0.2.0-alpha` | Desktop dashboard |
+| `cortex-chat-ext` | `0.2.0-alpha` | Prompt compression sidebar |
+| `cortex-sync-ext` | `0.2.0-alpha` | IDE bridge extension |
 
-> **Agent Rule:** Before attempting to update any data contract (like adding a new field to `MemoryEntry`), agents **must** ensure both the Writer (`cortex-sync`) and the Reader/GUI (`cortex-studio`, `cortex-ast`) are updated synchronously.
+## Compatibility rule
 
-## ⚡ Solo Developer Quick Start (`setup_solo.sh`)
-For solo developers who only want to *use* the software without manually compiling the Rust backend daemons:
-
-We provide `setup_solo.sh`. It automatically reads `cortex-versions.json`, downloads the pre-built `cortex-sync` binary matching your `cortex-studio` version from GitHub Releases, boots it in the background, and launches the Tauri GUI in one click.
+Keep Studio, Daemon, and the MCP gateway on the same release line when you change APIs, memory formats, or installer behavior. The UI and desktop tooling now assume the `0.2.0-alpha` contract.

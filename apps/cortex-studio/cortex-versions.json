@@ -1,11 +1,11 @@
 {
     "cortex_ecosystem_versions": {
-        "cortex_studio_min": "0.1.0",
-        "cortex_sync_daemon_min": "0.1.0",
-        "cortex_mcp_server_min": "0.1.0",
-        "cortex_db_min": "0.1.0",
-        "cortex_relay_min": "0.1.0",
-        "cortex_sync_extension_min": "0.1.0"
+        "cortex_studio_min": "0.2.0-alpha",
+        "cortex_sync_daemon_min": "0.2.0-alpha",
+        "cortex_mcp_server_min": "0.2.0-alpha",
+        "cortex_db_min": "0.2.0-alpha",
+        "cortex_relay_min": "0.2.0-alpha",
+        "cortex_sync_extension_min": "0.2.0-alpha"
     },
     "compatibility_notes": [
         "This list defines the minimum required versions for the full Cortex Ecosystem to operate smoothly together."

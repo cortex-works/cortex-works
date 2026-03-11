@@ -1,6 +1,6 @@
 {
   "productName": "cortex-studio",
-  "version": "0.1.0",
+  "version": "0.2.0-alpha",
   "identifier": "com.cortex-sync.desktop",
   "build": {
     "frontendDist": "../dist",

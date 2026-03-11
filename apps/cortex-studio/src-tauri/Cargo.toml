@@ -1,6 +1,6 @@
 [package]
 name    = "cortex_studio_desktop"
-version = "0.1.0"
+version = "0.2.0-alpha"
 edition = "2021"
 description = "The Omni-AST GUI and Dashboard for CortexSync"
 authors = ["Thanon Aphithanawat <thanon@aphithanawat.me>"]

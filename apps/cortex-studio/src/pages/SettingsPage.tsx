@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const API = "http://127.0.0.1:47474";
-const APP_VERSION = "0.5.0";
+const APP_VERSION = "0.2.0-alpha";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 

@@ -1,6 +1,6 @@
 [package]
 name    = "cortex_daemon"
-version = "0.5.0"
+version = "0.2.0-alpha"
 edition = "2024"
 
 # Desktop daemon manager for Cortex Works.
