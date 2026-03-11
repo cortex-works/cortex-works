@@ -23,5 +23,11 @@
     "category": "DeveloperTool",
     "shortDescription": "Cortex Works Daemon Manager",
     "longDescription": "System tray app that manages CortexSync (agentic memory) and CortexProxy (local LLM middleware) daemons for the Cortex Works AI developer toolkit."
+  },
+  "plugins": {
+    "tray-icon": {
+      "iconPath": "icons/tray.png",
+      "iconAsTemplate": true
+    }
   }
 }

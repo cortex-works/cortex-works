@@ -1,11 +1,60 @@
-# cortex-works
+# 🧠 Cortex-Works: The Ultimate OS-Level AI Agent Workspace
 
-`cortex-works` is the Cortex Works monorepo: one MCP gateway, one shared data layer, one desktop stack, and a source-backed tool registry for code intelligence, editing, memory, cross-project routing, and web research.
+[![Release](https://img.shields.io/badge/Release-0.2.0--alpha-blue.svg)](#) [![Rust](https://img.shields.io/badge/Powered%20by-Rust-orange.svg)](#) [![MCP](https://img.shields.io/badge/Protocol-MCP-green.svg)](#)
 
-## Release line
+**Cortex-Works** is not just another coding copilot. It is a full-stack, OS-level workspace designed to give AI Agents (like VS Code Copilot, Cline, or Roo Code) **god-tier capabilities** while keeping latency low and token costs minimal.
 
-The current coordinated release target is `0.2.0-alpha` across the gateway, desktop apps, and IDE extensions.
+Powered by a single unified **MCP Gateway (`cortex-mcp`)** written in Rust, it exposes 37 hyper-specialized tools for AST-aware code editing, multi-repo routing, local memory, and web research, all backed by an intelligent local proxy that crushes token costs.
 
+---
+
+## 🔥 The Killer Features (Why Cortex?)
+
+- **AST-Aware Surgical Edits:** Agents never guess line numbers again. `cortex-act` modifies Rust, TS, and Python code purely by symbol names (`struct:User`, `function:login`) using Tree-sitter.
+- **First-Stage Token Compression (The Secret Weapon):** The `cortex-chat-ext` (VS Code Extension) intercepts your verbose natural language prompts and uses a local **Qwen 2B LLM (via `cortex-proxy`)** to compress them into dense, minimal English *before* sending them to the Cloud LLM. Saves massive token costs without losing intent.
+- **Cross-Project Telepathy:** Working on a microservices repo? `cortex-mesh` allows the Agent to read interfaces and execute tools in *other* projects locally without you opening them.
+- **Long-Term Memory & Blueprints:** Built-in LanceDB vector engine (`cortex-sync`) remembers architectural decisions and custom team rules, injecting them into the Agent's context automatically at session start.
+- **Omni-Scout Research:** Your Agent isn't blind. `cortex-scout` empowers it to search the web, crawl documentation, take visual screenshots of login walls, and bypass CAPTCHAs.
+
+---
+
+## 🏗️ Architecture & Modules
+
+Cortex-Works is composed of ultra-fast Rust backend crates and native desktop/IDE integrations.
+
+### ⚙️ The Core Crates (The Brain)
+| Component | What it does |
+|---|---|
+| 🚪 **`cortex-mcp`** | The unified MCP gateway. Exposes all 37 tools to the Agent through a single `stdio` process. |
+| 🧬 **`cortex-ast`** | Codebase explorer and symbol analyzer. Creates snapshots (`cortex_chronos`) for safe refactoring. |
+| 🛠️ **`cortex-act`** | The execution engine. Mutates files, runs shell commands, surgical AST edits, and background jobs. |
+| 🕸️ **`cortex-mesh`** | Cross-project discovery and remote tool execution routing. |
+| 🔭 **`cortex-scout`** | Web fetch, search, JS rendering, Auth wall bypassing, and deep research pipeline. |
+| 💾 **`cortex-sync`** | Background memory daemon managing the LanceDB vector store and IDE event ingestion. |
+| ⚡ **`cortex-proxy`** | A local LLM HTTP proxy (llama-cpp-2) dedicated to prompt compression and response translation. |
+
+### 🖥️ The User Surface (The Body)
+| App / Extension | What it does |
+|---|---|
+| 🎛️ **`cortex-daemon`** | macOS tray application for managing sync, proxy lifecycles, and local models. |
+| 📊 **`cortex-studio`** | Desktop dashboard (Tauri v2 + React) to manage Agent memory, project maps, and global team rules. |
+| 💬 **`cortex-chat-ext`** | VS Code Sidebar extension. Intercepts inputs, compresses via local LLM, and injects into Copilot. |
+| 🔌 **`cortex-sync-ext`** | VS Code extension that silently streams IDE state and file context into Cortex's vector memory. |
+
+---
+
+## 🛠️ The 37-Tool Arsenal
+
+The Gateway exposes a massive, unified catalog of capabilities grouped by domain (See [TOOL_CATALOG.md](TOOL_CATALOG.md) for full schemas):
+
+- **Read (6):** Map codebases, analyze symbols, load active constraints.
+- **Write/Act (21):** Edit ASTs, JSONPath surgery, Markdown patching, SQL execution, shell batches.
+- **Mesh (3):** Manage multi-repo maps and read remote API interfaces.
+- **Scout (7):** Fetch pages, search the web, visual inspection, deep research.
+
+*(Pro Tip: Running into "Cognitive Overload" with your Agent? You can configure `cortex-mcp` to expose only a pruned ultra-lean subset of these tools.)*
+
+ 
 ## Main components
 
 | Component | Role |
@@ -46,22 +95,22 @@ MCP client config:
 }
 ```
 
-## macOS desktop scripts
+## Desktop scripts
 
-Only four user-facing scripts are kept at the root now:
+Cross-platform build scripts now use generic names:
 
 ```bash
-./scripts/build_cortexdaemon_macos.sh
-./scripts/build_cortexstudio_macos.sh
-./scripts/install_macos_app.sh daemon
-./scripts/install_macos_app.sh studio
+./scripts/build_daemon.sh
+./scripts/build_studio.sh
+./scripts/install_app.sh daemon
+./scripts/install_app.sh studio
 ./scripts/setup_macos_apps.sh
 ```
 
 Notes:
-- `./scripts/install_macos_app.sh daemon` builds the tray app if needed and also installs `cortex-proxy` plus `cortex-mcp` into `~/.cortex/bin` for the tray runtime.
-- `./scripts/install_macos_app.sh studio` installs the Studio app and builds it first if the bundle is missing.
-- `./scripts/build_cortexstudio_macos.sh` bootstraps frontend dependencies automatically when needed.
+- `./scripts/build_daemon.sh` and `./scripts/build_studio.sh` detect `macOS`, `Windows`, and `Linux`, then run `cargo tauri build` and print the generated bundle or installer artifacts for that platform.
+- `./scripts/install_app.sh` performs the install flow on macOS and skips installation on Windows/Linux after building the platform artifacts.
+- `./scripts/build_studio.sh` bootstraps frontend dependencies automatically when needed.
 - `cargo tauri-daemon` remains the cargo alias for the tray app. `cargo tauri-sync` is preserved only as backward compatibility.
 
 ## Current runtime behavior
@@ -80,7 +129,7 @@ Notes:
 
 ## Documentation
 
-- [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md)
-- [DEVELOPING.md](DEVELOPING.md)
-- [TOOL_CATALOG.md](TOOL_CATALOG.md)
+- [PROJECT_DOCUMENTATION.md](docs/PROJECT_DOCUMENTATION.md)
+- [DEVELOPING.md](docs/DEVELOPING.md)
+- [TOOL_CATALOG.md](docs/TOOL_CATALOG.md)
 - [apps/cortex-studio/VERSION_MATRIX.md](apps/cortex-studio/VERSION_MATRIX.md)
