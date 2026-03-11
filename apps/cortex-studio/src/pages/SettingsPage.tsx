@@ -43,7 +43,6 @@ interface StudioSettings {
   auto_cleanup: boolean;
   debounce_seconds: number;
   exclude_pattern: string;
-  team_cloud_sync: boolean;
 }
 
 interface AdapterResetResponse {
@@ -323,7 +322,6 @@ export default function SettingsPage() {
     auto_cleanup: false,
     debounce_seconds: 3,
     exclude_pattern: "",
-    team_cloud_sync: false,
   });
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -608,12 +606,6 @@ export default function SettingsPage() {
               />
             }
           />
-          <SettingRow
-            label="Team Cloud sync"
-            description="Sync memories to a shared team vault. Requires cortex-studio Cloud (coming soon)."
-            control={<Toggle checked={studioSettings.team_cloud_sync} onChange={(value) => updateStudioSetting("team_cloud_sync", value)} />}
-          />
-
           <div className="py-3.5 border-b border-border">
             <div className="flex items-center justify-between gap-2 mb-2">
               <div>

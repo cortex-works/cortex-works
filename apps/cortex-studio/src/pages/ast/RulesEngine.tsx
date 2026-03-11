@@ -76,31 +76,12 @@ const DualEditor = ({
     </div>
 );
 
-const INITIAL_CODEBASES: Codebase[] = [
-    {
-        id: "1", name: "cortex-studio", path: "/Users/hero/Documents/GitHub/cortex-studio", status: "active", template: "Rust + Tauri",
-        ruleBlocks: [
-            { id: "b1", category: "Global Context", content: "Avoid unwrap(). Always read NOTIFY.md." },
-            { id: "b2", category: "Frontend", content: "Use Tailwind and React hooks contextually." }
-        ]
-    },
-    {
-        id: "2", name: "SmartParcel UI", path: "/Users/hero/Projects/SmartParcel", status: "needs_sync", template: "Flutter",
-        ruleBlocks: [
-            { id: "b3", category: "Global Context", content: "Use Riverpod. Avoid setState." }
-        ]
-    },
-    {
-        id: "3", name: "Legacy Web Portal", path: "/Users/hero/Projects/LegacyWeb", status: "no_rules", template: "None",
-        ruleBlocks: []
-    },
-];
-
 const TEMPLATES = ["None", "Rust + Tauri", "Next.js + TS", "Flutter", "Python Data Science"];
 const IDE_PROFILES = ["Antigravity", "Claude Code", "Codex", "Cursor", "Droid", "Gemini", "VS Code Copilot", "Windsurf"];
 const RULES_ENGINE_STORAGE_KEY = "cortex_studio_rules_engine_state_v1";
 
 function loadRulesEngineCacheState(): Partial<{
+    rulesEngineEnabled: boolean;
     superGlobalEnabled: boolean;
     superGlobalContent: string;
     superGlobalDual: boolean;
@@ -278,8 +259,8 @@ export default function RulesEnginePage() {
     };
 
     // Manage dynamic codebase state
-    const [codebases, setCodebases] = useState<Codebase[]>(persisted.codebases?.length ? persisted.codebases : INITIAL_CODEBASES);
-    const [selectedCodebaseId, setSelectedCodebaseId] = useState((persisted.codebases?.[0]?.id) ?? INITIAL_CODEBASES[0].id);
+    const [codebases, setCodebases] = useState<Codebase[]>(persisted.codebases?.length ? persisted.codebases : []);
+    const [selectedCodebaseId, setSelectedCodebaseId] = useState((persisted.codebases?.[0]?.id) ?? "");
     const selectedCodebase = codebases.find(c => c.id === selectedCodebaseId);
 
     const persistRulesEngineState = async () => {

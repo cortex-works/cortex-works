@@ -6,12 +6,11 @@
 // Responsibilities:
 //   • System-tray menu with Pause/Resume Sync, Quick Search, Open Dashboard
 //   • Ghost Mode: closing the window hides it to tray; Quit is explicit only
-//   • Re-exposes future Phase 2 hooks for the cortex-studio daemon integration
+//   • Tauri command surface for Cortex Studio settings, rules, stats, and import/export
 //
 // Architecture note:
-//   Phase 2 will embed the cortex-studio watcher threads directly inside this
-//   process (replacing the standalone daemon).  The `AppState` struct is
-//   already wired as Tauri managed state so every command handler can reach it.
+//   `AppState` is wired as Tauri managed state so every command handler can
+//   reach the shared daemon status and UI integration points.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -193,7 +192,6 @@ pub struct StudioSettingsPayload {
     pub auto_cleanup: bool,
     pub debounce_seconds: u64,
     pub exclude_pattern: String,
-    pub team_cloud_sync: bool,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -1219,7 +1217,6 @@ fn get_studio_settings() -> StudioSettingsPayload {
         auto_cleanup: settings.auto_cleanup,
         debounce_seconds: settings.debounce_seconds,
         exclude_pattern: settings.exclude_pattern,
-        team_cloud_sync: settings.team_cloud_sync,
     }
 }
 
@@ -1231,7 +1228,6 @@ fn set_studio_settings(payload: StudioSettingsPayload) -> Result<(), String> {
         auto_cleanup: payload.auto_cleanup,
         debounce_seconds: payload.debounce_seconds,
         exclude_pattern: payload.exclude_pattern,
-        team_cloud_sync: payload.team_cloud_sync,
     };
     cortex_sync::config::save_studio_settings(&settings).map_err(|e| e.to_string())
 }
@@ -1895,13 +1891,12 @@ fn main() {
                         }
                         let _ = rebuild_tray_menu(app, now_running);
 
-                        // Phase 2: send message to embedded watcher threads here.
+                        // Future watcher integration can hook into this tray action.
                     }
                     "search" => {
                         // Bring the window up and pre-focus the search bar.
                         show_main_window(app);
-                        // Phase 2: emit a Tauri event so the React side opens
-                        // the command-palette automatically.
+                        // A later search command-palette hook can emit an event here.
                         // let _ = app.emit("search:focus", ());
                     }
                     _ => {}

@@ -2,7 +2,7 @@
 
 Due to the decoupled "Data Triad" architecture, modules within the Cortex-Works ecosystem operate independently but share strict dependency boundaries. AI Agents and Human Developers must respect these boundaries before issuing updates.
 
-## 📖 Current Phase Compatibility (Phase 2 Roadmap)
+## 📖 Current Compatibility
 Because `cortex-studio` acts as the unifying Graphical User Interface, it dictates the required daemon versions needed to parse its API calls correctly.
 
 | Component (Repo) | Current Version | Role | Relationship |

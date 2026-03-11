@@ -129,7 +129,7 @@ export default function TopicsPage() {
                                                 : "bg-surface-2 border border-border text-zinc-300",
                                         ].join(" ")}
                                     >
-                                        {/* Basic text rendering for now (markdown in Phase 2) */}
+                                        {/* Keep the topic viewer plain-text so logs stay readable and deterministic. */}
                                         <div className="whitespace-pre-wrap font-sans">{msg.content}</div>
                                     </div>
                                 </div>

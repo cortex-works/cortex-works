@@ -112,17 +112,11 @@ const IconChevron = ({ open }: { open: boolean }) => (
     <path d="M4.5 2.5l3 3.5-3 3.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
-const IconCheck = () => (
-  <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
-    <path d="M2 6l3 3 5-5" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
 // ─────────────────────────────────────────────────────────────────────────────
 // NavItem — animated active state
 // ─────────────────────────────────────────────────────────────────────────────
 
-function NavItem({ to, icon, label, isPhase2 }: { to: string; icon: React.ReactNode; label: string; isPhase2?: boolean }) {
+function NavItem({ to, icon, label }: { to: string; icon: React.ReactNode; label: string }) {
   return (
     <NavLink
       to={to}
@@ -141,11 +135,6 @@ function NavItem({ to, icon, label, isPhase2 }: { to: string; icon: React.ReactN
             {icon}
           </span>
           <span className="truncate">{label}</span>
-          {isPhase2 && (
-            <span className="ml-2 px-1.5 py-0.5 text-[9px] font-bold tracking-wider rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 group-hover:bg-amber-500/20 transition-colors">
-              P2
-            </span>
-          )}
           {isActive && (
             <span className="ml-auto w-1 h-4 rounded-full bg-accent opacity-60" />
           )}
@@ -180,81 +169,19 @@ function Section({ label, children, defaultOpen = true }: { label: string; child
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ModeSwitcher — segmented dropdown, Local active / Cloud disabled
+// WorkspaceBadge — single local workspace status card
 // ─────────────────────────────────────────────────────────────────────────────
 
-type WorkspaceMode = "local";  // cloud not yet available
-
-const MODE_CONFIG = [
-  {
-    id: "local" as WorkspaceMode,
-    emoji: "🏠",
-    label: "Local Workspace",
-    sub: "This machine",
-    available: true,
-  },
-  {
-    id: "cloud" as const,
-    emoji: "☁️",
-    label: "Team Cloud",
-    sub: "Coming soon",
-    available: false,
-  },
-] as const;
-
-function ModeSwitcher() {
-  const [mode] = useState<WorkspaceMode>("local");
-  const [open, setOpen] = useState(false);
-  const active = MODE_CONFIG.find(m => m.id === mode)!;
-
+function WorkspaceBadge() {
   return (
-    <div className="px-3 mb-4 relative">
-      {/* Trigger */}
-      <button
-        onClick={() => setOpen(v => !v)}
-        className={[
-          "w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border text-sm transition",
-          "border-border bg-surface-2 hover:bg-surface-3",
-          open ? "border-zinc-600 bg-surface-3" : "hover:border-zinc-700",
-        ].join(" ")}
-      >
-        <span className="text-base leading-none flex-shrink-0">{active.emoji}</span>
+    <div className="px-3 mb-4">
+      <div className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-border bg-surface-2">
+        <span className="text-base leading-none flex-shrink-0">🏠</span>
         <div className="flex flex-col items-start min-w-0 flex-1">
-          <span className="text-[13px] font-medium leading-4 text-zinc-200 truncate">{active.label}</span>
-          <span className="text-[10px] text-zinc-500 leading-3 mt-0.5">{active.sub}</span>
+          <span className="text-[13px] font-medium leading-4 text-zinc-200 truncate">Local Workspace</span>
+          <span className="text-[10px] text-zinc-500 leading-3 mt-0.5">This machine</span>
         </div>
-        <svg
-          className={`w-3.5 h-3.5 text-zinc-500 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-          viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8"
-        >
-          <path d="M2.5 4.5l3.5 3.5 3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
-
-      {/* Dropdown */}
-      {open && (
-        <div className="absolute left-3 right-3 mt-1 bg-surface-2 border border-border rounded-lg shadow-card-hover z-10 overflow-hidden">
-          {MODE_CONFIG.map(m => (
-            <button
-              key={m.id}
-              disabled={!m.available}
-              onClick={() => m.available && setOpen(false)}
-              className={[
-                "w-full flex items-center gap-2.5 px-3 py-2 text-left transition",
-                m.available ? "hover:bg-surface-3 cursor-pointer" : "opacity-40 cursor-not-allowed",
-                mode === m.id && m.available ? "bg-accent-muted" : "",
-              ].filter(Boolean).join(" ")}
-            >
-              <span className="text-base leading-none">{m.emoji}</span>
-              <div className="flex flex-col items-start flex-1 min-w-0">
-                <span className="text-[13px] font-medium text-zinc-200">{m.label}</span>
-                <span className="text-[10px] text-zinc-500 mt-0.5">{m.sub}</span>
-              </div>
-              {mode === m.id && m.available && <span className="text-accent"><IconCheck /></span>}
-            </button>
-          ))}
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -389,7 +316,7 @@ export default function Sidebar() {
       </div>
 
       {/* ── Mode switcher ───────────────────────────────────────────────── */}
-      <ModeSwitcher />
+      <WorkspaceBadge />
 
       {/* ── Navigation groups ────────────────────────────────────────────── */}
       <nav className="flex-1 overflow-y-auto px-2 space-y-1 pb-2">
