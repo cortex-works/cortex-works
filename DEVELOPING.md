@@ -1,7 +1,6 @@
 # Developer Quick-Build Guide
 
-Fast build setup for cortex-works on macOS Apple Silicon.  
-README-level instructions build full production binaries — this doc covers **fast dev iteration**.
+Fast build and iteration notes for `cortex-works` on macOS Apple Silicon. This document focuses on local development workflows, not release packaging.
 
 ---
 
@@ -44,6 +43,25 @@ cp target/release-fast/cortex-mcp ~/.cortex/bin/cortex-mcp
 cp target/release-fast/cortex-proxy ~/.cortex/bin/cortex-proxy
 codesign -s - --force ~/.cortex/bin/cortex-mcp ~/.cortex/bin/cortex-proxy
 ```
+
+### Desktop app development
+
+```bash
+# Tray app bundle
+./scripts/build_cortexdaemon_macos.sh
+
+# Studio bundle
+./scripts/build_cortexstudio_macos.sh
+
+# Install built bundles to /Applications
+./scripts/install_macos_app.sh daemon
+./scripts/install_macos_app.sh studio
+
+# Full local desktop setup
+./scripts/setup_macos_apps.sh
+```
+
+Keep the public script surface on these four commands. The old per-app install wrapper scripts are removed.
 
 ### Production release (full optimization, ~8–10 min, use for releases only)
 

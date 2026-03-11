@@ -1,212 +1,108 @@
 # cortex-works — Project Documentation
 
-Comprehensive project document for architecture, components, build/run workflows, and operational references.
+This document describes the current source-backed architecture and operational model of the `cortex-works` monorepo.
 
----
+## Overview
 
-## 1) Project Overview
+`cortex-works` ships one MCP gateway, a shared persistence layer, a memory daemon, desktop operators, IDE extensions, and a registry-driven tool surface for code work and research.
 
-`cortex-works` is a monorepo for AI-native engineering tooling centered on a single MCP gateway binary (`cortex-mcp`) plus supporting crates/apps for AST intelligence, code actions, cross-project mesh, data/storage, sync/memory, and desktop UX.
+The current coordinated release line is `0.2.0-alpha`.
 
-Core mission:
-- Deliver a full-cycle agentic toolchain that is more token-efficient than typical IDE-native tool flows.
-- Practical target: reduce tool-call/token overhead by ~50–80% depending on task shape (exploration/edit/debug/research).
-- Keep agent execution strict, deterministic, and DB-rule-governed.
-
-Highlight features:
-- Surgical AST/Data/Markup editing to avoid expensive full-file context churn.
-- Batch execution + semantic retrieval to minimize redundant tool round-trips.
-- Runtime rule gate: mutation blocked until active rules are read.
-- Cross-project mesh operations without switching workspace context.
-- Embedded proxy transform path for compression/decompression and traffic policy control.
-
-Primary goals:
-- Single integration surface for MCP-compatible IDEs.
-- Surgical, AST-safe code operations.
-- Persistent agent memory across sessions/projects.
-- Cross-project navigation and remote execution.
-- Strict DB-driven rules enforcement with runtime modification gate.
-
----
-
-## 2) High-Level Architecture
+## Architecture
 
 ```text
 ┌─────────────────────────────────────────────────────────┐
 │                    cortex-mcp  (Gateway)               │
-│             Single binary · MCP tools · STDIO          │
+│            MCP transport + source-backed registry      │
 └───────┬──────────────────┬─────────────────┬───────────┘
         │                  │                 │
    ┌────▼────┐        ┌────▼────┐      ┌────▼────┐
    │cortex-  │        │cortex-  │      │cortex-  │
    │  ast    │        │  act    │      │  mesh   │
-   │ (Eyes)  │        │ (Hands) │      │(Router) │
    └────┬────┘        └────┬────┘      └─────────┘
         │                  │
    ┌────▼──────────────────▼────┐
    │         cortex-db          │
-   │   (SQLite · DuckDB · Lance)│
-   └────────────────────────────┘
-        ▲
-   ┌────┴────┐
-   │cortex-  │
-   │  sync   │
-   │(Memory) │
-   └─────────┘
-
-Apps:
-- apps/cortex-daemon    → CortexDaemon tray app (cortex-sync + cortex-proxy control)
-- apps/cortex-studio     → CortexStudio desktop dashboard
+   │      SQLite + LanceDB      │
+   └──────────────┬─────────────┘
+                  │
+          ┌───────▼────────┐
+          │  cortex-sync   │
+          │ memory daemon  │
+          └───────┬────────┘
+                  │
+        ┌─────────▼─────────┐
+        │ cortex-proxy      │
+        │ local LLM proxy   │
+        └───────────────────┘
 ```
 
----
+Desktop and extension layer:
+- `apps/cortex-daemon`: tray controller for sync and proxy services.
+- `apps/cortex-studio`: Tauri + React desktop UI.
+- `apps/cortex-chat-ext`: minimal-English compression extension.
+- `apps/cortex-sync-ext`: IDE bridge extension.
 
-## 3) Workspace Structure
+## Registry and tools
 
-```text
-cortex-works/
-├── Cargo.toml                          # Workspace root
-├── README.md                           # Public quick-start
-├── PROJECT_DOCUMENTATION.md            # This document
-├── crates/
-│   ├── cortex-mcp/                     # Gateway MCP server
-│   ├── cortex-ast/                     # AST intelligence
-│   ├── cortex-act/                     # Actions/editing/shell
-│   ├── cortex-mesh/                    # Cross-project router
-│   ├── cortex-db/                      # Shared data layer
-│   ├── cortex-sync/                    # Memory daemon
-├── apps/
-│   ├── cortex-daemon/                  # System tray: cortex-sync + cortex-proxy control
-│   ├── cortex-studio/
-│   │   └── src-tauri/                  # CortexStudio desktop app
-│   └── cortex-sync-ext/                # VS Code extension
-```
+The runtime registry lives in `crates/cortex-mcp/src/tools/mod.rs` and merges:
+- 6 AST tools from `cortex-ast`
+- 21 ACT tools from `crates/cortex-mcp/src/tools/act.rs`
+- 3 Mesh tools from `crates/cortex-mcp/src/tools/mesh.rs`
+- 7 Scout tools from `crates/cortex-scout/src/scout.rs`
 
----
+That gives 37 live tools on the current branch. Older docs that mention 36 are stale.
 
-## 4) Core Components
+See [TOOL_CATALOG.md](TOOL_CATALOG.md) for the grouped catalog.
 
-### 4.1 `cortex-mcp`
-- Unified MCP tool gateway over STDIO.
-- Exposes tool catalog for code exploration, edits, diagnostics, memory, mesh routing, and research workflows.
+## Current runtime behavior
 
-### 4.2 `cortex-ast`
-- AST parsing and symbol-level analysis.
-- Semantic code navigation and blast-radius style impact workflows.
+- `cortex-mcp` remains the single public MCP entrypoint.
+- The old runtime mutation gate is no longer enforced. `cortex_memory_retriever` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
+- `cortex-proxy` is used both directly and through the tray app flow.
+- Studio now targets the real backend flows rather than cloud or phase-two placeholders.
 
-### 4.3 `cortex-act`
-- Safe code/data operations (symbol edits, config graph edits, markup edits).
-- Controlled shell and batch execution pathways.
+## Build and run
 
-### 4.4 `cortex-mesh`
-- Cross-project map/discovery and remote tool dispatch.
-- Enables multi-repo workflows without switching active workspace.
-
-### 4.5 `cortex-db`
-- Shared data access layer.
-- SQLite/DuckDB/Lance-backed persistence depending on feature domain.
-
-### 4.6 `cortex-sync`
-- Global memory daemon and IDE adapter ingestion.
-- API/dashboard services and memory persistence.
-
-### 4.7 Desktop apps
-- `apps/cortex-daemon`: CortexDaemon tray app (cortex-sync + cortex-proxy daemon controls, launch-on-login, macOS tray).
-- `apps/cortex-studio/src-tauri`: CortexStudio dashboard app for operational UX.
-
----
-
-## 5) Build & Run Matrix
-
-From repository root:
+Core commands from the workspace root:
 
 ```bash
-# Gateway binary
-cargo build --release -p cortex-mcp
-
-# Workspace checks/tests
 cargo check --workspace
-cargo test --workspace
+cargo build --release -p cortex-mcp
+cargo build --release -p cortex-proxy
 ```
 
-Root aliases (configured in `.cargo/config.toml`):
+Desktop workflows:
 
 ```bash
-# CortexSync daemon + CortexSync Tauri app
-cargo tauri-sync
-
-# CortexStudio Tauri app
-cargo studio
+./scripts/build_cortexdaemon_macos.sh
+./scripts/build_cortexstudio_macos.sh
+./scripts/install_macos_app.sh daemon
+./scripts/install_macos_app.sh studio
+./scripts/setup_macos_apps.sh
 ```
 
-Important Cargo CLI note:
-- `cargo build tauri-sync` and `cargo build studio` are not valid Cargo syntax.
-- Use alias form: `cargo tauri-sync`, `cargo studio`.
+Cargo aliases still available in `.cargo/config.toml`:
+- `cargo tauri-daemon`
+- `cargo tauri-sync` as backward-compatible alias
 
----
+## Important paths and endpoints
 
-## 6) Runtime Endpoints & Paths
+- Sync daemon HTTP surface commonly binds at `http://127.0.0.1:47474`
+- Proxy local endpoints default to the `8080-8089` window unless overridden
+- Local binaries installed by the daemon flow land in `~/.cortex/bin`
+- Local proxy/model configuration reads from `.cortex_llm_config.json` and `~/.cortex/llm_config.json`
 
-### 6.1 Notable local endpoints
-- `cortex-sync` dashboard/API commonly on `127.0.0.1:47474`.
-- `cortex-proxy` dynamic local bind (default search window around `8080` range unless overridden).
+## Developer conventions
 
-### 6.2 Common data/config locations
-- Global memory journal: `~/.cortexast/global_memory.jsonl` (default behavior in sync flows).
-- LLM config cascade:
-  - project: `.cortex_llm_config.json`
-  - global: `~/.cortex/llm_config.json`
-- Embedded model cache path (proxy embedded engine): `~/.cortex/models/`.
+- Keep version bumps aligned across gateway, tray app, Studio, and extensions.
+- Treat `crates/cortex-mcp/src/tools/mod.rs` as the public tool surface source of truth.
+- Prefer the root scripts over ad hoc per-app install wrappers.
+- Keep commits scoped by concern: UI, scripts, versioning, docs, runtime behavior.
 
----
+## Related docs
 
-## 7) LLM/Proxy + Rules Flow (Current State)
-
-- `cortex-mcp` starts embedded `cortex-proxy` in a dedicated runtime/thread.
-- Proxy intercepts `/v1/chat/completions`, compresses plain user text with local engine, forwards to cloud profile, and optionally reverse-decompresses stream output.
-- Prompt instruction for `compressor` / `responder` / `cloud_enforce` is now loaded from Cortex DB scopes at runtime (no hardcoded language-specific rule payloads).
-- If DB rule scope is missing/unavailable, tool/proxy path returns explicit system error instead of fallback instructions.
-- Local transform cache remains enabled for repeated `(system_prompt + text + max_tokens)` combinations.
-
-### 7.1 Runtime Modification Gate (Strict)
-
-- Session state `HAS_READ_RULES` starts `false`.
-- Any successful **one** action below unlocks mutation tools (**OR**, not AND):
-     1. `cortex_memory_retriever`
-     2. `cortex_get_rules`
-     3. MCP resource read `cortex://rules/active`
-- Mutation tools are hard-blocked pre-dispatch until unlocked (edit/data/markup/sql/fs/shell + legacy mutation shims).
-
-### 7.2 Single Source of Truth
-
-- Active rules source of truth: Cortex DB (`agent_rules`).
-- `compile_rules` now writes pointer-only directives into IDE rule files (no embedded long technical rules text).
-- Bootstrap payload is DB-backed (`bootstrap_payload` scope), not file-default backed.
-
----
-
-## 8) Development Conventions
-
-- Workspace-level dependency/version control is centralized in root `Cargo.toml`.
-- Prefer root commands/aliases for reproducibility in team workflows.
-- Keep commits scoped by subsystem (gateway/ast/act/mesh/db/sync/studio).
-
----
-
-## 9) Suggested Onboarding Sequence
-
-1. Build gateway: `cargo build --release -p cortex-mcp`.
-2. Verify workspace health: `cargo check --workspace`.
-3. Build desktop apps from root:
-   - `cargo tauri-sync`
-   - `cargo studio`
-4. Connect MCP binary in IDE config.
-5. Validate memory/sync flow from dashboard and API.
-
----
-
-## 10) Related Docs
-
-- Root quick-start: [README.md](README.md)
-- Sync daemon docs: [crates/cortex-sync/README.md](crates/cortex-sync/README.md)
-- Architecture proposal (historical/planning): [ARCHITECTURE_V2_PROPOSAL.md](ARCHITECTURE_V2_PROPOSAL.md)
+- [README.md](README.md)
+- [DEVELOPING.md](DEVELOPING.md)
+- [TOOL_CATALOG.md](TOOL_CATALOG.md)
+- [apps/cortex-studio/VERSION_MATRIX.md](apps/cortex-studio/VERSION_MATRIX.md)
