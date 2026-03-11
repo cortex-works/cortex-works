@@ -1,46 +1,120 @@
-// Mock tool-usage statistics — Phase 2 will stream these from CortexAST.
-const MOCK_STATS = [
-  { tool: "cortex_code_explorer",   calls: 142, avgMs: 18 },
-  { tool: "cortex_symbol_analyzer", calls: 97,  avgMs: 12 },
-  { tool: "cortex_chronos",         calls: 53,  avgMs:  8 },
-  { tool: "run_diagnostics",        calls: 36,  avgMs: 340 },
-  { tool: "cortex_memory_retriever",calls: 29,  avgMs: 22 },
-];
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
-const MAX_CALLS = Math.max(...MOCK_STATS.map((s) => s.calls));
+interface ToolStat {
+  tool: string;
+  calls: number;
+  sessions: number;
+  codebases: number;
+  last_used_at: string | null;
+}
+
+interface ToolStatsSummary {
+  tool_count: number;
+  total_calls: number;
+  total_sessions: number;
+  total_codebases: number;
+  stats: ToolStat[];
+}
+
+function formatTimestamp(value: string | null) {
+  if (!value) return "No recent usage";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString();
+}
 
 export default function ToolStatsPage() {
+  const [summary, setSummary] = useState<ToolStatsSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    invoke<ToolStatsSummary>("get_tool_stats")
+      .then((result) => {
+        if (active) {
+          setSummary(result);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) setError(String(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const maxCalls = Math.max(1, ...(summary?.stats.map((stat) => stat.calls) ?? [1]));
+
   return (
     <div className="px-6 py-5 animate-fade-in">
       <h1 className="text-lg font-semibold text-zinc-100 mb-1">Tool Stats</h1>
       <p className="text-[13px] text-zinc-500 mb-6">
-        CortexAST MCP tool usage across this session. Phase 2 will stream live
-        data from the daemon.
+        Aggregated MCP and agent tool usage derived from the persisted memory journal.
       </p>
 
-      <div className="max-w-2xl space-y-2">
-        {MOCK_STATS.map(({ tool, calls, avgMs }) => {
-          const pct = Math.round((calls / MAX_CALLS) * 100);
-          return (
-            <div key={tool} className="rounded-lg bg-surface-2 border border-border px-4 py-3">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[12px] font-mono text-zinc-300">{tool}</span>
-                <div className="flex items-center gap-4 text-[11px] font-mono text-zinc-500">
-                  <span>{calls} calls</span>
-                  <span className="text-zinc-600">{avgMs} ms avg</span>
-                </div>
-              </div>
-              {/* Bar */}
-              <div className="h-1.5 w-full rounded-full bg-surface-4 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-accent/60 transition-all duration-500"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
+      {loading ? (
+        <p className="text-[13px] text-zinc-500">Loading tool activity…</p>
+      ) : error ? (
+        <p className="text-[13px] text-red-400">{error}</p>
+      ) : !summary || summary.stats.length === 0 ? (
+        <p className="text-[13px] text-zinc-500">No recorded tool activity yet.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-5 max-w-4xl">
+            <div className="rounded-xl bg-surface-2 border border-border px-4 py-3">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-600">Tools</p>
+              <p className="text-xl font-semibold text-zinc-100 mt-1">{summary.tool_count}</p>
             </div>
-          );
-        })}
-      </div>
+            <div className="rounded-xl bg-surface-2 border border-border px-4 py-3">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-600">Calls</p>
+              <p className="text-xl font-semibold text-zinc-100 mt-1">{summary.total_calls.toLocaleString()}</p>
+            </div>
+            <div className="rounded-xl bg-surface-2 border border-border px-4 py-3">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-600">Sessions</p>
+              <p className="text-xl font-semibold text-zinc-100 mt-1">{summary.total_sessions.toLocaleString()}</p>
+            </div>
+            <div className="rounded-xl bg-surface-2 border border-border px-4 py-3">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-600">Codebases</p>
+              <p className="text-xl font-semibold text-zinc-100 mt-1">{summary.total_codebases.toLocaleString()}</p>
+            </div>
+          </div>
+
+          <div className="max-w-4xl space-y-2">
+            {summary.stats.map((stat) => {
+              const pct = Math.round((stat.calls / maxCalls) * 100);
+              return (
+                <div key={stat.tool} className="rounded-lg bg-surface-2 border border-border px-4 py-3">
+                  <div className="flex items-start justify-between gap-4 mb-2">
+                    <div>
+                      <span className="text-[12px] font-mono text-zinc-200">{stat.tool}</span>
+                      <p className="text-[11px] text-zinc-600 mt-1">Last used: {formatTimestamp(stat.last_used_at)}</p>
+                    </div>
+                    <div className="flex items-center gap-4 text-[11px] font-mono text-zinc-500 shrink-0">
+                      <span>{stat.calls} calls</span>
+                      <span>{stat.sessions} sessions</span>
+                      <span>{stat.codebases} codebases</span>
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-surface-4 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-accent/70 transition-all duration-500"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }

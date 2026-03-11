@@ -77,7 +77,7 @@ pub struct ProxyConfig {
     /// Max completion tokens requested from the local model.
     #[serde(default = "default_proxy_max_local_tokens")]
     pub proxy_max_local_tokens: u32,
-    /// Enable/disable reverse translation (Robot Language -> Thai).
+    /// Enable/disable reverse translation (Robot Language -> natural language).
     #[serde(default = "default_proxy_reverse_decompression_enabled")]
     pub proxy_reverse_decompression_enabled: bool,
     /// Safety cap for buffered cloud output chars before local decompression.

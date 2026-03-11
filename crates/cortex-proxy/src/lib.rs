@@ -698,7 +698,7 @@ async fn handle_completion(
                 .fetch_add(local_decompress_ms, Ordering::Relaxed);
 
             let final_text = match decomp {
-                Ok(Ok(thai_text)) => compose_stream_text(fallback_warning, None, &thai_text),
+                Ok(Ok(natural_text)) => compose_stream_text(fallback_warning, None, &natural_text),
                 Ok(Err(e)) => {
                     warn!("Decompression error (returning raw Robot Language): {e}");
                     state
@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn stream_happy_path_without_notices() {
-        let payload = "สรุปผลการทำงานเรียบร้อย";
+        let payload = "Operation completed successfully";
         let actual = compose_stream_text(false, None, payload);
         assert_eq!(actual, payload);
     }

@@ -3,7 +3,7 @@
 //! Identical contract to `cortex-mcp/src/tools/db_rules.rs`.
 //! Fetches rules from `agent_rules` LanceDB table (scope-filtered) so every
 //! proxy transform uses the rules the user configured in cortex-studio UI.
-//! Zero hardcoded Thai or English prompt text lives in this crate.
+//! Zero hardcoded language-specific prompt text lives in this crate.
 
 /// Load all rules for `scope` from the DB and join them as a system prompt.
 /// Strict mode: returns explicit error when DB/scope is unavailable.

@@ -164,7 +164,7 @@ Important Cargo CLI note:
 
 - `cortex-mcp` starts embedded `cortex-proxy` in a dedicated runtime/thread.
 - Proxy intercepts `/v1/chat/completions`, compresses plain user text with local engine, forwards to cloud profile, and optionally reverse-decompresses stream output.
-- Prompt instruction for `compressor` / `responder` / `cloud_enforce` is now loaded from Cortex DB scopes at runtime (no hardcoded Thai/English rule payloads).
+- Prompt instruction for `compressor` / `responder` / `cloud_enforce` is now loaded from Cortex DB scopes at runtime (no hardcoded language-specific rule payloads).
 - If DB rule scope is missing/unavailable, tool/proxy path returns explicit system error instead of fallback instructions.
 - Local transform cache remains enabled for repeated `(system_prompt + text + max_tokens)` combinations.
 

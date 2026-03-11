@@ -6,28 +6,53 @@ const https = require('https');
 // CORTEX CHAT EXTENSION — UI-level compression + Copilot injection
 //
 // Flow: User presses Alt+Shift+C  →  showInputBox  →  local GGUF LLM compresses
-//       to Robot Language  →  injected into Copilot chat panel + auto-submitted
+//       to minimal English  →  injected into Copilot chat panel + auto-submitted
 //
-// The Cloud LLM (Copilot / Anthropic) NEVER sees raw Thai or verbose English.
+// The Cloud LLM (Copilot / Anthropic) NEVER sees raw non-English text or
+// verbose English when local normalization succeeds.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
 
-// "Minimal Translator" approach — direct translation, no semantic filtering.
-// 2B models excel at translation but fail at semantic extraction (hallucinations).
+// Minimal-English normalization — direct translation/cleanup, no semantic extraction.
+// Small local models handle this more reliably than higher-level summarization.
 // Post-prompted instruction placed AFTER text for recency-bias attention models.
-const COMPRESS_SYSTEM = 'You are a translator. Follow the INSTRUCTION at the end of the message.';
+const COMPRESS_SYSTEM = 'You are a multilingual developer prompt translator. Follow the INSTRUCTION at the end of the message.';
 
 // Build post-prompted user message: TEXT in triple-quotes then instruction last
-function buildCompressPrompt(text) {
+function buildCompressPrompt(text, sourceLanguageHint = '') {
+    const hint = sourceLanguageHint && sourceLanguageHint.trim()
+        ? 'SOURCE_LANGUAGE_HINT: ' + sourceLanguageHint.trim() + '\n'
+        : '';
+
     return (
         'TEXT:\n"""\n' + text + '\n"""\n\n' +
-        'INSTRUCTION: Translate the text above into concise English.\n' +
+        hint +
+        'INSTRUCTION: Detect the source language automatically and rewrite the text above into minimal English for a coding assistant.\n' +
         'RULES:\n' +
-        '1. Translate directly. Do not analyze or summarize.\n' +
-        '2. Drop conversational fillers (e.g., "Hello", "Please", "Thank you").\n' +
-        '3. Keep sentences short and simple.\n' +
-        '4. DO NOT output markdown formatting, code blocks (```), or quotes (""").'
+        '1. Translate or normalize directly. Do not analyze or summarize beyond the user intent.\n' +
+        '2. Preserve code, file paths, commands, flags, errors, API names, versions, and identifiers exactly.\n' +
+        '3. Drop conversational fillers and repetition.\n' +
+        '4. Keep the result short, simple, and technically precise.\n' +
+        '5. If the input is already concise English, lightly normalize only.\n' +
+        '6. DO NOT output markdown formatting, code blocks (```), or quotes (""").'
+    );
+}
+
+function isLikelyMinimalEnglish(text, maxLength) {
+    if (text.length >= maxLength) return false;
+    if (!/^[\x00-\x7F]+$/.test(text)) return false;
+
+    const normalized = text.trim().toLowerCase();
+    if (!/[a-z]/.test(normalized)) return false;
+
+    const looksCommandish = /^[\w\s./:@#\-+,'"!?()[\]{}]+$/.test(normalized);
+    if (!looksCommandish) return false;
+
+    return (
+        /^(\/\s*)?(fix|debug|review|explain|summarize|refactor|write|create|add|remove|rename|find|search|build|run|test)\b/.test(normalized)
+        || /\b(please|help|why|how|what)\b/.test(normalized)
+        || /\b(bug|error|issue|failing|tests?|compile|build|refactor|docs?|code|file|files|function|class|api|config|login|auth)\b/.test(normalized)
     );
 }
 
@@ -173,10 +198,11 @@ async function findLocalPort() {
 function callLocalLLM(port, userPrompt) {
     return new Promise((resolve, reject) => {
         const cfg = vscode.workspace.getConfiguration('cortexChat');
+        const sourceLanguageHint = cfg.get('sourceLanguageHint', '');
         const body = JSON.stringify({
             messages: [
                 { role: 'system', content: COMPRESS_SYSTEM },
-                { role: 'user', content: buildCompressPrompt(userPrompt) }
+                { role: 'user', content: buildCompressPrompt(userPrompt, sourceLanguageHint) }
             ],
             max_tokens: cfg.get('maxTokens', 60),
             temperature: cfg.get('temperature', 0.0),
@@ -285,11 +311,12 @@ class CortexChatViewProvider {
         this._post({ type: 'status', text: 'checking...' });
 
         let payload = input;
-        // skip compression for short ASCII (already minimal English)
+        // Skip the local hop only when the text already looks like minimal English.
         const skipLen = vscode.workspace.getConfiguration('cortexChat').get('skipCompressionLength', 40);
-        const isAsciiShort = /^[\x00-\x7F]+$/.test(input) && input.length < skipLen;
+        const alwaysCompress = vscode.workspace.getConfiguration('cortexChat').get('alwaysCompress', false);
+        const shouldBypassCompression = !alwaysCompress && isLikelyMinimalEnglish(input, skipLen);
 
-        if (!isAsciiShort) {
+        if (!shouldBypassCompression) {
             const port = await findLocalPort();
             const alive = port ? await checkHealth(port) : false;
 
@@ -438,13 +465,13 @@ body{position:relative}
   <span id="model-name">checking…</span>
   <button id="model-btn" title="Change model">🔄 switch</button>
 </div>
-<div id="history"><div class="info">⚡ พิมพ์ภาษาไทย — จะถูกบีบอัดก่อนส่ง Copilot อัตโนมัติ</div></div>
+<div id="history"><div class="info">⚡ Type naturally — your prompt will be compressed before it is sent to Copilot.</div></div>
 <div id="footer">
   <div style="display:flex;align-items:center;justify-content:space-between">
     <div id="status"></div>
     <button id="gear" title="Cortex Chat Settings">⚙</button>
   </div>
-  <textarea id="inp" rows="3" placeholder="ช่วยแก้บักใน login.rs หน่อย&#10;หรือ / fix bug login.rs"></textarea>
+    <textarea id="inp" rows="3" placeholder="Help me fix the bug in login.rs&#10;or / fix bug login.rs"></textarea>
   <button id="btn">⚡ Send to Copilot</button>
   <div class="hint">Ctrl+Enter / ⌘+Enter to send</div>
 </div>

@@ -15,7 +15,7 @@ crates/
 apps/
   cortex-studio/  # React + Tauri v2 dashboard
   cortex-daemon/  # System tray: manages cortex-sync + cortex-proxy
-apps/cortex-chat-ext/   # VS Code extension — Thai→English compression + Copilot injection
+apps/cortex-chat-ext/   # VS Code extension — any-language→minimal-English compression + Copilot injection
   extension.js          # Main logic: compress prompt → inject into Copilot
   release.sh            # Auto bump version + build + install  (./release.sh)
   install-local.sh      # Build + install to all detected IDEs

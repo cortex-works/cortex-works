@@ -26,4 +26,5 @@ cortex-db   = { path = "../../../crates/cortex-db" }
 tokio      = { version = "1", features = ["full"] }
 anyhow     = "1"
 chrono     = { version = "0.4", features = ["serde"] }
+rfd        = "0.15"
 # [profile.*] sections are defined at the workspace root Cargo.toml.

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "[1/4] Build CortexDaemon bundle"
-cargo tauri-daemon
+"$ROOT_DIR/scripts/build_cortexdaemon_macos.sh"
 
 echo "[2/4] Install CortexDaemon.app"
 "$ROOT_DIR/scripts/install_cortexdaemon_macos.sh"

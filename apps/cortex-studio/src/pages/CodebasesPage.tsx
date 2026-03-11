@@ -786,7 +786,7 @@ export default function CodebasesPage() {
                   <ActionMenu
                     tracked={row.tracked}
                     onSync={() => syncPath(row.path)}
-                    onViewMemories={() => navigate("/codebase")}
+                    onViewMemories={() => navigate(`/codebase?codebase=${encodeURIComponent(row.name)}`)}
                     onStopTracking={() => stopTracking(row.path)}
                     onDelete={() => setDeletePath(row.path)}
                   />

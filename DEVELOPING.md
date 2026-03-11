@@ -123,7 +123,7 @@ curl -s http://127.0.0.1:8080/v1/local/chat/completions \
 curl -s http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_KEY" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ทดสอบ"}],"max_tokens":50}'
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"test"}],"max_tokens":50}'
 ```
 
 Check proxy logs: `~/.cortexast/jobs/` (if started via cortex_job_manager).

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useSearchParams } from "react-router-dom";
 import { MemoryEntry } from "../types/memory";
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -68,6 +69,7 @@ function SyncIcon({ className = "w-3 h-3" }: { className?: string }) {
 // ── Main component ─────────────────────────────────────────────────────────
 
 export default function ByCodebasePage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [entries,    setEntries]    = useState<MemoryEntry[]>([]);
   const [loading,    setLoading]    = useState(true);
   const [syncState,  setSyncState]  = useState<SyncState>("idle");
@@ -76,6 +78,7 @@ export default function ByCodebasePage() {
   const [lastResult, setLastResult] = useState<FullSyncResult | null>(null);
 
   const unlistenRef = useRef<(() => void) | null>(null);
+  const codebaseFilter = searchParams.get("codebase");
 
   const loadEntries = useCallback(() => {
     setLoading(true);
@@ -124,7 +127,11 @@ export default function ByCodebasePage() {
 
   // ── Derived state ─────────────────────────────────────────────────────────
 
-  const grouped = entries.reduce<Record<string, number>>((acc, e) => {
+  const filteredEntries = codebaseFilter
+    ? entries.filter((entry) => entry.codebase === codebaseFilter)
+    : entries;
+
+  const grouped = filteredEntries.reduce<Record<string, number>>((acc, e) => {
     const key = e.codebase || "(unknown)";
     acc[key] = (acc[key] ?? 0) + 1;
     return acc;
@@ -143,22 +150,36 @@ export default function ByCodebasePage() {
       <div className="flex items-start justify-between mb-6">
         <div>
           <h1 className="text-lg font-semibold text-zinc-100 mb-1">By Codebase</h1>
-          <p className="text-[13px] text-zinc-500">Memory entries grouped by repository.</p>
+          <p className="text-[13px] text-zinc-500">
+            {codebaseFilter
+              ? `Memory entries filtered to ${codebaseFilter}.`
+              : "Memory entries grouped by repository."}
+          </p>
         </div>
 
-        <button
-          onClick={() => startSync(null)}
-          disabled={isRunning}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium
-                     bg-violet-600 hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed
-                     text-white transition-colors shrink-0"
-        >
-          {isRunning && syncFilter === null
-            ? <SpinnerIcon />
-            : <SyncIcon />
-          }
-          Full Sync All
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {codebaseFilter && (
+            <button
+              onClick={() => setSearchParams({})}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-surface-2 border border-border text-zinc-300 hover:text-zinc-100 hover:bg-surface-3 transition-colors"
+            >
+              Clear Filter
+            </button>
+          )}
+          <button
+            onClick={() => startSync(codebaseFilter)}
+            disabled={isRunning}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium
+                       bg-violet-600 hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed
+                       text-white transition-colors shrink-0"
+          >
+            {isRunning && syncFilter === codebaseFilter
+              ? <SpinnerIcon />
+              : <SyncIcon />
+            }
+            {codebaseFilter ? "Sync This Codebase" : "Full Sync All"}
+          </button>
+        </div>
       </div>
 
       {/* ── Progress panel ────────────────────────────────────────────────── */}

@@ -12,11 +12,11 @@ fi
 case "$TARGET" in
   daemon|sync)
     APP_NAME="CortexDaemon.app"
-    BUILD_CMD="cargo tauri-daemon"
+    BUILD_CMD="./scripts/build_cortexdaemon_macos.sh"
     ;;
   studio)
     APP_NAME="cortex-studio.app"
-    BUILD_CMD="cargo studio"
+    BUILD_CMD="./scripts/build_cortexstudio_macos.sh"
     ;;
   *)
     echo "Unknown target: $TARGET (expected: daemon | sync | studio)"

@@ -172,9 +172,9 @@ opt-level      = 0
 # ── Unified release profile ─────────────────────────────────────────────────
 [profile.release]
 lto           = "thin"
-codegen-units = 1
+codegen-units = 16
 strip         = true
-opt-level     = 3
+opt-level     = "s"
 
 # Fast local iteration profile (use with: --profile release-fast)
 # Keeps release-like behavior but drastically reduces compile/link time.

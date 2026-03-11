@@ -553,7 +553,7 @@ export default function SettingsPage() {
             <div className="flex items-center justify-between gap-2 mb-2">
               <div>
                 <p className="text-[13px] font-medium text-zinc-200">LLM Config JSON (Network Editable)</p>
-                <p className="text-[11px] text-zinc-600">อ่าน/เขียนผ่าน API: <span className="font-mono">/api/llm-config</span></p>
+                <p className="text-[11px] text-zinc-600">Read and write via API: <span className="font-mono">/api/llm-config</span></p>
               </div>
               <div className="flex items-center gap-2">
                 <button

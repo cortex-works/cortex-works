@@ -13,8 +13,14 @@
 //   process (replacing the standalone daemon).  The `AppState` struct is
 //   already wired as Tauri managed state so every command handler can reach it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use cortex_sync::schema::SourceIde;
@@ -139,6 +145,59 @@ pub struct RulesBootstrapSettingsPayload {
     pub disabled_codebases: Vec<String>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct ToolStatPayload {
+    pub tool: String,
+    pub calls: usize,
+    pub sessions: usize,
+    pub codebases: usize,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct ToolStatsSummaryPayload {
+    pub tool_count: usize,
+    pub total_calls: usize,
+    pub total_sessions: usize,
+    pub total_codebases: usize,
+    pub stats: Vec<ToolStatPayload>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct SystemBundleMetadata {
+    pub memory_entries: usize,
+    pub topic_entries: usize,
+    pub tracked_codebases: usize,
+    pub rules: usize,
+    pub code_index_projects: usize,
+    pub tools: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct SystemBundleManifest {
+    pub version: String,
+    pub exported_at: String,
+    pub llm_config_location: Option<String>,
+    pub included_files: Vec<String>,
+    pub metadata: SystemBundleMetadata,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct SystemExportResultPayload {
+    pub cancelled: bool,
+    pub bundle_path: Option<String>,
+    pub manifest: Option<SystemBundleManifest>,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct SystemImportResultPayload {
+    pub cancelled: bool,
+    pub bundle_path: Option<String>,
+    pub backup_path: Option<String>,
+    pub restored_files: Vec<String>,
+    pub manifest: Option<SystemBundleManifest>,
+}
+
 #[derive(serde::Deserialize)]
 struct ExternalSyncState {
     running: bool,
@@ -152,6 +211,264 @@ fn read_external_sync_state() -> Option<bool> {
     let raw = std::fs::read_to_string(path).ok()?;
     let state: ExternalSyncState = serde_json::from_str(&raw).ok()?;
     Some(state.running)
+}
+
+fn cortexast_dir() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+        .join(".cortexast")
+}
+
+fn cortex_data_dir() -> PathBuf {
+    cortexast_dir().join("data")
+}
+
+fn memory_journal_path() -> PathBuf {
+    cortexast_dir().join("global_memory.jsonl")
+}
+
+fn topics_journal_path() -> PathBuf {
+    cortexast_dir().join("global_topics.jsonl")
+}
+
+fn tracked_codebases_config_path() -> PathBuf {
+    cortexast_dir().join("tracked_codebases.json")
+}
+
+fn lance_snapshot_path() -> PathBuf {
+    cortex_data_dir().join("cortex_lance")
+}
+
+fn import_backup_root() -> PathBuf {
+    cortexast_dir().join("import-backups")
+}
+
+fn read_text_or_default(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_json_file<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    let data = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(path, data).map_err(|e| e.to_string())
+}
+
+fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), String> {
+    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if file_type.is_dir() {
+            copy_dir_all(&source_path, &destination_path)?;
+        } else {
+            ensure_parent_dir(&destination_path)?;
+            fs::copy(&source_path, &destination_path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn backup_existing_path(target: &Path, backup_root: &Path, label: &str) -> Result<(), String> {
+    if !target.exists() {
+        return Ok(());
+    }
+
+    let backup_target = backup_root.join(label);
+    if backup_target.exists() {
+        if backup_target.is_dir() {
+            fs::remove_dir_all(&backup_target).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(&backup_target).map_err(|e| e.to_string())?;
+        }
+    }
+
+    ensure_parent_dir(&backup_target)?;
+    fs::rename(target, &backup_target).map_err(|e| e.to_string())
+}
+
+fn write_string_file(path: &Path, content: &str) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    fs::write(path, content).map_err(|e| e.to_string())
+}
+
+fn load_memory_entries() -> Vec<cortex_sync::schema::MemoryEntry> {
+    read_text_or_default(&memory_journal_path())
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<cortex_sync::schema::MemoryEntry>(line).ok())
+        .collect()
+}
+
+fn load_topic_entries() -> Vec<cortex_sync::schema::TopicEntry> {
+    read_text_or_default(&topics_journal_path())
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<cortex_sync::schema::TopicEntry>(line).ok())
+        .collect()
+}
+
+fn tool_stats_from_entries(entries: &[cortex_sync::schema::MemoryEntry]) -> ToolStatsSummaryPayload {
+    #[derive(Default)]
+    struct Accumulator {
+        calls: usize,
+        sessions: HashSet<String>,
+        codebases: HashSet<String>,
+        last_used_at: Option<DateTime<Utc>>,
+    }
+
+    let mut stats: HashMap<String, Accumulator> = HashMap::new();
+    let mut total_calls = 0usize;
+    let mut total_sessions: HashSet<String> = HashSet::new();
+    let mut total_codebases: HashSet<String> = HashSet::new();
+
+    for entry in entries {
+        if entry.tool_calls.is_empty() {
+            continue;
+        }
+        total_sessions.insert(entry.session_id.to_string());
+        if !entry.project_path.trim().is_empty() {
+            total_codebases.insert(entry.project_path.clone());
+        }
+
+        for tool in &entry.tool_calls {
+            if tool.trim().is_empty() {
+                continue;
+            }
+            total_calls += 1;
+            let acc = stats.entry(tool.clone()).or_default();
+            acc.calls += 1;
+            acc.sessions.insert(entry.session_id.to_string());
+            if !entry.project_path.trim().is_empty() {
+                acc.codebases.insert(entry.project_path.clone());
+            }
+            match acc.last_used_at {
+                Some(prev) if entry.timestamp <= prev => {}
+                _ => acc.last_used_at = Some(entry.timestamp),
+            }
+        }
+    }
+
+    let mut flattened: Vec<ToolStatPayload> = stats
+        .into_iter()
+        .map(|(tool, acc)| ToolStatPayload {
+            tool,
+            calls: acc.calls,
+            sessions: acc.sessions.len(),
+            codebases: acc.codebases.len(),
+            last_used_at: acc.last_used_at.map(|ts| ts.to_rfc3339()),
+        })
+        .collect();
+
+    flattened.sort_by(|a, b| {
+        b.calls
+            .cmp(&a.calls)
+            .then_with(|| b.sessions.cmp(&a.sessions))
+            .then_with(|| a.tool.cmp(&b.tool))
+    });
+
+    ToolStatsSummaryPayload {
+        tool_count: flattened.len(),
+        total_calls,
+        total_sessions: total_sessions.len(),
+        total_codebases: total_codebases.len(),
+        stats: flattened,
+    }
+}
+
+fn import_memories_from_jsonl(jsonl_content: &str) -> Result<ImportResultPayload, String> {
+    let journal_path = memory_journal_path();
+    let existing = cortex_sync::full_sync::load_existing_session_ids(&journal_path);
+
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    let mut errors = 0usize;
+    let mut new_lines: Vec<String> = Vec::new();
+
+    for line in jsonl_content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<cortex_sync::schema::MemoryEntry>(trimmed) {
+            Ok(entry) => {
+                if existing.contains(&entry.session_id.to_string()) {
+                    skipped += 1;
+                } else if let Ok(serialized) = serde_json::to_string(&entry) {
+                    new_lines.push(serialized);
+                    imported += 1;
+                } else {
+                    errors += 1;
+                }
+            }
+            Err(_) => errors += 1,
+        }
+    }
+
+    if !new_lines.is_empty() {
+        ensure_parent_dir(&journal_path)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&journal_path)
+            .map_err(|e| e.to_string())?;
+        for line in &new_lines {
+            writeln!(file, "{line}").map_err(|e| e.to_string())?;
+        }
+    }
+
+    Ok(ImportResultPayload {
+        imported,
+        skipped,
+        errors,
+    })
+}
+
+fn llm_config_paths() -> (PathBuf, PathBuf) {
+    let local = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".cortex_llm_config.json");
+    let global = std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".cortex")
+        .join("llm_config.json");
+    (local, global)
+}
+
+fn select_llm_config_path(write_target: Option<&str>) -> PathBuf {
+    let (local, global) = llm_config_paths();
+    match write_target.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(target) if target == "local" => local,
+        Some(target) if target == "global" => global,
+        _ => {
+            if local.exists() {
+                local
+            } else {
+                global
+            }
+        }
+    }
+}
+
+fn current_llm_config_location(path: &Path) -> Option<String> {
+    let (local, global) = llm_config_paths();
+    if path == local {
+        Some("local".to_string())
+    } else if path == global {
+        Some("global".to_string())
+    } else {
+        None
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -339,10 +656,7 @@ fn list_syncable_codebases() -> Vec<CodebaseInfoPayload> {
 /// browser download with no filesystem permission needed.
 #[tauri::command]
 fn export_memories(codebase_filter: Option<String>) -> Result<String, String> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let path = std::path::PathBuf::from(&home).join(".cortexast/global_memory.jsonl");
-
-    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    let content = read_text_or_default(&memory_journal_path());
 
     if let Some(filter) = codebase_filter {
         let filtered = content
@@ -374,51 +688,7 @@ fn export_memories(codebase_filter: Option<String>) -> Result<String, String> {
 /// `session_id` already exists in the journal are silently skipped.
 #[tauri::command]
 fn import_memories(jsonl_content: String) -> Result<ImportResultPayload, String> {
-    use std::io::Write;
-
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let journal_path = std::path::PathBuf::from(&home).join(".cortexast/global_memory.jsonl");
-
-    let existing = cortex_sync::full_sync::load_existing_session_ids(&journal_path);
-
-    let mut imported = 0usize;
-    let mut skipped  = 0usize;
-    let mut errors   = 0usize;
-    let mut new_lines: Vec<String> = Vec::new();
-
-    for line in jsonl_content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() { continue; }
-        match serde_json::from_str::<cortex_sync::schema::MemoryEntry>(trimmed) {
-            Ok(entry) => {
-                if existing.contains(&entry.session_id.to_string()) {
-                    skipped += 1;
-                } else if let Ok(serialized) = serde_json::to_string(&entry) {
-                    new_lines.push(serialized);
-                    imported += 1;
-                } else {
-                    errors += 1;
-                }
-            }
-            Err(_) => { errors += 1; }
-        }
-    }
-
-    if !new_lines.is_empty() {
-        // Ensure the directory exists
-        if let Some(parent) = journal_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .create(true).append(true)
-            .open(&journal_path)
-            .map_err(|e| e.to_string())?;
-        for line in &new_lines {
-            writeln!(file, "{}", line).map_err(|e| e.to_string())?;
-        }
-    }
-
-    Ok(ImportResultPayload { imported, skipped, errors })
+    import_memories_from_jsonl(&jsonl_content)
 }
 
 /// Compile and push the rules to the project's .cursorrules/etc file
@@ -892,6 +1162,12 @@ fn get_memory_timeline(limit: Option<usize>) -> Vec<FrontendEntry> {
         .collect()
 }
 
+#[tauri::command]
+fn get_tool_stats() -> ToolStatsSummaryPayload {
+    let entries = load_memory_entries();
+    tool_stats_from_entries(&entries)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Code Index commands
 // ─────────────────────────────────────────────────────────────────────────────
@@ -960,6 +1236,229 @@ fn search_code_symbols(
         kind:         r.kind,
     })
     .collect()
+}
+
+#[tauri::command]
+fn export_system_bundle() -> Result<SystemExportResultPayload, String> {
+    let Some(destination_root) = rfd::FileDialog::new()
+        .set_title("Choose a destination for the Cortex Studio export")
+        .pick_folder()
+    else {
+        return Ok(SystemExportResultPayload {
+            cancelled: true,
+            bundle_path: None,
+            manifest: None,
+        });
+    };
+
+    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let bundle_dir = destination_root.join(format!("cortex-studio-export-{timestamp}"));
+    fs::create_dir_all(&bundle_dir).map_err(|e| e.to_string())?;
+
+    let metadata_dir = bundle_dir.join("metadata");
+    fs::create_dir_all(&metadata_dir).map_err(|e| e.to_string())?;
+
+    let memory_entries = load_memory_entries();
+    let topic_entries = load_topic_entries();
+    let tracked_codebases = cortex_sync::api::read_tracked_codebases();
+    let tool_stats = tool_stats_from_entries(&memory_entries);
+    let code_index_stats = get_code_index_stats();
+    let codebase_snapshots = get_codebase_sync_snapshot();
+    let project_map = get_project_map()?;
+    let rules = cortex_db::LanceDb::open_default_sync()
+        .ok()
+        .and_then(|db| cortex_db::rules_store::list_all_rules(&db).ok())
+        .unwrap_or_default();
+
+    let mut included_files = Vec::new();
+
+    let memory_path = memory_journal_path();
+    if memory_path.exists() {
+        fs::copy(&memory_path, bundle_dir.join("global_memory.jsonl")).map_err(|e| e.to_string())?;
+        included_files.push("global_memory.jsonl".to_string());
+    }
+
+    let topics_path = topics_journal_path();
+    if topics_path.exists() {
+        fs::copy(&topics_path, bundle_dir.join("global_topics.jsonl")).map_err(|e| e.to_string())?;
+        included_files.push("global_topics.jsonl".to_string());
+    }
+
+    write_json_file(&bundle_dir.join("tracked_codebases.json"), &tracked_codebases)?;
+    included_files.push("tracked_codebases.json".to_string());
+
+    write_json_file(
+        &bundle_dir.join("rules_bootstrap_settings.json"),
+        &cortex_sync::bootstrapper::read_settings(),
+    )?;
+    included_files.push("rules_bootstrap_settings.json".to_string());
+
+    write_string_file(
+        &bundle_dir.join("default_sync_rules.md"),
+        &get_default_sync_rules(),
+    )?;
+    included_files.push("default_sync_rules.md".to_string());
+
+    let llm_config_path = select_llm_config_path(None);
+    let llm_config_location = current_llm_config_location(&llm_config_path);
+    if llm_config_path.exists() {
+        fs::copy(&llm_config_path, bundle_dir.join("llm_config.json")).map_err(|e| e.to_string())?;
+        included_files.push("llm_config.json".to_string());
+    }
+
+    let lance_path = lance_snapshot_path();
+    if lance_path.exists() {
+        copy_dir_all(&lance_path, &bundle_dir.join("data").join("cortex_lance"))?;
+        included_files.push("data/cortex_lance".to_string());
+    }
+
+    write_json_file(&metadata_dir.join("project_map.json"), &project_map)?;
+    write_json_file(&metadata_dir.join("code_index_stats.json"), &code_index_stats)?;
+    write_json_file(&metadata_dir.join("codebase_snapshots.json"), &codebase_snapshots)?;
+    write_json_file(&metadata_dir.join("tool_stats.json"), &tool_stats)?;
+    write_json_file(&metadata_dir.join("rules.json"), &rules)?;
+    included_files.push("metadata/project_map.json".to_string());
+    included_files.push("metadata/code_index_stats.json".to_string());
+    included_files.push("metadata/codebase_snapshots.json".to_string());
+    included_files.push("metadata/tool_stats.json".to_string());
+    included_files.push("metadata/rules.json".to_string());
+
+    let manifest = SystemBundleManifest {
+        version: "1".to_string(),
+        exported_at: chrono::Utc::now().to_rfc3339(),
+        llm_config_location,
+        included_files,
+        metadata: SystemBundleMetadata {
+            memory_entries: memory_entries.len(),
+            topic_entries: topic_entries.len(),
+            tracked_codebases: tracked_codebases.len(),
+            rules: rules.len(),
+            code_index_projects: code_index_stats.len(),
+            tools: tool_stats.tool_count,
+        },
+    };
+
+    write_json_file(&bundle_dir.join("manifest.json"), &manifest)?;
+
+    Ok(SystemExportResultPayload {
+        cancelled: false,
+        bundle_path: Some(bundle_dir.display().to_string()),
+        manifest: Some(manifest),
+    })
+}
+
+#[tauri::command]
+fn import_system_bundle() -> Result<SystemImportResultPayload, String> {
+    let Some(bundle_dir) = rfd::FileDialog::new()
+        .set_title("Choose a Cortex Studio export folder to import")
+        .pick_folder()
+    else {
+        return Ok(SystemImportResultPayload {
+            cancelled: true,
+            bundle_path: None,
+            backup_path: None,
+            restored_files: vec![],
+            manifest: None,
+        });
+    };
+
+    let manifest_path = bundle_dir.join("manifest.json");
+    let manifest: SystemBundleManifest = serde_json::from_str(&read_text_or_default(&manifest_path))
+        .map_err(|e| format!("invalid manifest.json: {e}"))?;
+
+    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let backup_root = import_backup_root().join(format!("restore-{timestamp}"));
+    fs::create_dir_all(&backup_root).map_err(|e| e.to_string())?;
+
+    let mut restored_files = Vec::new();
+
+    let restore_file = |source: PathBuf,
+                        target: PathBuf,
+                        label: &str,
+                        restored_files: &mut Vec<String>,
+                        backup_root: &Path|
+     -> Result<(), String> {
+        if !source.exists() {
+            return Ok(());
+        }
+        backup_existing_path(&target, backup_root, label)?;
+        ensure_parent_dir(&target)?;
+        fs::copy(&source, &target).map_err(|e| e.to_string())?;
+        restored_files.push(label.to_string());
+        Ok(())
+    };
+
+    restore_file(
+        bundle_dir.join("global_memory.jsonl"),
+        memory_journal_path(),
+        "global_memory.jsonl",
+        &mut restored_files,
+        &backup_root,
+    )?;
+    restore_file(
+        bundle_dir.join("global_topics.jsonl"),
+        topics_journal_path(),
+        "global_topics.jsonl",
+        &mut restored_files,
+        &backup_root,
+    )?;
+    restore_file(
+        bundle_dir.join("tracked_codebases.json"),
+        tracked_codebases_config_path(),
+        "tracked_codebases.json",
+        &mut restored_files,
+        &backup_root,
+    )?;
+    restore_file(
+        bundle_dir.join("rules_bootstrap_settings.json"),
+        cortex_sync::bootstrapper::settings_path(),
+        "rules_bootstrap_settings.json",
+        &mut restored_files,
+        &backup_root,
+    )?;
+
+    let rules_source = bundle_dir.join("default_sync_rules.md");
+    if rules_source.exists() {
+        write_string_file(&backup_root.join("default_sync_rules.md"), &get_default_sync_rules())?;
+        let restored_rules = read_text_or_default(&rules_source);
+        let trimmed = restored_rules.trim();
+        let final_content = if trimmed.contains("# 🚨 CORTEX SYSTEM BOOTSTRAP") {
+            trimmed.to_string()
+        } else {
+            format!("# 🚨 CORTEX SYSTEM BOOTSTRAP\n{trimmed}")
+        };
+        cortex_sync::bootstrapper::write_bootstrap_payload(&final_content).map_err(|e| e.to_string())?;
+        restored_files.push("default_sync_rules.md".to_string());
+    }
+
+    let llm_config_source = bundle_dir.join("llm_config.json");
+    if llm_config_source.exists() {
+        let target = select_llm_config_path(manifest.llm_config_location.as_deref());
+        let backup_label = match manifest.llm_config_location.as_deref() {
+            Some("local") => "local_llm_config.json",
+            _ => "global_llm_config.json",
+        };
+        backup_existing_path(&target, &backup_root, backup_label)?;
+        ensure_parent_dir(&target)?;
+        fs::copy(&llm_config_source, &target).map_err(|e| e.to_string())?;
+        restored_files.push("llm_config.json".to_string());
+    }
+
+    let bundle_lance = bundle_dir.join("data").join("cortex_lance");
+    if bundle_lance.exists() {
+        let target = lance_snapshot_path();
+        backup_existing_path(&target, &backup_root, "data/cortex_lance")?;
+        copy_dir_all(&bundle_lance, &target)?;
+        restored_files.push("data/cortex_lance".to_string());
+    }
+
+    Ok(SystemImportResultPayload {
+        cancelled: false,
+        bundle_path: Some(bundle_dir.display().to_string()),
+        backup_path: Some(backup_root.display().to_string()),
+        restored_files,
+        manifest: Some(manifest),
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1041,8 +1540,11 @@ fn main() {
             optimize_rule_to_json,
             get_project_map,
             get_memory_timeline,
+            get_tool_stats,
             get_code_index_stats,
             search_code_symbols,
+            export_system_bundle,
+            import_system_bundle,
             list_agent_rules,
             create_agent_rule,
             delete_agent_rule,

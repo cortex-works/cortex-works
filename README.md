@@ -101,6 +101,8 @@ cargo tauri-sync              # backward-compat alias, same thing
 ./scripts/setup_macos_apps.sh
 ```
 
+`build_cortexstudio_macos.sh` now bootstraps frontend dependencies automatically with `bun install --frozen-lockfile` or `npm ci` when `tsc` is not present yet.
+
 Bundle output:
 - `target/release/bundle/macos/CortexDaemon.app`
 - `target/release/bundle/dmg/CortexDaemon_<version>_aarch64.dmg`
@@ -177,7 +179,7 @@ Add a `proxy` block in `.cortex_llm_config.json` (project-local) or `~/.cortex/l
 
 - `proxy_timeout_secs`: timeout for local compression/decompression
 - `proxy_max_local_tokens`: local LLM completion cap
-- `proxy_reverse_decompression_enabled`: enable/disable Robot→Thai translation
+- `proxy_reverse_decompression_enabled`: enable/disable Robot→natural-language translation
 - `proxy_max_cloud_buffer_chars`: bypass local decompression when cloud output is too long
 
 ---
@@ -342,7 +344,7 @@ Restart the MCP worker to load a newly built binary. Worker exits 42 → supervi
 Compress verbose or non-English prompts to dense Robot Language via the local LLM.
 
 #### `cortex_respond`
-Deliver final answer to user via local LLM translation (Robot Language → Thai/natural language). Direct chat output bypasses this and is a system failure.
+Deliver final answer to user via local LLM translation (Robot Language → natural language). Direct chat output bypasses this and is a system failure.
 
 ---
 
@@ -499,6 +501,7 @@ cortex-works/
 - **Rust** nightly (1.85+) — `rustup update nightly`
 - **macOS** ARM64 (primary) / Linux x86_64 (supported)
 - **lld@20** (macOS) for fast linking — `brew install lld@20`
+- **mold** (Linux) for faster linking — install `mold` from your distro package manager
 - No external runtime dependencies — SQLite and LanceDB are statically linked
 
 ---

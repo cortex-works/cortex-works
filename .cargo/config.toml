@@ -1,12 +1,20 @@
 [build]
 rustc-wrapper = "/opt/homebrew/bin/sccache"
 
-# Use lld (LLVM linker) on macOS — ld64.lld is 2-5x faster than Apple ld for large Rust workspaces.
+# Use lld (LLVM linker) on macOS — ld64.lld is much faster than Apple ld for large Rust workspaces.
 # Requires: brew install lld@20
-# macOS Developer Tools tip: add Terminal to System Settings → Privacy & Security → Developer Tools
-# to prevent XProtect from scanning each new binary (fixes the 10-min final link step).
+# macOS Developer Tools tip: add Terminal to System Settings -> Privacy & Security -> Developer Tools
+# to prevent XProtect from scanning each new binary (fixes the long final link step).
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "link-arg=-fuse-ld=/opt/homebrew/opt/lld@20/bin/ld64.lld"]
+
+# Use mold on Linux builds where it is supported. This keeps macOS on ld64.lld,
+# while Linux targets get the faster mold linker automatically.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
 [alias]
 # Fast local build helpers
