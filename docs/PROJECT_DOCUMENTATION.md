@@ -72,6 +72,76 @@ cargo build --release -p cortex-mcp
 cargo build --release -p cortex-proxy
 ```
 
+## Cross-platform release strategy
+
+The repository now separates release packaging into two tracks:
+
+- CLI track: `scripts/release.sh` cross-compiles and packages `cortex-mcp` and `cortex-proxy` from a macOS host.
+- Desktop track: `apps/cortex-daemon` and `apps/cortex-studio` are built natively on the target OS because Tauri packaging depends on local platform toolchains and system libraries.
+
+The release script packages these CLI targets:
+
+- `aarch64-apple-darwin`
+- `x86_64-apple-darwin`
+- `x86_64-unknown-linux-gnu`
+- `x86_64-pc-windows-gnullvm`
+
+Artifacts are emitted under `dist/` as `.tar.gz` for macOS/Linux and `.zip` for Windows.
+
+## Cross-Platform Build Guide
+
+### CLI binaries
+
+End users can either download the packaged release archives or build locally:
+
+```bash
+cargo build --release -p cortex-mcp
+cargo build --release -p cortex-proxy
+```
+
+### Desktop apps
+
+Desktop packaging remains native-per-OS.
+
+Windows prerequisites:
+- Microsoft C++ Build Tools / Visual Studio Build Tools
+- Microsoft Edge WebView2 Runtime
+- Node.js and npm for Studio
+
+Ubuntu / Linux prerequisites:
+
+```bash
+sudo apt update
+sudo apt install -y \
+        libwebkit2gtk-4.0-dev \
+        build-essential \
+        curl \
+        wget \
+        file \
+        libssl-dev \
+        libgtk-3-dev \
+        libayatana-appindicator3-dev \
+        librsvg2-dev
+```
+
+Desktop workflows:
+
+```bash
+./scripts/build_daemon.sh
+./scripts/build_studio.sh
+```
+
+Direct per-app builds:
+
+```bash
+cd apps/cortex-daemon
+cargo tauri build
+
+cd ../cortex-studio
+npm install
+npm run tauri build
+```
+
 Desktop workflows:
 
 ```bash
