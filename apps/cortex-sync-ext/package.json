@@ -2,7 +2,7 @@
     "name": "cortex-antigravity-bridge",
     "displayName": "cortex-sync Bridge",
     "description": "The IDE Bridge for VS Code Copilot and Claude Code, bridging your IDE state into CortexSync.",
-    "version": "0.3.0-alpha",
+    "version": "0.4.0-alpha",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
