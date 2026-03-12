@@ -321,21 +321,44 @@ fn read_brain_session(
     sticky_project_path: Option<&str>,
 ) -> Option<BrainSession> {
     let session_id = brain_dir.file_name()?.to_string_lossy().to_string();
-    let task_meta = read_metadata(&brain_dir.join("task.md.metadata.json"))?;
-    let raw_intent = task_meta
-        .summary
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Antigravity session".to_string());
+
+    // intent: try task.md.metadata.json first, then implementation_plan, then
+    // walkthrough — so sessions that only have an implementation_plan (no task.md)
+    // are still captured rather than silently skipped.
+    let raw_intent =
+        read_metadata(&brain_dir.join("task.md.metadata.json"))
+            .and_then(|m| m.summary.filter(|s| !s.is_empty()))
+            .or_else(|| {
+                read_metadata(&brain_dir.join("implementation_plan.md.metadata.json"))
+                    .and_then(|m| m.summary.filter(|s| !s.is_empty()))
+            })
+            .or_else(|| {
+                read_metadata(&brain_dir.join("walkthrough.md.metadata.json"))
+                    .and_then(|m| m.summary.filter(|s| !s.is_empty()))
+            })
+            .unwrap_or_else(|| "Antigravity session".to_string());
 
     // Preserve the best intent: if the new value looks generic and we have a
     // richer sticky intent from a previous read, keep the sticky one.
-    // If neither is available, fall back to the H1 heading of task.md.
+    // If neither is available, fall back to the H1 heading of task.md or
+    // implementation_plan.md.
     let intent = if is_generic_intent(&raw_intent) {
         sticky_intent
             .map(|s| s.to_string())
             .or_else(|| {
                 // Extract first Markdown H1 heading from task.md as a meaningful fallback.
                 std::fs::read_to_string(brain_dir.join("task.md"))
+                    .ok()
+                    .and_then(|c| {
+                        c.lines()
+                            .find(|l| l.starts_with("# ") && l.len() > 3)
+                            .map(|l| l[2..].trim().to_string())
+                            .filter(|t| !t.is_empty() && !is_generic_intent(t))
+                    })
+            })
+            .or_else(|| {
+                // Also try implementation_plan.md H1 if task.md has no heading.
+                std::fs::read_to_string(brain_dir.join("implementation_plan.md"))
                     .ok()
                     .and_then(|c| {
                         c.lines()
