@@ -197,6 +197,44 @@ macOS can use the same root scripts:
 ./scripts/install_app.sh studio
 ```
 
+### 🚀 New Unified Script Framework
+
+To simplify builds and installations across the entire workspace, we've introduced a structured
+collection of helper scripts under the `scripts/` directory. They are categorized by purpose and
+platform and can be used individually or via convenience wrappers.
+
+#### Categories
+
+1. **build/** – Build binaries, apps, and extensions.
+2. **install/** – Install built artifacts (apps, extensions, tools) onto the host OS or IDEs.
+3. **release/** – Packaging and prerelease helpers for publishing crates, apps, and marketplace
+   artifacts.
+4. **check/** – Audit and sanity‑check scripts that verify coverage and OS support.
+
+Each of the top‑level directories contains cross‑platform variants for macOS, Windows, and Linux
+where applicable (`_mac`, `_windows`, `_linux`). A common utility library
+(`scripts/common.sh`) exposes shared functions used by all helpers.
+
+#### Key Convenience Scripts
+
+- `./scripts/build_all.sh` – compile every crate, desktop app, and extension in one go.
+  Useful for CI or a full smoke test on a fresh checkout.
+- `./scripts/install_all_apps.sh` – deploy both Tauri apps (`daemon` and `studio`) for the
+  current OS. Relies on per‑OS installers where available.
+- `./scripts/install_all_extensions.sh` – automatically detects installed IDEs (VS Code,
+  VS Code Web, GitHub Codespaces, etc.) and installs both VSIX extensions using `vsce`.
+- `./scripts/check_script_matrix.sh` – prints a table of which scripts exist for each module and
+  OS; executed via `./scripts/audit.sh` in CI.
+
+> 📝 All scripts are POSIX‑compliant and should work with `bash` on macOS, Linux, and Windows
+> (Git Bash/WSL) without modification. They are executable out of the box (`chmod +x
+> scripts/*`).
+
+For full details see the comments at the top of each helper file and the `scripts/README.md`
+(in the repo root) which mirrors this section.
+
+---
+
 The Studio script will bootstrap frontend dependencies automatically when needed.
 
 ## Desktop scripts
