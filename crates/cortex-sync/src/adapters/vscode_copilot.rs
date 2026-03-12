@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -141,30 +141,15 @@ fn compute_hash(intent: &str, decision: &str) -> String {
 // Path utilities
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Returns `~/Library/Application Support/Code/User/workspaceStorage` on macOS.
-/// Falls back to the Linux XDG path on other platforms.
+/// Returns the VS Code `workspaceStorage` root for the current OS.
+///
+/// | OS | Path |
+/// |----|------|
+/// | macOS | `~/Library/Application Support/Code/User/workspaceStorage` |
+/// | Linux | `~/.config/Code/User/workspaceStorage` |
+/// | Windows | `%APPDATA%\Code\User\workspaceStorage` |
 pub fn vscode_workspace_storage_root() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("cannot resolve $HOME")?;
-
-    #[cfg(target_os = "macos")]
-    let root = home
-        .join("Library")
-        .join("Application Support")
-        .join("Code")
-        .join("User")
-        .join("workspaceStorage");
-
-    #[cfg(target_os = "linux")]
-    let root = home
-        .join(".config")
-        .join("Code")
-        .join("User")
-        .join("workspaceStorage");
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let root = home.join(".vscode").join("workspaceStorage");
-
-    Ok(root)
+    crate::platform::workspace_storage_root(crate::platform::IdeApp::VsCode)
 }
 
 /// Read `workspace.json` inside a workspaceStorage directory and return the

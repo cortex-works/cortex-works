@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -122,9 +122,11 @@ fn save_state(states: &HashMap<String, SessionState>) {
 
 /// Returns `~/.gemini/antigravity/brain` — the directory that contains one
 /// sub-directory per Antigravity chat session.
+///
+/// This path is platform-independent (Antigravity is CLI-first and always
+/// writes to `~/.gemini/` on all operating systems).
 pub fn antigravity_brain_root() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("cannot resolve $HOME")?;
-    Ok(home.join(".gemini").join("antigravity").join("brain"))
+    crate::platform::antigravity_brain_root()
 }
 
 #[inline]

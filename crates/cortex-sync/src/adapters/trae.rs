@@ -80,20 +80,15 @@ fn save_trae_state(state: &HashMap<String, usize>) {
 // Path utilities
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Returns `~/Library/Application Support/Trae/User/workspaceStorage` on macOS.
+/// Returns the Trae `workspaceStorage` root for the current OS.
+///
+/// | OS | Path |
+/// |----|------|
+/// | macOS | `~/Library/Application Support/Trae/User/workspaceStorage` |
+/// | Linux | `~/.config/Trae/User/workspaceStorage` |
+/// | Windows | `%APPDATA%\Trae\User\workspaceStorage` |
 fn trae_workspace_storage_root() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("cannot resolve $HOME")?;
-
-    #[cfg(target_os = "macos")]
-    let root = home.join("Library/Application Support/Trae/User/workspaceStorage");
-
-    #[cfg(target_os = "linux")]
-    let root = home.join(".config/Trae/User/workspaceStorage");
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let root = home.join(".config/Trae/User/workspaceStorage");
-
-    Ok(root)
+    crate::platform::workspace_storage_root(crate::platform::IdeApp::Trae)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

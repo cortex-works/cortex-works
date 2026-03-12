@@ -1,5 +1,5 @@
 /**
- * cortex-sync Bridge — VS Code Extension  v0.4.0-alpha
+ * cortex-sync Bridge — VS Code Extension  v0.4.1-alpha
  *
  * Captures complete AI chat sessions from three source formats and posts them
  * as single grouped entries to the cortex-sync daemon at
@@ -74,7 +74,29 @@ function saveState() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// IDE / path helpers
+// OS / Platform detection
+//
+// All IDE storage paths differ by OS. The logic below mirrors the Rust
+// crate at crates/cortex-sync/src/platform.rs — keep both in sync when
+// adding new IDEs or platforms.
+//
+// | Platform | App-support base              | Notes                        |
+// |----------|-------------------------------|------------------------------|
+// | macOS    | ~/Library/Application Support | Default for all GUI IDEs      |
+// | Linux    | $XDG_CONFIG_HOME or ~/.config | XDG Base Dir spec            |
+// | Windows  | %APPDATA%                     | ~\AppData\Roaming fallback   |
+//
+// Per-IDE workspaceStorage paths:
+// | IDE       | macOS                                         | Linux                             | Windows                    |
+// |-----------|-----------------------------------------------|-----------------------------------|----------------------------|
+// | VS Code   | ~/Library/Application Support/Code/...        | ~/.config/Code/...                | %APPDATA%\Code\...         |
+// | Windsurf  | ~/Library/Application Support/windsurf/...    | ~/.config/windsurf/...            | %APPDATA%\Windsurf\...     |
+// | Trae      | ~/Library/Application Support/Trae/...         | ~/.config/Trae/...                | %APPDATA%\Trae\...         |
+//
+// Cursor uses SQLite globalStorage (NOT chatSessions JSONL) — all platforms
+// follow the same layout under <app-support-base>/Cursor/User/globalStorage/.
+//
+// Antigravity stores in ~/.gemini/antigravity/brain/ on ALL platforms.
 // ─────────────────────────────────────────────────────────────────────────────
 
 function detectIde() {
@@ -91,14 +113,38 @@ function activeWorkspacePath() {
     return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
 }
 
+/**
+ * Returns the OS-specific "application support" base directory.
+ *   macOS   → ~/Library/Application Support
+ *   Linux   → $XDG_CONFIG_HOME (if absolute) else ~/.config
+ *   Windows → %APPDATA% else ~/AppData/Roaming
+ */
 function appSupportBase() {
     if (process.platform === 'darwin') {
         return path.join(os.homedir(), 'Library', 'Application Support');
     }
     if (process.platform === 'linux') {
+        const xdg = process.env.XDG_CONFIG_HOME;
+        if (xdg && path.isAbsolute(xdg)) return xdg;
         return path.join(os.homedir(), '.config');
     }
-    return process.env.APPDATA || os.homedir();
+    // Windows
+    return process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+}
+
+/**
+ * Returns the app directory name for a given IDE under appSupportBase().
+ * Windsurf uses lowercase on macOS/Linux and title-case on Windows
+ * (matching the installer's casing).
+ */
+function ideAppDirName(ide) {
+    switch (ide) {
+        case 'vscode':    return 'Code';
+        case 'cursor':    return 'Cursor';
+        case 'windsurf':  return process.platform === 'win32' ? 'Windsurf' : 'windsurf';
+        case 'trae':      return 'Trae';
+        default:          return ide;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -153,9 +199,9 @@ function workspaceStorageRoots() {
     // NOTE: Cursor does NOT store chatSessions JSONL — handled by Source 2.
     // NOTE: Antigravity stores in brain dir — handled by Source 3.
     return [
-        { ide: 'vscode',   app: 'Code' },
-        { ide: 'windsurf', app: 'Windsurf' },
-        { ide: 'trae',     app: 'Trae' },
+        { ide: 'vscode',   app: ideAppDirName('vscode') },
+        { ide: 'windsurf', app: ideAppDirName('windsurf') },
+        { ide: 'trae',     app: ideAppDirName('trae') },
     ]
         .map(({ ide, app }) => ({
             ide,
@@ -320,7 +366,7 @@ function registerJsonlWatchers(context) {
 
 function cursorDbPath() {
     return path.join(
-        appSupportBase(), 'Cursor', 'User', 'globalStorage', 'state.vscdb'
+        appSupportBase(), ideAppDirName('cursor'), 'User', 'globalStorage', 'state.vscdb'
     );
 }
 

@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -141,31 +141,18 @@ fn compute_hash(intent: &str, decision: &str) -> String {
 // Path utilities
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Returns `~/Library/Application Support/windsurf/workspaceStorage` on macOS.
-/// Falls back to the Linux XDG path on other platforms.
+/// Returns the Windsurf `workspaceStorage` root for the current OS.
+///
+/// | OS | Path |
+/// |----|------|
+/// | macOS | `~/Library/Application Support/windsurf/User/workspaceStorage` |
+/// | Linux | `~/.config/windsurf/User/workspaceStorage` |
+/// | Windows | `%APPDATA%\Windsurf\User\workspaceStorage` |
+///
+/// Note: Windsurf uses lowercase `windsurf` on macOS/Linux and title-case
+/// `Windsurf` on Windows — this is handled by `platform::app_dir_name`.
 pub fn default_storage_root() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("cannot resolve $HOME")?;
-
-    #[cfg(target_os = "macos")]
-    let root = home
-        .join("Library")
-        .join("Application Support")
-        .join("windsurf")
-        .join("workspaceStorage");
-
-    #[cfg(target_os = "linux")]
-    let root = home
-        .join(".config")
-        .join("windsurf")
-        .join("workspaceStorage");
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let root = home
-        .join(".codeium")
-        .join("windsurf")
-        .join("workspaceStorage");
-
-    Ok(root)
+    crate::platform::workspace_storage_root(crate::platform::IdeApp::Windsurf)
 }
 
 /// Read `workspace.json` inside a workspaceStorage directory and return the

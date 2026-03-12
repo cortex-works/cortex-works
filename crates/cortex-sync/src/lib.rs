@@ -26,6 +26,7 @@ pub mod config;
 pub mod embedder;
 pub mod full_sync;
 pub mod indexer;
+pub mod platform;
 pub mod rules_compiler;
 pub mod schema;
 pub mod settings_sync;

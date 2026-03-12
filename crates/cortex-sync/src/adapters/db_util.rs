@@ -141,11 +141,12 @@ pub fn list_workspace_dirs(base_dir: &Path) -> Vec<(std::path::PathBuf, String)>
     result
 }
 
-/// Return the path to Cursor's globalStorage state.vscdb on macOS.
+/// Return the path to Cursor's globalStorage `state.vscdb` for the current OS.
+///
+/// Delegates to [`platform::cursor_global_storage_db`] which resolves the
+/// correct path on macOS, Linux, and Windows.
 pub fn cursor_global_storage_db() -> Option<std::path::PathBuf> {
-    let home = dirs::home_dir()?;
-    let path = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
-    if path.exists() { Some(path) } else { None }
+    crate::platform::cursor_global_storage_db()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
