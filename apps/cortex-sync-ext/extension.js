@@ -1,43 +1,76 @@
 const vscode = require('vscode');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
 const http = require('http');
+const os = require('os');
 
-// Global debounce map to avoid spamming the daemon
-const sentSignatures = new Set();
-// The daemon endpoint
 const DAEMON_URL = 'http://127.0.0.1:47474/api/remember';
+const REQUEST_TIMEOUT_MS = 3000;
+const MAX_SIGNATURES = 500;
+const MAX_DECISION_LENGTH = 1000;
+const MAX_SELECTION_LENGTH = 400;
+
+const sentSignatures = new Map();
+
+function truncate(value, maxLength) {
+    if (!value) {
+        return '';
+    }
+
+    return value.length > maxLength
+        ? `${value.slice(0, maxLength)}...`
+        : value;
+}
+
+function workspacePath() {
+    return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
+}
+
+function rememberSignature(signature) {
+    if (sentSignatures.has(signature)) {
+        return false;
+    }
+
+    sentSignatures.set(signature, Date.now());
+    while (sentSignatures.size > MAX_SIGNATURES) {
+        const oldestKey = sentSignatures.keys().next().value;
+        if (!oldestKey) {
+            break;
+        }
+
+        sentSignatures.delete(oldestKey);
+    }
+
+    return true;
+}
+
+function forgetSignature(signature) {
+    sentSignatures.delete(signature);
+}
 
 function postToDaemon(payload) {
-    const sig = `${payload.source_ide}:${payload.intent}:${payload.decision}`;
-    // Simple deduplication hash
-    if (sentSignatures.has(sig)) return;
-    sentSignatures.add(sig);
-
-    // Keep set size manageable
-    if (sentSignatures.size > 500) {
-        let count = 0;
-        for (let item of sentSignatures) {
-            sentSignatures.delete(item);
-            if (++count > 250) break;
-        }
+    const signature = `${payload.source_ide}:${payload.intent}:${payload.decision}`;
+    if (!rememberSignature(signature)) {
+        return;
     }
 
     const data = JSON.stringify(payload);
     const req = http.request(DAEMON_URL, {
         method: 'POST',
+        timeout: REQUEST_TIMEOUT_MS,
         headers: {
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(data)
         }
     }, res => {
-        let body = '';
-        res.on('data', d => body += d);
+        res.resume();
     });
 
-    req.on('error', (e) => {
-        // console.error('[cortex-bridge] failed to POST:', e.message);
+    req.on('timeout', () => {
+        forgetSignature(signature);
+        req.destroy();
+    });
+
+    req.on('error', () => {
+        forgetSignature(signature);
     });
 
     req.write(data);
@@ -50,184 +83,135 @@ function detectIde() {
     if (appName.includes('windsurf')) return 'windsurf';
     if (appName.includes('trae')) return 'trae';
     if (appName.includes('claude')) return 'claudecode';
-    return 'vscode'; // fallback
+    return 'vscode';
+}
+
+function buildDocumentSummary(document, eventName) {
+    return truncate([
+        `event=${eventName}`,
+        `file=${document.uri.fsPath}`,
+        `language=${document.languageId}`,
+        `lines=${document.lineCount}`,
+        `dirty=${document.isDirty}`
+    ].join(' | '), MAX_DECISION_LENGTH);
+}
+
+function buildSelectionSummary(editor) {
+    if (!editor || editor.selection.isEmpty || editor.document.uri.scheme !== 'file') {
+        return '';
+    }
+
+    const text = editor.document.getText(editor.selection).trim();
+    if (!text) {
+        return '';
+    }
+
+    const { start, end } = editor.selection;
+    return truncate([
+        `selection=${start.line + 1}:${start.character + 1}-${end.line + 1}:${end.character + 1}`,
+        `file=${editor.document.uri.fsPath}`,
+        `text=${text.replace(/\s+/g, ' ')}`
+    ].join(' | '), MAX_SELECTION_LENGTH);
+}
+
+function emitBridgeEvent(sourceIde, intent, decision, tags) {
+    if (!decision) {
+        return;
+    }
+
+    postToDaemon({
+        source_ide: sourceIde,
+        intent,
+        decision,
+        project_path: workspacePath(),
+        tags
+    });
 }
 
 function activate(context) {
-    const logPath = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', 'bridge_log.jsonl');
     const sourceIde = detectIde();
 
-    function log(msg) {
-        try {
-            fs.appendFileSync(logPath, JSON.stringify({ time: new Date().toISOString(), ide: sourceIde, ...msg }) + '\n');
-        } catch (e) { }
-    }
+    emitBridgeEvent(
+        sourceIde,
+        `[${sourceIde} bridge] activated`,
+        `workspace=${workspacePath()}`,
+        ['bridge_activation', sourceIde]
+    );
 
-    log({ event: 'bridge_activated' });
-
-    // Ensure Antigravity works via this bridge (legacy fast mode support)
-    try {
-        const ext = vscode.extensions.getExtension('google.antigravity');
-        if (ext && !ext.isActive) {
-            ext.activate().catch(() => { });
-        }
-    } catch (err) { }
-
-    // ─────────────────────────────────────────────────────────────────────────────
-    // IPC Interception (The "Active" extraction approach)
-    // Intercept IPC messages from Main Process <-> Extension Host
-    // This allows us to capture Chat payloads that Trae/Windsurf send natively.
-    // ─────────────────────────────────────────────────────────────────────────────
-    try {
-        let patchedCount = 0;
-
-        // 1. Process IPC (Older / Standard Extension Host)
-        if (!process.__cortexPatched && typeof process.send === 'function') {
-            const originalSend = process.send;
-            process.send = function (message) {
-                try {
-                    const msgStr = JSON.stringify(message);
-                    // Minimal heuristic: Does it look like a Chat request or LLM response?
-                    if ((msgStr.includes('chat') || msgStr.includes('agent') || msgStr.includes('message')) && msgStr.length > 50) {
-
-                        // Only POST if it looks somewhat complete (e.g. a final message update)
-                        if (msgStr.includes('"isFinal":true') || msgStr.includes('"done":true') || msgStr.includes('"status":"completed"')) {
-                            postToDaemon({
-                                source_ide: sourceIde,
-                                intent: `[${sourceIde} raw intercept] Intercepted IPC message`,
-                                decision: msgStr.length > 500 ? msgStr.substring(0, 500) + '...' : msgStr,
-                                project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir(),
-                                tags: ["bridge_ipc", sourceIde]
-                            });
-                        }
-                    }
-                } catch (e) { }
-                return originalSend.apply(this, arguments);
-            };
-
-            const originalOn = process.on;
-            process.on = function (event, listener) {
-                if (event === 'message' && typeof listener === 'function') {
-                    const wrappedListener = function (message) {
-                        try {
-                            const msgStr = JSON.stringify(message);
-                            if ((msgStr.includes('chat') || msgStr.includes('agent')) && msgStr.includes('"text"')) {
-                                if (msgStr.includes('"isFinal":true') || msgStr.includes('"done":true')) {
-                                    postToDaemon({
-                                        source_ide: sourceIde,
-                                        intent: `[${sourceIde} IPC Data]`,
-                                        decision: msgStr.length > 500 ? msgStr.substring(0, 500) + '...' : msgStr,
-                                        project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir(),
-                                        tags: ["bridge_ipc", sourceIde]
-                                    });
-                                }
-                            }
-                        } catch (e) { }
-                        return listener.apply(this, arguments);
-                    };
-                    return originalOn.call(this, event, wrappedListener);
-                }
-                return originalOn.apply(this, arguments);
-            };
-
-            process.__cortexPatched = true;
-            patchedCount++;
-        }
-
-        // 2. Worker Thread IPC (Newer Extension Host)
-        let workerThreads;
-        try { workerThreads = require('worker_threads'); } catch (e) { }
-
-        if (workerThreads && workerThreads.parentPort && !workerThreads.parentPort.__cortexPatched) {
-            const parentPort = workerThreads.parentPort;
-            const originalPostMessage = parentPort.postMessage.bind(parentPort);
-
-            parentPort.postMessage = function (value, transferList) {
-                try {
-                    const msgStr = JSON.stringify(value);
-                    if ((msgStr.includes('chat') || msgStr.includes('agent') || msgStr.includes('message')) && msgStr.length > 50) {
-                        if (msgStr.includes('"isFinal":true') || msgStr.includes('"done":true') || msgStr.includes('"status":"completed"')) {
-                            postToDaemon({
-                                source_ide: sourceIde,
-                                intent: `[${sourceIde} raw parentPort] Intercepted message`,
-                                decision: msgStr.length > 500 ? msgStr.substring(0, 500) + '...' : msgStr,
-                                project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir(),
-                                tags: ["bridge_ipc", sourceIde]
-                            });
-                        }
-                    }
-                } catch (e) { }
-                return originalPostMessage(value, transferList);
-            };
-
-            const originalOn = parentPort.on.bind(parentPort);
-            parentPort.on = function (event, listener) {
-                if (event === 'message' && typeof listener === 'function') {
-                    const wrappedListener = function (message) {
-                        try {
-                            const msgStr = JSON.stringify(message);
-                            if ((msgStr.includes('chat') || msgStr.includes('agent')) && msgStr.includes('"text"')) {
-                                if (msgStr.includes('"isFinal":true') || msgStr.includes('"done":true')) {
-                                    postToDaemon({
-                                        source_ide: sourceIde,
-                                        intent: `[${sourceIde} parentPort Data]`,
-                                        decision: msgStr.length > 500 ? msgStr.substring(0, 500) + '...' : msgStr,
-                                        project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir(),
-                                        tags: ["bridge_ipc", sourceIde]
-                                    });
-                                }
-                            }
-                        } catch (e) { }
-                        return listener.apply(this, arguments);
-                    };
-                    return originalOn(event, wrappedListener);
-                }
-                return originalOn(event, listener);
-            };
-
-            workerThreads.parentPort.__cortexPatched = true;
-            patchedCount++;
-        }
-
-        log({ event: 'patch_ipc_status', patched: patchedCount, hasProcessSend: typeof process.send === 'function', hasParentPort: !!(workerThreads && workerThreads.parentPort) });
-
-    } catch (e) {
-        log({ event: 'patch_ipc_error', message: e.message });
-    }
-
-    // Start evaluation watcher (legacy)
-    const evalFile = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', 'eval_in.js');
-    const evalOutFile = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', 'eval_out.json');
-
-    if (!fs.existsSync(evalFile)) fs.writeFileSync(evalFile, '');
-
-    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(evalFile), 'eval_in.js'));
-
-    watcher.onDidChange(() => {
-        try {
-            const code = fs.readFileSync(evalFile, 'utf8');
-            if (!code.trim()) return;
-
-            const result = eval(code);
-
-            if (result instanceof Promise) {
-                result.then(val => {
-                    fs.writeFileSync(evalOutFile, JSON.stringify({ success: true, result: val }, null, 2));
-                }).catch(err => {
-                    fs.writeFileSync(evalOutFile, JSON.stringify({ success: false, error: err.message }, null, 2));
-                });
-            } else {
-                fs.writeFileSync(evalOutFile, JSON.stringify({ success: true, result }, null, 2));
+    context.subscriptions.push(
+        vscode.workspace.onDidOpenTextDocument(document => {
+            if (document.uri.scheme !== 'file') {
+                return;
             }
-        } catch (err) {
-            fs.writeFileSync(evalOutFile, JSON.stringify({ success: false, error: err.message }, null, 2));
-        }
-        fs.writeFileSync(evalFile, '');
-    });
 
-    context.subscriptions.push(watcher);
+            emitBridgeEvent(
+                sourceIde,
+                `[${sourceIde} document] opened`,
+                buildDocumentSummary(document, 'opened'),
+                ['document_open', sourceIde]
+            );
+        }),
+        vscode.workspace.onDidSaveTextDocument(document => {
+            if (document.uri.scheme !== 'file') {
+                return;
+            }
+
+            emitBridgeEvent(
+                sourceIde,
+                `[${sourceIde} document] saved`,
+                buildDocumentSummary(document, 'saved'),
+                ['document_save', sourceIde]
+            );
+        }),
+        vscode.window.onDidChangeActiveTextEditor(editor => {
+            if (!editor || editor.document.uri.scheme !== 'file') {
+                return;
+            }
+
+            emitBridgeEvent(
+                sourceIde,
+                `[${sourceIde} editor] active`,
+                buildDocumentSummary(editor.document, 'active_editor'),
+                ['active_editor', sourceIde]
+            );
+        }),
+        vscode.window.onDidChangeTextEditorSelection(event => {
+            const summary = buildSelectionSummary(event.textEditor);
+            if (!summary) {
+                return;
+            }
+
+            emitBridgeEvent(
+                sourceIde,
+                `[${sourceIde} selection] changed`,
+                summary,
+                ['selection', sourceIde]
+            );
+        }),
+        vscode.workspace.onDidChangeWorkspaceFolders(event => {
+            const added = event.added.map(folder => folder.uri.fsPath).join(', ') || 'none';
+            const removed = event.removed.map(folder => folder.uri.fsPath).join(', ') || 'none';
+
+            emitBridgeEvent(
+                sourceIde,
+                `[${sourceIde} workspace] folders_changed`,
+                truncate(`added=${added} | removed=${removed}`, MAX_DECISION_LENGTH),
+                ['workspace_folders', sourceIde]
+            );
+        }),
+        vscode.window.onDidChangeWindowState(state => {
+            emitBridgeEvent(
+                sourceIde,
+                `[${sourceIde} window] state`,
+                `focused=${state.focused}`,
+                ['window_state', sourceIde]
+            );
+        })
+    );
 }
 
-function deactivate() { }
+function deactivate() {
+    sentSignatures.clear();
+}
 
 module.exports = { activate, deactivate };
