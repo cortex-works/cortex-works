@@ -1,5 +1,5 @@
 [build]
-rustc-wrapper = "/opt/homebrew/bin/sccache"
+# rustc-wrapper = "/opt/homebrew/bin/sccache"  # macOS only; commented for Linux compatibility
 
 # Use lld (LLVM linker) on macOS — ld64.lld is 2-5x faster than Apple ld for large Rust workspaces.
 # Requires: brew install lld@20
