@@ -96,9 +96,11 @@
     },
     "scripts": {
         "build": "vsce package --allow-missing-repository --allow-star-activation --out cortex-chat-$(node -p \"require('./package.json').version\").vsix",
-        "install:local": "bash install-local.sh",
-        "install:build-only": "bash install-local.sh --build-only",
-        "list:ides": "bash install-local.sh --list"
+        "build:root": "bash ../../scripts/build_chat_ext.sh",
+        "install:local": "bash ../../scripts/install_chat_ext.sh",
+        "install:build-only": "bash ../../scripts/install_chat_ext.sh --build-only",
+        "list:ides": "bash ../../scripts/install_chat_ext.sh --list",
+        "release:local": "bash ../../scripts/release_chat_ext.sh"
     },
     "devDependencies": {
         "@vscode/vsce": "^3.0.0"

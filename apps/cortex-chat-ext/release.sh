@@ -39,25 +39,53 @@ done
 # ── Bump version in package.json ──────────────────────────────────────────────
 bump_version() {
   local current; current="$(node -p "require('./package.json').version")"
-  local major minor patch
-  IFS='.' read -r major minor patch <<< "$current"
 
-  case "$1" in
-    major) major=$((major + 1)); minor=0; patch=0 ;;
-    minor) minor=$((minor + 1)); patch=0 ;;
-    patch) patch=$((patch + 1)) ;;
-    none)  echo "$current"; return ;;
-  esac
+  if [[ "$1" == "none" ]]; then
+    echo "$current"
+    return
+  fi
 
-  local new_ver="${major}.${minor}.${patch}"
-  # Use node to write back — avoids jq dependency
-  node -e "
-    const fs = require('fs');
-    const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
-    pkg.version = '${new_ver}';
-    fs.writeFileSync('package.json', JSON.stringify(pkg, null, 4) + '\n');
-  "
-  echo "$new_ver"
+  node - <<'NODE' "$1" "$current"
+const fs = require('fs');
+
+const bump = process.argv[2];
+const current = process.argv[3];
+const match = current.match(/^(\d+)\.(\d+)\.(\d+)(-.+)?$/);
+
+if (!match) {
+  console.error(`Unsupported version format: ${current}`);
+  process.exit(1);
+}
+
+let major = Number(match[1]);
+let minor = Number(match[2]);
+let patch = Number(match[3]);
+const suffix = match[4] || '';
+
+switch (bump) {
+  case 'major':
+    major += 1;
+    minor = 0;
+    patch = 0;
+    break;
+  case 'minor':
+    minor += 1;
+    patch = 0;
+    break;
+  case 'patch':
+    patch += 1;
+    break;
+  default:
+    console.error(`Unsupported bump type: ${bump}`);
+    process.exit(1);
+}
+
+const newVersion = `${major}.${minor}.${patch}${suffix}`;
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.version = newVersion;
+fs.writeFileSync('package.json', JSON.stringify(pkg, null, 4) + '\n');
+process.stdout.write(newVersion);
+NODE
 }
 
 banner "Cortex Chat Extension — Release Script"
