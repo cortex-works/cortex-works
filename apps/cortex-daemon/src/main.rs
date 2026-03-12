@@ -11,6 +11,7 @@ use tauri::{
     menu::{MenuBuilder, SubmenuBuilder},
     tray::TrayIconBuilder,
 };
+use rfd::FileDialog;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // App-state wrappers
@@ -24,6 +25,42 @@ struct Exiting(Arc<AtomicBool>);
 /// Tracks a cortex-proxy child process spawned by this tray app.
 /// None = proxy not managed here (may still be running embedded in cortex-mcp).
 struct ProxyChild(Arc<Mutex<Option<std::process::Child>>>);
+
+// configuration persisted to disk for the tray helper
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct DaemonConfig {
+    /// last path the user provided for a local .vsix file
+    sync_ext_path: Option<String>,
+    /// optional marketplace identifier (e.g. "devshero.cortex-sync-extension")
+    sync_ext_marketplace: Option<String>,
+    /// which IDEs the user wants to target when installing the extension
+    sync_targets: Vec<String>,
+}
+
+struct DaemonConfigState(Arc<Mutex<DaemonConfig>>);
+
+fn config_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".cortex")
+        .join("daemon_config.json")
+}
+fn load_config() -> DaemonConfig {
+    let path = config_path();
+    if let Ok(contents) = std::fs::read_to_string(&path) {
+        serde_json::from_str(&contents).unwrap_or_default()
+    } else {
+        DaemonConfig::default()
+    }
+}
+fn save_config(cfg: &DaemonConfig) {
+    if let Some(parent) = config_path().parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        let _ = std::fs::write(config_path(), json);
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers — sync
@@ -50,6 +87,39 @@ fn sync_state_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join(".cortexast")
         .join("sync_state.json")
+}
+
+fn install_sync_vsix(vsix: &str, targets: &[String]) {
+    for t in targets {
+        if let Some(cmd) = ide_command_for(t) {
+            let _ = std::process::Command::new(cmd)
+                .arg("--install-extension")
+                .arg(vsix)
+                .status();
+        }
+    }
+}
+
+fn install_sync_marketplace(id: &str, targets: &[String]) {
+    for t in targets {
+        if let Some(cmd) = ide_command_for(t) {
+            let _ = std::process::Command::new(cmd)
+                .arg("--install-extension")
+                .arg(id)
+                .status();
+        }
+    }
+}
+
+fn ide_command_for(name: &str) -> Option<&'static str> {
+    match name {
+        "vscode" => Some("code"),
+        "antigravity" => Some("ag"), // assume CLI alias
+        "cursor" => Some("cursor"),
+        "trae" => Some("trae"),
+        "windsurf" => Some("windsurf"),
+        _ => None,
+    }
 }
 
 fn write_sync_state(running: bool) {
@@ -490,6 +560,45 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 if now { "on" } else { "off" }
             );
         }
+        "build_sync_ext" => {
+            // spawn build-only script asynchronously
+            std::thread::spawn(|| {
+                let _ = std::process::Command::new("bash")
+                    .args(["scripts/install_sync_ext.sh", "--build-only"])
+                    .status();
+            });
+            eprintln!("[cortex_daemon] Building sync extension (background)…");
+        }
+        "install_sync_ext" => {
+            // choose VSIX file path using file dialog; if none chosen fallback to marketplace id
+            let cfg_mutex = app.state::<DaemonConfigState>().0.clone();
+            let mut cfg = cfg_mutex.lock().unwrap();
+            let path_opt = FileDialog::new()
+                .add_filter("VSIX", &["vsix"])
+                .pick_file();
+            if let Some(path) = path_opt {
+                let s = path.to_string_lossy().to_string();
+                cfg.sync_ext_path = Some(s.clone());
+                save_config(&cfg);
+                install_sync_vsix(&s, &cfg.sync_targets);
+            } else if let Some(id) = &cfg.sync_ext_marketplace {
+                install_sync_marketplace(id, &cfg.sync_targets);
+            } else {
+                eprintln!("[cortex_daemon] No sync extension source configured.");
+            }
+        }
+        id if id.starts_with("target_") => {
+            let name = &id[7..];
+            let cfg_mutex = app.state::<DaemonConfigState>().0.clone();
+            let mut cfg = cfg_mutex.lock().unwrap();
+            if cfg.sync_targets.contains(&name.to_string()) {
+                cfg.sync_targets.retain(|x| x != name);
+            } else {
+                cfg.sync_targets.push(name.to_string());
+            }
+            save_config(&cfg);
+            eprintln!("[cortex_daemon] sync target list now: {:?}", cfg.sync_targets);
+        }
         "settings" => {
             let dir = cortex_sync::config::cortexast_dir();
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -550,6 +659,7 @@ fn main() {
     let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> =
         Arc::new(Mutex::new(None));
     let proxy_child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+    let config_state = Arc::new(std::sync::Mutex::new(load_config()));
 
     let (flag_setup, mods_setup, storage_setup) = (
         sync_running.clone(),
@@ -564,6 +674,7 @@ fn main() {
         .manage(DaemonGuard(daemon_storage))
         .manage(Exiting(exiting_flag))
         .manage(ProxyChild(proxy_child))
+        .manage(DaemonConfigState(config_state.clone()))
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -597,6 +708,29 @@ fn main() {
                 .text("mod_claude_desktop", "✓  Claude Desktop")
                 .build()?;
 
+            // sync extension submenu (build/install/targets)
+            let targets_sub = {
+                let mut t = SubmenuBuilder::new(app, "Targets")
+                    .text("target_vscode", "VS Code")
+                    .text("target_antigravity", "Antigravity")
+                    .text("target_cursor", "Cursor")
+                    .text("target_trae", "Trae")
+                    .text("target_windsurf", "Windsurf");
+                if let Ok(cfg) = app.state::<DaemonConfigState>().0.lock() {
+                    for name in &cfg.sync_targets {
+                        let id = format!("target_{name}");
+                        t = t.text(&id, &toggle_label(name, true));
+                    }
+                }
+                t.build()?
+            };
+            let sync_ext_sub = SubmenuBuilder::new(app, "Sync Extension")
+                .text("build_sync_ext", "Build Sync Extension")
+                .text("install_sync_ext", "Install Sync Extension…")
+                .separator()
+                .item(&targets_sub)
+                .build()?;
+
             let init_menu = MenuBuilder::new(app)
                 .text("sync_status", "🟢  Sync Running")
                 .separator()
@@ -604,6 +738,8 @@ fn main() {
                 .separator()
                 .text("mod_sync_history", "📚  Memory History  ✓")
                 .item(&init_ide_sub)
+                .separator()
+                .item(&sync_ext_sub)
                 .separator()
                 .text("mod_sync_rules", "🛡  Rules Bootstrap  ✓")
                 .separator()
