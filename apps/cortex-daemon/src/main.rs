@@ -618,7 +618,7 @@ fn main() {
 
             TrayIconBuilder::with_id("main")
                 .icon(tray_icon)
-                .icon_as_template(true)
+                .icon_as_template(false)
                 .menu(&init_menu)
                 .show_menu_on_left_click(true)
                 .tooltip("CortexDaemon — Starting…")

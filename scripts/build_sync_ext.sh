@@ -3,4 +3,4 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-exec bash "$REPO_ROOT/apps/cortex-sync-ext/install-local.sh" --build-only "$@"
+exec bash "$REPO_ROOT/scripts/build/extensions/sync.sh" "$@"

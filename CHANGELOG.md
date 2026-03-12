@@ -9,11 +9,11 @@ Policy:
 ### Added
 
 - Cross-platform release automation for the CLI binaries now lives in `scripts/release.sh`, including automatic changelog promotion, multi-target packaging, and GitHub release uploads.
-- Native runner CI now covers the host-specific gaps in the CLI release matrix by building `cortex-mcp` and `cortex-proxy` on macOS x64, Linux x64, and Windows.
+- `scripts/build_linux_x64.sh` provides a dedicated native packaging path for users building the CLI binaries on x86_64 Linux hosts.
 
 ### Changed
 
-- README and project documentation now separate the cross-platform story between prebuilt CLI binaries (`cortex-mcp`, `cortex-proxy`) and native per-OS Tauri desktop builds (`cortex-daemon`, `cortex-studio`).
+- README and project documentation now separate the cross-platform story between the macOS-hosted release asset set (`macos-arm64`, `linux-arm64`, `windows-arm64`, `windows-x64`), native Linux x86_64 packaging, and native per-OS Tauri desktop builds (`cortex-daemon`, `cortex-studio`).
 
 ## v0.2.0-alpha (2026-03-11)
 

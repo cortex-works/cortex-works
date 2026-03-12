@@ -10,12 +10,13 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$REPO_ROOT/dist"
 WORKSPACE_CARGO="$REPO_ROOT/Cargo.toml"
 CHANGELOG="$REPO_ROOT/CHANGELOG.md"
+LINUX_X64_NOTE="linux-x64 is intentionally built separately with scripts/build_linux_x64.sh on a native Linux x86_64 host"
 
 TARGETS=(
   "aarch64-apple-darwin"
-  "x86_64-apple-darwin"
-  "x86_64-unknown-linux-gnu"
+  "aarch64-unknown-linux-gnu"
   "x86_64-pc-windows-gnullvm"
+  "aarch64-pc-windows-gnullvm"
 )
 
 BUILT_TARGETS=()
@@ -102,8 +103,16 @@ build_target() {
 
   set +e
   case "$target" in
-    aarch64-apple-darwin|x86_64-apple-darwin)
+    aarch64-apple-darwin)
       cargo build --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
+      ;;
+    x86_64-pc-windows-gnullvm)
+      env "BINDGEN_EXTRA_CLANG_ARGS_x86_64-pc-windows-gnullvm=--target=x86_64-w64-windows-gnu" \
+        cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
+      ;;
+    aarch64-pc-windows-gnullvm)
+      env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-pc-windows-gnullvm=--target=aarch64-w64-windows-gnu" \
+        cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
       ;;
     *)
       cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
@@ -118,16 +127,23 @@ build_target() {
     return 0
   fi
 
-  if grep -Eq 'sum_4bit_dist_table_32bytes_batch_avx512|Undefined symbols.*avx512|AVX512' "$log_file"; then
-    warn "Skipping $target because the current LanceDB/Lance dependency graph cannot link the AVX512 search symbol for this cross-target on this host."
-    SKIPPED_TARGETS+=("$target:lance-avx512-link")
+  if grep -Eq "unable to find dynamic system library 'gomp'|libgomp\.so" "$log_file"; then
+    case "$target" in
+      aarch64-unknown-linux-gnu)
+        warn "Skipping $target because the host cross-linker cannot provide the OpenMP runtime for this GNU Linux target. Linux x86_64 is handled by scripts/build_linux_x64.sh on a native x86_64 Linux machine."
+        ;;
+      *)
+        warn "Skipping $target because the host cross-linker cannot provide the OpenMP runtime for this Windows GNU target on the current macOS release host."
+        ;;
+    esac
+    SKIPPED_TARGETS+=("$target:missing-libgomp")
     rm -f "$log_file"
     return 0
   fi
 
-  if grep -Eq "unable to find dynamic system library 'gomp'|libgomp\.so" "$log_file"; then
-    warn "Skipping $target because the host cross-linker cannot provide libgomp for this GNU target. Build this target on native Linux or in CI with the GNU runtime available."
-    SKIPPED_TARGETS+=("$target:missing-libgomp")
+  if grep -Eq 'UnableToSpawnSelf|unable to spawn LLD .*SystemResources' "$log_file"; then
+    warn "Skipping $target because the zig/LLD cross-linker hit a host resource limit on this macOS release machine."
+    SKIPPED_TARGETS+=("$target:zig-lld-spawn")
     rm -f "$log_file"
     return 0
   fi
@@ -195,9 +211,9 @@ package_target() {
   local target="$1"
   case "$target" in
     aarch64-apple-darwin) package_tarball "$target" "macos-arm64" ;;
-    x86_64-apple-darwin) package_tarball "$target" "macos-x64" ;;
-    x86_64-unknown-linux-gnu) package_tarball "$target" "linux-x64" ;;
+    aarch64-unknown-linux-gnu) package_tarball "$target" "linux-arm64" ;;
     x86_64-pc-windows-gnullvm) package_zip "$target" "windows-x64" ;;
+    aarch64-pc-windows-gnullvm) package_zip "$target" "windows-arm64" ;;
     *) die "No packaging rule defined for target: $target" ;;
   esac
 }
@@ -270,8 +286,12 @@ else
   pass "Promoted and committed CHANGELOG.md"
 fi
 
-banner "Build"
+banner "Warm dependencies"
 cd "$REPO_ROOT"
+cargo fetch --locked
+pass "Cargo deps fetched"
+
+banner "Build"
 for target in "${TARGETS[@]}"; do
   build_target "$target"
 done
@@ -295,6 +315,7 @@ done
 
 info "Artifacts:"
 ls -lh "$DIST"
+warn "$LINUX_X64_NOTE"
 
 if $DRY_RUN; then
   warn "Skipping tag and GitHub release upload in dry-run mode"

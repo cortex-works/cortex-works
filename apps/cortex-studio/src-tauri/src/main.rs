@@ -1834,26 +1834,19 @@ fn main() {
                 ],
             )?;
             // ── Build tray icon ────────────────────────────────────────────
-            // macOS (and Windows) require an image on the tray icon — omitting
-            // it causes a panic inside the ObjC `did_finish_launching` delegate
-            // which is marked #[unwind(aborts)] and cannot be recovered from.
-            //
-            // We build a plain 32×32 solid RGBA pixel buffer instead of
-            // parsing a PNG at runtime.  `Image::from_bytes` returns
-            // `Image<'_>` (lifetime tied to the input slice), and any panic
-            // during PNG decoding would abort the process here.  Using
-            // `Image::new_owned` produces `Image<'static>` with zero runtime
-            // parsing — guaranteed to satisfy `TrayIconBuilder::icon()`.
-            let tray_rgba: Vec<u8> = [124u8, 106, 247, 255] // purple, fully-opaque
-                .iter()
-                .copied()
-                .cycle()
-                .take(32 * 32 * 4)
-                .collect();
-            let tray_icon = tauri::image::Image::new_owned(tray_rgba, 32, 32);
+            // Use the bundled app icon so the tray matches tauri.conf and does
+            // not fall back to the old placeholder purple square.
+            let tray_icon = match app.default_window_icon() {
+                Some(icon) => icon.clone(),
+                None => {
+                    static FALLBACK: &[u8] = &[200u8; 32 * 32 * 4];
+                    tauri::image::Image::new(FALLBACK, 32, 32)
+                }
+            };
 
             TrayIconBuilder::with_id("main")
                 .icon(tray_icon)
+                .icon_as_template(false)
                 .menu(&menu)
                 .tooltip("cortex-studio — Syncing")
                 // Left-click: toggle window visibility (macOS / Windows).

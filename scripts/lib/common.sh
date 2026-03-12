@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+
+if [[ -z "${ROOT_DIR:-}" ]]; then
+  ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
+
+cortex_pass() { printf "\033[32m%s\033[0m\n" "[ok] $*"; }
+cortex_info() { printf "\033[34m%s\033[0m\n" "[info] $*"; }
+cortex_warn() { printf "\033[33m%s\033[0m\n" "[warn] $*"; }
+cortex_die() { printf "\033[31m%s\033[0m\n" "[error] $*" >&2; exit 1; }
+cortex_banner() { printf "\n\033[1;36m=== %s ===\033[0m\n" "$*"; }
+
+cortex_detect_platform() {
+  case "${OSTYPE:-$(uname | tr '[:upper:]' '[:lower:]')}" in
+    darwin*) echo "macos" ;;
+    msys*|cygwin*|win32*) echo "windows" ;;
+    linux*|linux-gnu*) echo "linux" ;;
+    *)
+      case "$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')" in
+        darwin) echo "macos" ;;
+        mingw*|msys*|cygwin*) echo "windows" ;;
+        linux) echo "linux" ;;
+        *) echo "unknown" ;;
+      esac
+      ;;
+  esac
+}
+
+cortex_home_dir() {
+  if [[ -n "${HOME:-}" ]]; then
+    printf '%s\n' "$HOME"
+  elif [[ -n "${USERPROFILE:-}" ]]; then
+    printf '%s\n' "$USERPROFILE"
+  else
+    printf '%s\n' "$(cd ~ && pwd)"
+  fi
+}
+
+cortex_windows_path() {
+  local path="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$path"
+  else
+    printf '%s\n' "$path"
+  fi
+}
+
+cortex_run_with_sudo() {
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    cortex_die "This install step requires elevated privileges: $*"
+  fi
+}
+
+cortex_app_bundle_name() {
+  case "$1" in
+    daemon) echo "CortexDaemon.app" ;;
+    studio) echo "cortex-studio.app" ;;
+    *) cortex_die "Unknown desktop app target: $1" ;;
+  esac
+}
+
+cortex_app_build_script() {
+  case "$1" in
+    daemon) echo "$ROOT_DIR/scripts/build/apps/daemon.sh" ;;
+    studio) echo "$ROOT_DIR/scripts/build/apps/studio.sh" ;;
+    *) cortex_die "Unknown desktop app target: $1" ;;
+  esac
+}
+
+cortex_app_bundle_roots() {
+  case "$1" in
+    daemon)
+      printf '%s\n' \
+        "$ROOT_DIR/target/release/bundle" \
+        "$ROOT_DIR/apps/cortex-daemon/target/release/bundle"
+      ;;
+    studio)
+      printf '%s\n' \
+        "$ROOT_DIR/target/release/bundle" \
+        "$ROOT_DIR/apps/cortex-studio/src-tauri/target/release/bundle"
+      ;;
+    *) cortex_die "Unknown desktop app target: $1" ;;
+  esac
+}
+
+cortex_find_bundle_root() {
+  local target="$1"
+  local candidate
+  while IFS= read -r candidate; do
+    if [[ -d "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(cortex_app_bundle_roots "$target")
+  return 1
+}
+
+cortex_find_installer() {
+  local target="$1"
+  local platform="$2"
+  local bundle_root
+  bundle_root="$(cortex_find_bundle_root "$target" || true)"
+  [[ -n "$bundle_root" ]] || return 1
+
+  case "$platform" in
+    macos)
+      local app_name
+      app_name="$(cortex_app_bundle_name "$target")"
+      if [[ -d "$bundle_root/macos/$app_name" ]]; then
+        printf '%s\n' "$bundle_root/macos/$app_name"
+        return 0
+      fi
+      ;;
+    windows)
+      local installer
+      installer="$(find "$bundle_root" -maxdepth 2 -type f -name '*.msi' | sort | head -n 1)"
+      if [[ -n "$installer" ]]; then
+        printf '%s\n' "$installer"
+        return 0
+      fi
+      installer="$(find "$bundle_root" -maxdepth 2 -type f -name '*.exe' | sort | head -n 1)"
+      if [[ -n "$installer" ]]; then
+        printf '%s\n' "$installer"
+        return 0
+      fi
+      ;;
+    linux)
+      local installer
+      for pattern in '*.deb' '*.rpm' '*.AppImage'; do
+        installer="$(find "$bundle_root" -maxdepth 2 -type f -name "$pattern" | sort | head -n 1)"
+        if [[ -n "$installer" ]]; then
+          printf '%s\n' "$installer"
+          return 0
+        fi
+      done
+      ;;
+  esac
+
+  return 1
+}
+
+validate_macos_app_path() {
+  local app_path="$1"
+  [[ "$app_path" == /Applications/*.app ]]
+}
+
+install_macos_app_bundle() {
+  local source_app="$1"
+  local dest_app="$2"
+  local incoming_app="${dest_app%.app}.incoming.$$.app"
+  local backup_app="${dest_app%.app}.backup.$$.app"
+
+  validate_macos_app_path "$dest_app" || cortex_die "Refusing to install to unsafe path: $dest_app"
+
+  cleanup_failed_install() {
+    rm -rf "$incoming_app"
+    if [[ -d "$backup_app" && ! -d "$dest_app" ]]; then
+      mv "$backup_app" "$dest_app"
+    fi
+  }
+
+  trap cleanup_failed_install EXIT
+  rm -rf "$incoming_app"
+  cp -R "$source_app" "$incoming_app"
+
+  if [[ -d "$dest_app" ]]; then
+    mv "$dest_app" "$backup_app"
+  fi
+
+  mv "$incoming_app" "$dest_app"
+  rm -rf "$backup_app"
+  trap - EXIT
+}
+
+cortex_install_runtime_bins() {
+  local platform="$1"
+  local suffix=""
+  if [[ "$platform" == "windows" ]]; then
+    suffix=".exe"
+  fi
+
+  local proxy_bin="$ROOT_DIR/target/release/cortex-proxy$suffix"
+  local mcp_bin="$ROOT_DIR/target/release/cortex-mcp$suffix"
+
+  if [[ ! -f "$proxy_bin" || ! -f "$mcp_bin" ]]; then
+    cortex_info "Building cortex-proxy and cortex-mcp runtime binaries..."
+    (cd "$ROOT_DIR" && cargo build --release -p cortex-proxy -p cortex-mcp)
+  fi
+
+  local bin_dir
+  bin_dir="$(cortex_home_dir)/.cortex/bin"
+  mkdir -p "$bin_dir"
+
+  cp "$proxy_bin" "$bin_dir/$(basename "$proxy_bin")"
+  cp "$mcp_bin" "$bin_dir/$(basename "$mcp_bin")"
+  cortex_pass "Installed runtime binaries to $bin_dir"
+
+  if [[ "$platform" == "macos" ]]; then
+    codesign -s - --force "$bin_dir/$(basename "$proxy_bin")" >/dev/null 2>&1 || true
+    codesign -s - --force "$bin_dir/$(basename "$mcp_bin")" >/dev/null 2>&1 || true
+  fi
+}
+
+cortex_install_desktop_app() {
+  local target="$1"
+  local platform
+  platform="$(cortex_detect_platform)"
+  [[ "$platform" != "unknown" ]] || cortex_die "Unsupported platform: ${OSTYPE:-unknown}"
+
+  local installer
+  installer="$(cortex_find_installer "$target" "$platform" || true)"
+  if [[ -z "$installer" ]]; then
+    cortex_info "No installer found for $target on $platform — building first"
+    "$(cortex_app_build_script "$target")"
+    installer="$(cortex_find_installer "$target" "$platform" || true)"
+  fi
+  [[ -n "$installer" ]] || cortex_die "Build finished but no installable artifact was found for $target on $platform"
+
+  if [[ "$target" == "daemon" ]]; then
+    cortex_install_runtime_bins "$platform"
+  fi
+
+  case "$platform" in
+    macos)
+      local dest_app="/Applications/$(cortex_app_bundle_name "$target")"
+      install_macos_app_bundle "$installer" "$dest_app"
+      xattr -dr com.apple.quarantine "$dest_app" >/dev/null 2>&1 || true
+      open "$dest_app"
+      cortex_pass "Installed $dest_app"
+      ;;
+    windows)
+      local win_installer
+      win_installer="$(cortex_windows_path "$installer")"
+      if [[ "$installer" == *.msi ]]; then
+        MSYS2_ARG_CONV_EXCL='*' msiexec.exe /i "$win_installer" /passive /norestart
+      else
+        cmd.exe /c start "" /wait "$win_installer"
+      fi
+      cortex_pass "Started Windows installer: $win_installer"
+      ;;
+    linux)
+      case "$installer" in
+        *.deb)
+          if command -v apt >/dev/null 2>&1; then
+            cortex_run_with_sudo apt install -y "$installer"
+          else
+            cortex_run_with_sudo dpkg -i "$installer"
+          fi
+          ;;
+        *.rpm)
+          cortex_run_with_sudo rpm -Uvh "$installer"
+          ;;
+        *.AppImage)
+          local local_bin
+          local_bin="$(cortex_home_dir)/.local/bin"
+          mkdir -p "$local_bin"
+          local appimage_name
+          appimage_name="$(basename "$installer")"
+          cp "$installer" "$local_bin/$appimage_name"
+          chmod +x "$local_bin/$appimage_name"
+          cortex_pass "Installed AppImage to $local_bin/$appimage_name"
+          ;;
+        *)
+          cortex_die "Unsupported Linux installer artifact: $installer"
+          ;;
+      esac
+      ;;
+  esac
+}

@@ -91,6 +91,7 @@ pub const MANAGED_KEYS: &[&str] = &[
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn ide_settings_path(ide: &str) -> Option<PathBuf> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let home = dirs::home_dir()?;
 
     #[cfg(target_os = "macos")]
@@ -109,6 +110,23 @@ fn ide_settings_path(ide: &str) -> Option<PathBuf> {
         "windsurf" => home.join(".config/windsurf/User/settings.json"),
         "trae" => home.join(".config/Trae/User/settings.json"),
         _ => return None,
+    };
+
+    #[cfg(target_os = "windows")]
+    let path = {
+        let appdata = dirs::config_dir()?;
+        match ide {
+            "vscode" => appdata.join("Code/User/settings.json"),
+            "cursor" => appdata.join("Cursor/User/settings.json"),
+            "windsurf" => appdata.join("windsurf/User/settings.json"),
+            "trae" => appdata.join("Trae/User/settings.json"),
+            _ => return None,
+        }
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let path = {
+        return None;
     };
 
     Some(path)

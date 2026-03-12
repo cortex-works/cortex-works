@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "cortex-studio",
+  "productName": "CortexStudio",
   "version": "0.2.0-alpha",
   "identifier": "com.cortex-sync.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "cortex-studio",
+        "title": "CortexStudio",
         "width": 1280,
         "height": 840,
         "minWidth": 900,
@@ -27,6 +27,7 @@
     "security": {
       "csp": null
     }
+
   },
   "bundle": {
     "active": true,
