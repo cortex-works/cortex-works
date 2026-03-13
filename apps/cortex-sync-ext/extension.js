@@ -481,26 +481,6 @@ function antigravityConversationsDir() {
     return path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
 }
 
-function extractAsciiStrings(buffer) {
-    const strings = [];
-    let current = '';
-    for (let i = 0; i < buffer.length; i++) {
-        const byte = buffer[i];
-        if ((byte >= 32 && byte <= 126) || byte === 10 || byte === 9) {
-            current += String.fromCharCode(byte);
-        } else {
-            if (current.length >= 4) {
-                strings.push(current);
-            }
-            current = '';
-        }
-    }
-    if (current.length >= 4) {
-        strings.push(current);
-    }
-    return strings;
-}
-
 function readMetadataSummary(filePath) {
     try {
         const m = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -536,27 +516,93 @@ function antigravityProjectPath(sessionDir) {
     return '';
 }
 
-function processAntigravitySession(sessionDir, sessionId) {
-    const intent = readMetadataSummary(path.join(sessionDir, 'task.md.metadata.json'));
-    let decision = readMetadataSummary(path.join(sessionDir, 'implementation_plan.md.metadata.json'));
-    if (!decision)
-        decision = readMetadataSummary(path.join(sessionDir, 'walkthrough.md.metadata.json'));
+/**
+ * Read the best available content from a session directory:
+ * 1. "*.resolved" files  → newest markdown = the rendered artifact text
+ * 2. "*.metadata.json"  → summary field (fallback for planning mode)
+ * 3. "task.md" directly  → raw markdown heading
+ *
+ * Returns { intent, decision, projectPath }
+ */
+function readAntigravitySession(sessionDir, sessionId) {
+    // ── collect resolved files ────────────────────────────────────────────
+    let resolvedFiles = [];
+    try {
+        resolvedFiles = fs.readdirSync(sessionDir)
+            .filter(f => f.endsWith('.resolved') && !f.match(/\.\d+$/))
+            .sort();
+    } catch { /* empty dir – fast mode */ }
 
-    if (!intent && !decision) return;
+    // ── intent ───────────────────────────────────────────────────────────
+    // Priority: task resolved → task metadata → task.md H1 heading
+    let intent = '';
+    const taskResolved = resolvedFiles.find(f => f.startsWith('task.'));
+    if (taskResolved) {
+        try {
+            const txt = fs.readFileSync(path.join(sessionDir, taskResolved), 'utf8').trim();
+            // grab the first H1 or first non-empty line
+            const h1 = txt.split('\n').find(l => l.startsWith('# '));
+            intent = h1 ? h1.slice(2).trim() : txt.slice(0, 200).trim();
+        } catch { }
+    }
+    if (!intent) {
+        intent = readMetadataSummary(path.join(sessionDir, 'task.md.metadata.json'));
+    }
+    if (!intent) {
+        try {
+            const txt = fs.readFileSync(path.join(sessionDir, 'task.md'), 'utf8');
+            const h1 = txt.split('\n').find(l => l.startsWith('# '));
+            intent = h1 ? h1.slice(2).trim() : '';
+        } catch { }
+    }
 
+    // ── decision ──────────────────────────────────────────────────────────
+    // Concatenate all resolved artifact files (plan + walkthrough)
+    const decisionParts = [];
+    for (const f of resolvedFiles) {
+        if (f.startsWith('task.')) continue; // task is the intent source
+        try {
+            const txt = fs.readFileSync(path.join(sessionDir, f), 'utf8').trim();
+            if (txt) decisionParts.push(txt);
+        } catch { }
+    }
+    // Fallback to metadata summaries
+    if (decisionParts.length === 0) {
+        const planMeta = readMetadataSummary(path.join(sessionDir, 'implementation_plan.md.metadata.json'));
+        if (planMeta) decisionParts.push(planMeta);
+        const walkMeta = readMetadataSummary(path.join(sessionDir, 'walkthrough.md.metadata.json'));
+        if (walkMeta) decisionParts.push(walkMeta);
+    }
+    const decision = decisionParts.join('\n\n').slice(0, 15000);
+
+    // ── project path ──────────────────────────────────────────────────────
+    // Scan all readable text for a file:/// URI pointing to a project root
     const projectPath = antigravityProjectPath(sessionDir) || activeWorkspacePath();
+
+    return { intent, decision, projectPath };
+}
+
+function processAntigravitySession(sessionDir, sessionId) {
+    const { intent, decision, projectPath } = readAntigravitySession(sessionDir, sessionId);
+
+    // For fast mode: brain dir exists but is empty — still create a timeline
+    // entry so the session appears; intent will improve once artifacts land.
+    const effectiveIntent = intent || `Antigravity fast mode session`;
+    const effectiveDecision = decision || `Session ID: ${sessionId}\nProject: ${projectPath}`;
+
     const stateKey = `antigravity:${sessionId}`;
-    const hash = isNewOrUpdated(stateKey, intent, decision);
+    const hash = isNewOrUpdated(stateKey, effectiveIntent, effectiveDecision);
     if (!hash) return;
 
     commitAndPost(stateKey, hash, {
         source_ide: 'antigravity',
-        intent: intent || decision.slice(0, 120),
-        decision,
+        intent: effectiveIntent,
+        decision: effectiveDecision,
         project_path: projectPath,
-        tags: ['chat_session', 'antigravity'],
+        tags: intent ? ['chat_session', 'antigravity'] : ['chat_session', 'antigravity', 'fast_mode'],
     });
 }
+
 
 function processAntigravityPbSession(filePath) {
     try {
@@ -607,85 +653,95 @@ function processAntigravityPbSession(filePath) {
 
 function bootstrapAntigravitySessions() {
     const brainDir = antigravityBrainDir();
-    if (fs.existsSync(brainDir)) {
-        try {
-            for (const sessionId of fs.readdirSync(brainDir)) {
-                const sessionDir = path.join(brainDir, sessionId);
-                try {
-                    if (!fs.statSync(sessionDir).isDirectory()) continue;
-                } catch { continue; }
-                processAntigravitySession(sessionDir, sessionId);
-            }
-        } catch { /* brain dir unreadable */ }
-    }
-
-    const convDir = antigravityConversationsDir();
-    if (fs.existsSync(convDir)) {
-        try {
-            for (const file of fs.readdirSync(convDir)) {
-                if (!file.endsWith('.pb')) continue;
-                processAntigravityPbSession(path.join(convDir, file));
-            }
-        } catch { /* unreadable */ }
-    }
+    if (!fs.existsSync(brainDir)) return;
+    try {
+        for (const sessionId of fs.readdirSync(brainDir)) {
+            if (sessionId === 'tempmediaStorage') continue;
+            const sessionDir = path.join(brainDir, sessionId);
+            try { if (!fs.statSync(sessionDir).isDirectory()) continue; } catch { continue; }
+            processAntigravitySession(sessionDir, sessionId);
+        }
+    } catch { /* brain dir unreadable */ }
 }
 
 function registerAntigravityWatchers(context) {
     const brainDir = antigravityBrainDir();
-    if (fs.existsSync(brainDir)) {
-        try {
-            const pattern = new vscode.RelativePattern(
-                vscode.Uri.file(brainDir),
-                '**/*.metadata.json'
-            );
-            const watcher = vscode.workspace.createFileSystemWatcher(pattern);
-            const onChanged = (uri) => {
-                const filePath = uri.fsPath;
-                const rel = path.relative(brainDir, filePath);
-                const parts = rel.split(path.sep);
-                if (parts.length < 2) return;
-                const sessionId = parts[0];
-                const sessionDir = path.join(brainDir, sessionId);
-                const debouncKey = `ag:${sessionId}`;
-                const existing = pendingTimers.get(debouncKey);
-                if (existing) clearTimeout(existing);
-                const timer = setTimeout(() => {
-                    pendingTimers.delete(debouncKey);
-                    processAntigravitySession(sessionDir, sessionId);
-                }, 3000);
-                pendingTimers.set(debouncKey, timer);
-            };
-            watcher.onDidCreate(onChanged);
-            watcher.onDidChange(onChanged);
-            context.subscriptions.push(watcher);
-        } catch { /* brain dir not watchable */ }
-    }
+    fs.mkdirSync(brainDir, { recursive: true });
 
-    const convDir = antigravityConversationsDir();
-    if (fs.existsSync(convDir)) {
-        try {
-            const pattern = new vscode.RelativePattern(
-                vscode.Uri.file(convDir),
-                '*.pb'
-            );
-            const watcher = vscode.workspace.createFileSystemWatcher(pattern);
-            const onChanged = (uri) => {
-                const filePath = uri.fsPath;
-                const sessionId = path.basename(filePath, '.pb');
-                const debouncKey = `ag_pb:${sessionId}`;
-                const existing = pendingTimers.get(debouncKey);
-                if (existing) clearTimeout(existing);
-                const timer = setTimeout(() => {
-                    pendingTimers.delete(debouncKey);
-                    processAntigravityPbSession(filePath);
-                }, 3000);
-                pendingTimers.set(debouncKey, timer);
-            };
-            watcher.onDidCreate(onChanged);
-            watcher.onDidChange(onChanged);
-            context.subscriptions.push(watcher);
-        } catch { /* not watchable */ }
-    }
+    // ── 1. Watch for new session subdirectory creation (fast mode trigger) ──
+    // VS Code file watcher fires for files, not bare directories.
+    // We use a native fs.watch on the brain root to catch directory creation.
+    try {
+        const nativeWatcher = fs.watch(brainDir, { persistent: false }, (eventType, filename) => {
+            if (!filename) return;
+            const sessionDir = path.join(brainDir, filename);
+            // Fire 1.5 s after creation so the dir has a chance to settle
+            setTimeout(() => {
+                try {
+                    if (fs.statSync(sessionDir).isDirectory()) {
+                        processAntigravitySession(sessionDir, filename);
+                    }
+                } catch { /* dir disappeared before we got there */ }
+            }, 1500);
+        });
+        context.subscriptions.push({ dispose: () => nativeWatcher.close() });
+    } catch { /* watch failed */ }
+
+    // ── 2. Watch for .resolved file changes (planning mode updates) ──────────
+    // Pattern: brain/<session>/<artifact>.resolved
+    try {
+        const resolvedPattern = new vscode.RelativePattern(
+            vscode.Uri.file(brainDir),
+            '**/*.resolved'
+        );
+        const resolvedWatcher = vscode.workspace.createFileSystemWatcher(resolvedPattern);
+        const onResolved = (uri) => {
+            const filePath = uri.fsPath;
+            const rel = path.relative(brainDir, filePath);
+            const parts = rel.split(path.sep);
+            if (parts.length < 2) return;
+            const sessionId = parts[0];
+            const sessionDir = path.join(brainDir, sessionId);
+            const debounceKey = `ag:${sessionId}`;
+            const existing = pendingTimers.get(debounceKey);
+            if (existing) clearTimeout(existing);
+            const timer = setTimeout(() => {
+                pendingTimers.delete(debounceKey);
+                processAntigravitySession(sessionDir, sessionId);
+            }, 3000);
+            pendingTimers.set(debounceKey, timer);
+        };
+        resolvedWatcher.onDidCreate(onResolved);
+        resolvedWatcher.onDidChange(onResolved);
+        context.subscriptions.push(resolvedWatcher);
+    } catch { /* not watchable */ }
+
+    // ── 3. Also watch *.metadata.json for summary changes ────────────────────
+    try {
+        const metaPattern = new vscode.RelativePattern(
+            vscode.Uri.file(brainDir),
+            '**/*.metadata.json'
+        );
+        const metaWatcher = vscode.workspace.createFileSystemWatcher(metaPattern);
+        const onMeta = (uri) => {
+            const rel = path.relative(brainDir, uri.fsPath);
+            const parts = rel.split(path.sep);
+            if (parts.length < 2) return;
+            const sessionId = parts[0];
+            const sessionDir = path.join(brainDir, sessionId);
+            const debounceKey = `ag:${sessionId}`;
+            const existing = pendingTimers.get(debounceKey);
+            if (existing) clearTimeout(existing);
+            const timer = setTimeout(() => {
+                pendingTimers.delete(debounceKey);
+                processAntigravitySession(sessionDir, sessionId);
+            }, 3000);
+            pendingTimers.set(debounceKey, timer);
+        };
+        metaWatcher.onDidCreate(onMeta);
+        metaWatcher.onDidChange(onMeta);
+        context.subscriptions.push(metaWatcher);
+    } catch { /* not watchable */ }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
