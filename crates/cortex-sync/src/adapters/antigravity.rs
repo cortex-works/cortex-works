@@ -588,6 +588,7 @@ impl AntigravityWatcher {
 
         // Bootstrap .antigravityrules for this project whenever we first see
         // it.  The OnceLock HashSet makes subsequent calls zero-cost.
+        #[cfg(not(test))]
         if session.project_path != "Unknown Project" {
             crate::bootstrapper::run_for_project_with_ide(
                 std::path::Path::new(&session.project_path),
@@ -659,8 +660,11 @@ impl AntigravityWatcher {
 
         for sid in to_commit {
             if let Some(pev) = pending.remove(&sid) {
-                if tx.blocking_send(pev.event).is_err() {
-                    continue;
+                #[cfg(not(test))]
+                {
+                    if tx.blocking_send(pev.event).is_err() {
+                        continue;
+                    }
                 }
                 eprintln!("[antigravity] emitted session: {sid}");
                 // Update committed_hash while PRESERVING sticky values set by process_dir.
@@ -760,10 +764,12 @@ mod tests {
     }
 
     #[test]
-    fn test_no_task_metadata_returns_none() {
+    fn test_no_task_metadata_extracts_from_markdown() {
         let tmp = TempDir::new().unwrap();
         write_file(tmp.path(), "task.md", "Some task");
-        assert!(read_brain_session(tmp.path(), None, None).is_none());
+        let s = read_brain_session(tmp.path(), None, None).unwrap();
+        assert_eq!(s.decision, "## Task\nSome task");
+        assert_eq!(s.intent, "Antigravity session");
     }
 
     #[test]

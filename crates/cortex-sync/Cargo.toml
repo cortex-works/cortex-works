@@ -39,6 +39,7 @@ whoami.workspace       = true
 libc.workspace         = true
 tracing.workspace      = true
 reqwest.workspace      = true
+base64                = "0.22"
 
 # Cortex-Works internal
 cortex-db  = { path = "../cortex-db" }
