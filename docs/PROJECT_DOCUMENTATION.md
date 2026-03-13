@@ -4,7 +4,7 @@ This document describes the current source-backed architecture and operational m
 
 ## Overview
 
-`cortex-works` ships one MCP gateway, a shared persistence layer, a memory daemon, desktop operators, IDE extensions, and a registry-driven tool surface for code work and research.
+`cortex-works` ships one MCP gateway, a shared persistence layer, a memory daemon, desktop operators, and a registry-driven tool surface for code work and research.
 
 The current coordinated release line is `0.2.0-alpha`.
 
@@ -37,11 +37,9 @@ The current coordinated release line is `0.2.0-alpha`.
         └───────────────────┘
 ```
 
-Desktop and extension layer:
+Desktop layer:
 - `apps/cortex-daemon`: tray controller for sync and proxy services.
 - `apps/cortex-studio`: Tauri + React desktop UI.
-- `apps/cortex-chat-ext`: minimal-English compression extension.
-- `apps/cortex-sync-ext`: IDE bridge extension.
 
 ## Registry and tools
 

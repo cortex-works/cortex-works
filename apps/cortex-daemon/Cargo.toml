@@ -22,7 +22,6 @@ cortex_sync = { path = "../../crates/cortex-sync", package = "cortex_sync" }
 
 # Tauri v2 with tray-icon feature enabled.
 tauri = { version = "2", features = ["tray-icon"] }
-rfd = "0.15"
 
 # anyhow for ergonomic error handling.
 anyhow = "1"

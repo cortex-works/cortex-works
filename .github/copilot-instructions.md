@@ -15,10 +15,6 @@ crates/
 apps/
   cortex-studio/  # React + Tauri v2 dashboard
   cortex-daemon/  # System tray: manages cortex-sync + cortex-proxy
-apps/cortex-chat-ext/   # VS Code extension — any-language→minimal-English compression + Copilot injection
-  extension.js          # Main logic: compress prompt → inject into Copilot
-  release.sh            # Auto bump version + build + install  (./release.sh)
-  install-local.sh      # Build + install to all detected IDEs
 ```
 
 ## Tool Map
@@ -85,14 +81,6 @@ kill $(pgrep -f cortex-proxy) && ~/.cortex/bin/cortex-proxy &
 # Tray daemon (dev):
 cargo tauri dev --manifest-path apps/cortex-daemon/Cargo.toml
 ```
-
-## cortex-chat-ext
-
-- Compression prompt style: **Minimal Translator** — direct translation, no semantic extraction.
-- System: `"You are a translator."` | Post-prompted RULES after TEXT block.
-- Release: `cd apps/cortex-chat-ext && ./release.sh` (auto-bumps patch, builds, installs).
-- Flags: `--minor`, `--major`, `--build-only`, `--no-bump`.
-- Port scan: `8080–8089` for local proxy endpoint.
 
 ## LLM Proxy
 

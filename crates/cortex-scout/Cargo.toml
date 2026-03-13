@@ -22,7 +22,7 @@ path = "src/bin/scout.rs"
 
 [dependencies]
 # ── Async runtime ──────────────────────────────────────────────────────────────
-tokio        = { version = "1.49", features = ["full"] }
+tokio        = { version = "1.50", features = ["full"] }
 futures      = "0.3"
 async-trait  = "0.1"
 
@@ -78,7 +78,7 @@ arrow-array.workspace = true
 
 # ── Non-robot search (optional heavy deps) ────────────────────────────────────
 rodio             = { version = "0.21",  optional = true }
-notify-rust       = { version = "4.11",  optional = true }
+notify-rust       = { version = "4.12",  optional = true }
 crossterm         = { version = "0.29",  optional = true }
 atty              = { version = "0.2",   optional = true }
 rdev              = { version = "0.5.3", optional = true }

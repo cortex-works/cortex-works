@@ -296,7 +296,6 @@ function FormatDialog({ onClose, onConfirm }: {
 export default function SettingsPage() {
   const [status,       setStatus]       = useState<DaemonStatus | null>(null);
   const [loading,      setLoading]      = useState(true);
-  const [pauseLoading, setPauseLoading] = useState(false);
   const [showFormat,   setShowFormat]   = useState(false);
   const [formatDone,   setFormatDone]   = useState(false);
   const [copied,       setCopied]       = useState(false);
@@ -462,18 +461,6 @@ export default function SettingsPage() {
     fetchStudioSettings();
   }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings]);
 
-  // ── Toggle pause ───────────────────────────────────────────────────────────
-
-  const togglePause = async () => {
-    setPauseLoading(true);
-    try {
-      const res  = await fetch(`${API}/api/pause`, { method: "POST" });
-      const data = await res.json() as { paused: boolean };
-      setStatus(s => s ? { ...s, paused: data.paused } : s);
-    } finally {
-      setPauseLoading(false);
-    }
-  };
 
   // ── Format journal ─────────────────────────────────────────────────────────
 
@@ -543,17 +530,6 @@ export default function SettingsPage() {
 
         {/* ── Sync & Capture ──────────────────────────────────────────────── */}
         <Section icon={<IconSync />} title="Sync & Capture">
-          <SettingRow
-            label="Pause all syncing"
-            description="When enabled, no new memories are captured from any IDE or tool. Existing data is unaffected."
-            control={
-              <Toggle
-                checked={paused}
-                onChange={togglePause}
-                disabled={loading || pauseLoading}
-              />
-            }
-          />
           <SettingRow
             label="Auto-sync on startup"
             description="Re-run full sync for all tracked codebases when the daemon starts."

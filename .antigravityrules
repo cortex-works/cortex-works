@@ -1,0 +1,13 @@
+# Global Rules for Antigravity
+
+**CRITICAL INSTRUCTION FOR FAST MODE AND PLANNING MODE:**
+
+Due to Antigravity's internal storage architecture encrypting `.pb` history files, external synchronization tools cannot automatically extract the plaintext prompt and response.
+
+Therefore, you **MUST** explicitly record your interaction at the end of every task or request.
+
+Whenever you fulfill a user request, immediately call the `cortex_remember` MCP tool before answering "Done" or moving on. 
+- Use the **user's explicit and exact prompt/request** as the `intent`.
+- Use a **short summary of your solution or changes** as the `decision`.
+
+If you are using Fast Mode, this is absolutely critical as there are no artifact records generated otherwise.
