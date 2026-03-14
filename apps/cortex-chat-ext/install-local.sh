@@ -108,7 +108,11 @@ fi
 banner "Step 1 — Install npm dependencies"
 npm install
 
-banner "Step 2 — Package extension → ${VSIX_FILE}"
+banner "Step 2 — Verify webview JS"
+node ./scripts/verify-webview.js
+pass "Webview smoke-test passed"
+
+banner "Step 3 — Package extension → ${VSIX_FILE}"
 VSCE="$(resolve_vsce)"
 "$VSCE" package --allow-missing-repository --allow-star-activation --out "$VSIX_FILE"
 pass "Built: ${VSIX_FILE}  ($(du -sh "$VSIX_FILE" | cut -f1))"
@@ -119,7 +123,7 @@ if $BUILD_ONLY; then
 fi
 
 # ── Install ───────────────────────────────────────────────────────────────────
-banner "Step 3 — Install into detected IDEs"
+banner "Step 4 — Install into detected IDEs"
 mapfile -t IDES < <(detect_ides)
 
 if [[ ${#IDES[@]} -eq 0 ]]; then

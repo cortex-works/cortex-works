@@ -1,9 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cortex_sync::ModuleFlags;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -24,9 +21,51 @@ struct Modules(Arc<ModuleFlags>);
 struct DaemonGuard(Arc<Mutex<Option<cortex_sync::DaemonHandle>>>);
 struct Exiting(Arc<AtomicBool>);
 
-/// Tracks a cortex-proxy child process spawned by this tray app.
-/// None = proxy not managed here (may still be running embedded in cortex-mcp).
-struct ProxyChild(Arc<Mutex<Option<std::process::Child>>>);
+// ─────────────────────────────────────────────────────────────────────────────
+// Task tracking — Zombie Reaper
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A process that has been marked completed or cancelled but may still be
+/// running.  The Housekeeper loop checks each entry and force-kills stragglers.
+struct CompletedTask {
+    pid: u32,
+    label: String,
+}
+
+/// Registry of processes pending zombie-reaping.  Wrapped in Tauri state so
+/// the Housekeeper thread and the tray event-handler can both enqueue entries.
+/// Returns `true` if the given PID is still running in the OS process table.
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    // POSIX: kill(pid, 0) succeeds (returns 0) if the process exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+#[cfg(not(unix))]
+fn pid_alive(_pid: u32) -> bool { false }
+
+/// Send SIGKILL (Unix) to a single PID.  No-op if the process is already gone.
+fn force_kill_pid(pid: u32, label: &str) {
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        eprintln!("[housekeeper] SIGKILL → zombie PID {pid} ({label})");
+    }
+    #[cfg(not(unix))]
+    eprintln!("[housekeeper] zombie PID {pid} ({label}) — kill not supported on this platform");
+}
+
+/// Drain completed-task entries: for each entry whose PID is still alive,
+/// send SIGKILL and log.  All entries are removed regardless — once we've
+/// attempted a kill, our obligation is discharged.
+fn reap_zombies(registry: &Arc<Mutex<Vec<CompletedTask>>>) {
+    let mut tasks = registry.lock().unwrap_or_else(|e| e.into_inner());
+    tasks.retain(|task| {
+        if pid_alive(task.pid) {
+            force_kill_pid(task.pid, &task.label);
+        }
+        false // always remove after handling
+    });
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers — sync
@@ -72,86 +111,71 @@ fn write_sync_state(running: bool) {
     let _ = std::fs::write(path, payload);
 }
 
-
 // ─────────────────────────────────────────────────────────────────────────────
-// Helpers — proxy
+// Health Telemetry
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Locate the proxy binary.
-/// Prefers `cortex-proxy` (lightweight standalone HTTP proxy);
-/// falls back to `cortex-mcp` (which embeds the proxy as a background thread).
-///
-/// Search order for each candidate:
-///   1. `~/.cortex/bin/<name>`  — canonical install location
-///   2. Sibling of this executable (inside .app bundle MacOS dir)
-///   3. PATH via `which <name>`
-fn find_proxy_binary() -> Option<std::path::PathBuf> {
-    for name in &["cortex-proxy", "cortex-mcp"] {
-        // 1. ~/.cortex/bin/
-        if let Some(home) = dirs::home_dir() {
-            let p = home.join(".cortex").join("bin").join(name);
-            if p.exists() {
-                return Some(p);
-            }
-        }
-        // 2. Sibling of this executable
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let p = dir.join(name);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
-        }
-        // 3. PATH
-        if let Ok(output) = std::process::Command::new("which").arg(name).output() {
-            if output.status.success() {
-                let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Some(std::path::PathBuf::from(s));
-                }
-            }
-        }
-    }
-    None
+/// Read the highest CPU core temperature (°C) and detect thermal throttling.
+/// Returns `(cpu_temp_celsius, is_throttling)`.
+fn read_health() -> (Option<f32>, bool) {
+    use sysinfo::Components;
+    let components = Components::new_with_refreshed_list();
+    let cpu_temp: Option<f32> = components.iter()
+        .filter(|c| {
+            let lbl = c.label().to_lowercase();
+            lbl.contains("cpu") || lbl.contains("core") || lbl.contains("package")
+        })
+        .map(|c| c.temperature())
+        .reduce(f32::max);
+
+    // macOS: hw.cputhrottled == 1 → CPU is being frequency-capped by the OS.
+    #[cfg(target_os = "macos")]
+    let throttling = {
+        let sys = std::process::Command::new("sysctl")
+            .args(["-n", "hw.cputhrottled"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .map(|v| v == 1)
+            .unwrap_or(false);
+        // Heuristic fallback: treat > 95 °C as throttling even without sysctl.
+        sys || cpu_temp.map(|t| t > 95.0).unwrap_or(false)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let throttling = cpu_temp.map(|t| t > 95.0).unwrap_or(false);
+
+    (cpu_temp, throttling)
 }
 
-/// Fast TCP probe — returns the first port in 8080–8089 that has a listener.
-/// Returns None if no proxy is reachable within 50 ms per port.
-fn probe_proxy_port() -> Option<u16> {
-    for port in 8080_u16..8090 {
-        if std::net::TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            Duration::from_millis(50),
-        )
-        .is_ok()
-        {
-            return Some(port);
-        }
+/// Write the full heartbeat payload including health telemetry.
+/// Called by the Housekeeper loop every 8 s so coordinators can detect
+/// thermal pressure and optionally delay heavy task scheduling.
+fn write_heartbeat(running: bool) {
+    let path = sync_state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    None
+    let updated_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let (cpu_temp, thermal_throttling) = read_health();
+    // Smart Scheduling Hint: raise low_priority flag when the node is
+    // thermally throttled so coordinators can defer heavy work.
+    let low_priority = thermal_throttling;
+    let temp_str = cpu_temp
+        .map(|t| format!("{:.1}", t))
+        .unwrap_or_else(|| "null".to_string());
+    let payload = format!(
+        "{{\"running\":{running},\"updated_at_ms\":{updated_at_ms},\
+\"cpu_temp_celsius\":{temp_str},\
+\"thermal_throttling\":{thermal_throttling},\
+\"low_priority\":{low_priority}}}"
+    );
+    let _ = std::fs::write(path, payload);
 }
 
-/// Returns true if the child process we spawned is still alive.
-/// Cleans up the slot if the child has already exited.
-fn proxy_child_alive(guard: &Arc<Mutex<Option<std::process::Child>>>) -> bool {
-    let mut lock = guard.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(child) = lock.as_mut() {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                *lock = None;
-                false
-            }
-            Ok(None) => true,
-            Err(_) => {
-                *lock = None;
-                false
-            }
-        }
-    } else {
-        false
-    }
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LaunchAgent helpers (macOS only)
@@ -234,30 +258,10 @@ fn set_launch_on_login(_enable: bool) {}
 fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let running = app.state::<SyncRunning>().0.load(Ordering::Relaxed);
     let flags = app.state::<Modules>().0.clone();
+
     let sync_status = if running { "🟢  Sync Running" } else { "🔴  Sync Paused" };
     let sync_toggle = if running { "Pause Sync" } else { "Resume Sync" };
     let login_on = is_launch_on_login();
-
-    // ── Proxy status ───────────────────────────────────────────────────────
-    let proxy_child = app.state::<ProxyChild>().0.clone();
-    let our_proxy_running = proxy_child_alive(&proxy_child);
-    let external_proxy_port = probe_proxy_port();
-    let any_proxy_up = our_proxy_running || external_proxy_port.is_some();
-
-    let proxy_status = if any_proxy_up {
-        if let Some(port) = external_proxy_port {
-            format!("🔀  Proxy → http://127.0.0.1:{port}/v1")
-        } else {
-            "🔀  Proxy: Running".into()
-        }
-    } else {
-        "🔀  Proxy: Off".into()
-    };
-    let proxy_toggle_label = if our_proxy_running {
-        "Stop Proxy"
-    } else {
-        "Start Proxy"
-    };
 
     // ── IDE sub-menu ───────────────────────────────────────────────────────
     let ide_sub = SubmenuBuilder::new(app, "IDE Sources")
@@ -363,14 +367,6 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
             None::<&str>,
         )?)
         .separator()
-        // ── Proxy section ────────────────────────────────────────────────────
-        .item(&tauri::menu::MenuItem::with_id(
-            app, "proxy_status", &proxy_status, false, None::<&str>,
-        )?)
-        .item(&tauri::menu::MenuItem::with_id(
-            app, "proxy_toggle", proxy_toggle_label, true, None::<&str>,
-        )?)
-        .separator()
         // ── Settings / Login ─────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
             app, "settings", "⚙  Open Config Folder…", true, None::<&str>,
@@ -391,12 +387,8 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let tray = app.tray_by_id("main").expect("tray 'main' must exist");
     tray.set_menu(Some(menu))?;
 
-    let tooltip = if running && any_proxy_up {
-        "CortexDaemon — Sync + Proxy Running"
-    } else if running {
+    let tooltip = if running {
         "CortexDaemon — Sync Running"
-    } else if any_proxy_up {
-        "CortexDaemon — Proxy Running"
     } else {
         "CortexDaemon — Idle"
     };
@@ -419,41 +411,6 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 "[cortex_daemon] Sync {}.",
                 if now_running { "resumed" } else { "paused" }
             );
-        }
-        "proxy_toggle" => {
-            let proxy_guard = app.state::<ProxyChild>().0.clone();
-            let is_alive = proxy_child_alive(&proxy_guard);
-            if is_alive {
-                // Stop our managed child
-                let mut lock = proxy_guard.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(ref mut child) = lock.as_mut() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                *lock = None;
-                eprintln!("[cortex_daemon] cortex-proxy stopped.");
-            } else {
-                // Start cortex-proxy (standalone HTTP proxy server).
-                // Falls back to cortex-mcp which embeds the proxy as a background thread.
-                match find_proxy_binary() {
-                    Some(bin) => {
-                        match std::process::Command::new(&bin).spawn() {
-                            Ok(child) => {
-                                let mut lock = proxy_guard.lock().unwrap_or_else(|e| e.into_inner());
-                                *lock = Some(child);
-                                eprintln!("[cortex_daemon] Proxy started: {}", bin.display());
-                            }
-                            Err(e) => {
-                                eprintln!("[cortex_daemon] Failed to start proxy: {e}");
-                            }
-                        }
-                    }
-                    None => {
-                        eprintln!("[cortex_daemon] Neither cortex-proxy nor cortex-mcp found.");
-                        eprintln!("[cortex_daemon] Install with: ./scripts/install_app.sh daemon");
-                    }
-                }
-            }
         }
         "mod_sync_history" => {
             let flags = &app.state::<Modules>().0;
@@ -510,15 +467,6 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             set_launch_on_login(!is_launch_on_login());
         }
         "quit" => {
-            // Stop our managed proxy child if running.
-            if let Some(pc) = app.try_state::<ProxyChild>() {
-                let mut lock = pc.0.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(ref mut child) = lock.as_mut() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                *lock = None;
-            }
             if let Some(exiting) = app.try_state::<Exiting>() {
                 exiting.0.store(true, Ordering::SeqCst);
             }
@@ -552,7 +500,7 @@ fn main() {
     let module_flags: Arc<ModuleFlags> = Arc::new(ModuleFlags::default());
     let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> =
         Arc::new(Mutex::new(None));
-    let proxy_child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+    let task_registry: Arc<Mutex<Vec<CompletedTask>>> = Arc::new(Mutex::new(Vec::new()));
 
     let (flag_setup, mods_setup, storage_setup) = (
         sync_running.clone(),
@@ -560,20 +508,25 @@ fn main() {
         daemon_storage.clone(),
     );
     let heartbeat_flag = sync_running.clone();
+    let housekeeper_registry = task_registry.clone();
 
     tauri::Builder::default()
         .manage(SyncRunning(sync_running))
         .manage(Modules(module_flags))
         .manage(DaemonGuard(daemon_storage))
         .manage(Exiting(exiting_flag))
-        .manage(ProxyChild(proxy_child))
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            // ── Housekeeper loop ───────────────────────────────────────────
+            // Every 8 s: (1) reap zombie processes whose PIDs are still alive
+            // after their tasks completed, (2) write heartbeat with health
+            // telemetry so coordinators can apply Smart Scheduling Hints.
             let hb_flag = heartbeat_flag.clone();
             std::thread::spawn(move || loop {
-                write_sync_state(hb_flag.load(Ordering::Relaxed));
+                reap_zombies(&housekeeper_registry);
+                write_heartbeat(hb_flag.load(Ordering::Relaxed));
                 std::thread::sleep(Duration::from_secs(8));
             });
 

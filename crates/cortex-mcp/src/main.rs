@@ -265,26 +265,20 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             let _ = std::io::stdout().write_all(ping_s.as_bytes());
             let _ = std::io::stdout().flush();
 
-            // Step B: sleep to allow IDE client state machine to fully settle
-            // AND to give the proxy thread's tokio runtime time to bind.
+            // Step B: sleep to allow IDE client state machine to fully settle.
             std::thread::sleep(std::time::Duration::from_millis(2000));
 
-            // Step C: announce the actual proxy URL (proxy is bound by now).
-            let proxy_url = cortex_proxy::bound_port()
-                .map(|p| format!("http://127.0.0.1:{p}/v1"))
-                .unwrap_or_else(|| "http://127.0.0.1:8080/v1".into());
-            let proxy_notif = serde_json::json!({
+            // Step C: notify that cortex-sync is the LLM settings source-of-truth.
+            let sync_notif = serde_json::json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/message",
                 "params": {
                     "level": "info",
                     "logger": "cortex-mcp",
-                    "data": format!(
-                        "✓ True Middleware proxy ready → {proxy_url}  |  Set this as your IDE OpenAI Base URL."
-                    )
+                    "data": "✓ cortex-sync ready → http://127.0.0.1:47474  |  Configure inference via GET/POST /api/inference/settings"
                 }
             });
-            let mut proxy_s = serde_json::to_string(&proxy_notif).unwrap_or_default();
+            let mut proxy_s = serde_json::to_string(&sync_notif).unwrap_or_default();
             proxy_s.push('\n');
             let _ = std::io::stdout().write_all(proxy_s.as_bytes());
             let _ = std::io::stdout().flush();
@@ -299,30 +293,13 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
             let _ = std::io::stdout().write_all(notif_s.as_bytes());
             let _ = std::io::stdout().flush();
 
-            tracing::info!("boot-notifier: proxy ready at {proxy_url}, emitted notifications/tools/list_changed");
+            tracing::info!("boot-notifier: cortex-sync ready, emitted notifications/tools/list_changed");
         })
         .expect("failed to spawn boot-notifier thread");
 
-    // ── 6. Embedded proxy server (True Middleware) ────────────────────────
-    // cortex-proxy runs in a dedicated OS thread with its own multi-thread
-    // tokio runtime — completely isolated from the synchronous MCP loop.
-    // The IDE can point its OpenAI Base URL to http://127.0.0.1:8080/v1 and
-    // every prompt will be auto-compressed before reaching the cloud LLM.
-    std::thread::Builder::new()
-        .name("cortex-proxy".into())
-        .spawn(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("cortex-proxy-worker")
-                .build()
-                .expect("failed to create tokio runtime for cortex-proxy")
-                .block_on(async {
-                    if let Err(e) = cortex_proxy::start_proxy_server().await {
-                        tracing::warn!("cortex-proxy exited: {e}");
-                    }
-                });
-        })
-        .expect("failed to spawn cortex-proxy thread");
+    // Note: cortex-proxy has been removed. LLM inference is now routed through
+    // external providers (Ollama, LM Studio, OpenAI) configured via
+    // POST http://127.0.0.1:47474/api/inference/settings  (managed by cortex-sync).
 
     let stdin = std::io::stdin();
     // Use BufWriter<Stdout> (NOT StdoutLock) so the stdout mutex is released

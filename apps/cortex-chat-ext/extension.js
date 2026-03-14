@@ -1,521 +1,1157 @@
-const vscode = require('vscode');
+let vscode = null;
+try {
+  vscode = require('vscode');
+} catch (_) {
+  vscode = null;
+}
 const http = require('http');
-const https = require('https');
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CORTEX CHAT EXTENSION — UI-level compression + Copilot injection
+// CORTEX CHAT EXTENSION — Thin Client
 //
-// Flow: User presses Alt+Shift+C  →  showInputBox  →  local GGUF LLM compresses
-//       to minimal English  →  injected into Copilot chat panel + auto-submitted
-//
-// The Cloud LLM (Copilot / Anthropic) NEVER sees raw non-English text or
-// verbose English when local normalization succeeds.
+// All persistent state (queue, inference settings) lives in cortex-sync at
+// 127.0.0.1:47474.  The extension is a pure UI shell: it renders a webview that
+// talks directly to the REST API and opens the IDE chat panel.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const PORT_RANGE = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
+const SYNC_BASE = 'http://127.0.0.1:47474';
+const DEFAULT_NORMALIZE_PROMPT = 'You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.';
 
-// Minimal-English normalization — direct translation/cleanup, no semantic extraction.
-// Small local models handle this more reliably than higher-level summarization.
-// Post-prompted instruction placed AFTER text for recency-bias attention models.
-const COMPRESS_SYSTEM = 'You are a multilingual developer prompt translator. Follow the INSTRUCTION at the end of the message.';
+// ── IDE presets — command ID + arg key per IDE / chat plugin ──────────────────
+const IDE_PRESETS = {
+    vscode:      { label: 'VS Code — Copilot Chat',  chatCommand: 'workbench.action.chat.open',                 chatCommandArg: 'query' },
+    cursor:      { label: 'Cursor AI',                chatCommand: 'aichat.newchataction',                       chatCommandArg: ''      },
+    windsurf:    { label: 'Windsurf (Codeium)',        chatCommand: 'windsurf.openCopilotChat',                  chatCommandArg: 'query' },
+    continue_ext:{ label: 'Continue extension',        chatCommand: 'continue.focusContinueInputWithoutClear',   chatCommandArg: 'text'  },
+    custom:      { label: 'Custom / Other',            chatCommand: '',                                           chatCommandArg: 'query' },
+};
 
-// Build post-prompted user message: TEXT in triple-quotes then instruction last
-function buildCompressPrompt(text, sourceLanguageHint = '') {
-    const hint = sourceLanguageHint && sourceLanguageHint.trim()
-        ? 'SOURCE_LANGUAGE_HINT: ' + sourceLanguageHint.trim() + '\n'
-        : '';
+const DEFAULT_IDE_SETTINGS = {
+    ideType:          'vscode',
+    chatCommand:      'workbench.action.chat.open',
+    chatCommandArg:   'query',
+    sendMethod:       'command',   // 'command' | 'clipboard'
+    normalizeMode:    'auto',      // 'auto' | 'always' | 'off'
+    normalizeTimeout: 30,          // seconds
+    normalizePrompt:  DEFAULT_NORMALIZE_PROMPT,
+    thinkMode:        false,
+  benchmarkText:    'แก้ไขไฟล์ apps/cortex-chat-ext/extension.js ให้เพิ่ม think mode โดยไม่แตะ package.json',
+  benchmarkModels:  ['qwen3.5:2b', 'qwen3.5:4b'],
+  shortcutMac:      '',
+  shortcutLinux:    '',
+  shortcutWindows:  '',
+};
 
-    return (
-        'TEXT:\n"""\n' + text + '\n"""\n\n' +
-        hint +
-        'INSTRUCTION: Detect the source language automatically and rewrite the text above into minimal English for a coding assistant.\n' +
-        'RULES:\n' +
-        '1. Translate or normalize directly. Do not analyze or summarize beyond the user intent.\n' +
-        '2. Preserve code, file paths, commands, flags, errors, API names, versions, and identifiers exactly.\n' +
-        '3. Drop conversational fillers and repetition.\n' +
-        '4. Keep the result short, simple, and technically precise.\n' +
-        '5. If the input is already concise English, lightly normalize only.\n' +
-        '6. DO NOT output markdown formatting, code blocks (```), or quotes (""").'
-    );
+function configuredIdeDefaults() {
+  if (!vscode || !vscode.workspace || typeof vscode.workspace.getConfiguration !== 'function') {
+    return Object.assign({}, DEFAULT_IDE_SETTINGS);
+  }
+  const config = vscode.workspace.getConfiguration('cortexChat');
+  return Object.assign({}, DEFAULT_IDE_SETTINGS, {
+    normalizePrompt: config.get('normalizePrompt', DEFAULT_IDE_SETTINGS.normalizePrompt),
+    thinkMode: config.get('thinkMode', DEFAULT_IDE_SETTINGS.thinkMode),
+  });
 }
 
-function isLikelyMinimalEnglish(text, maxLength) {
-    if (text.length >= maxLength) return false;
-    if (!/^[\x00-\x7F]+$/.test(text)) return false;
-
-    const normalized = text.trim().toLowerCase();
-    if (!/[a-z]/.test(normalized)) return false;
-
-    const looksCommandish = /^[\w\s./:@#\-+,'"!?()[\]{}]+$/.test(normalized);
-    if (!looksCommandish) return false;
-
-    return (
-        /^(\/\s*)?(fix|debug|review|explain|summarize|refactor|write|create|add|remove|rename|find|search|build|run|test)\b/.test(normalized)
-        || /\b(please|help|why|how|what)\b/.test(normalized)
-        || /\b(bug|error|issue|failing|tests?|compile|build|refactor|docs?|code|file|files|function|class|api|config|login|auth)\b/.test(normalized)
-    );
+function getPlatformShortcut(settings) {
+  switch (process.platform) {
+    case 'darwin': return settings.shortcutMac || '';
+    case 'win32': return settings.shortcutWindows || '';
+    default: return settings.shortcutLinux || '';
+  }
 }
 
-// ── Known HuggingFace model presets ─────────────────────────────────────────
-// `id` uses llama.cpp / HF style: "org/repo:quant"
-const KNOWN_MODELS = [
-    { label: 'Qwen3-1.7B  Q4_K_M  (1.1 GB) ★ default', id: 'unsloth/Qwen3-1.7B-GGUF:Q4_K_M' },
-    { label: 'Qwen3-1.7B  Q8_0   (1.9 GB)',             id: 'unsloth/Qwen3-1.7B-GGUF:Q8_0'   },
-    { label: 'Qwen3-4B    Q4_K_M  (2.6 GB)',            id: 'unsloth/Qwen3-4B-GGUF:Q4_K_M'   },
-    { label: 'Qwen3-4B    Q8_0   (4.7 GB)',             id: 'unsloth/Qwen3-4B-GGUF:Q8_0'     },
-    { label: 'Qwen3-8B    Q4_K_M  (5.2 GB)',            id: 'unsloth/Qwen3-8B-GGUF:Q4_K_M'   },
-    { label: 'Qwen3-14B   Q4_K_M  (9.8 GB)',            id: 'unsloth/Qwen3-14B-GGUF:Q4_K_M'  },
-];
-
-// ── Parse a model ID string ────────────────────────────────────────────────
-// Returns { repo, file, quant }.
-//   quant is non-null when the file must be resolved via HF API.
-//
-// Accepted formats:
-//   org/repo:quant          → { repo:'org/repo', file:null,      quant:'Q4_K_M' }
-//   org/repo/file.gguf      → { repo:'org/repo', file:'f.gguf',  quant:null }
-//   https://hf.co/.../f.gguf → { repo:'org/repo', file:'f.gguf',  quant:null }
-//   file.gguf               → { repo:'',         file:'f.gguf',  quant:null }
-function parseModelId(input) {
-    const s = (input || '').trim();
-    // Full HF URL
-    const urlMatch = s.match(/huggingface\.co\/([^/]+\/[^/]+)\/resolve\/[^/]+\/([^/?#]+\.gguf)/i);
-    if (urlMatch) return { repo: urlMatch[1], file: urlMatch[2], quant: null };
-    // org/repo:quant  (llama.cpp / HF style)
-    const colonMatch = s.match(/^([^/]+\/[^/:]+):([^/\s]+)$/);
-    if (colonMatch) return { repo: colonMatch[1], file: null, quant: colonMatch[2] };
-    // org/repo/file.gguf
-    if (s.includes('/') && s.endsWith('.gguf')) {
-        const slash = s.lastIndexOf('/');
-        return { repo: s.slice(0, slash), file: s.slice(slash + 1), quant: null };
-    }
-    // bare filename
-    return { repo: '', file: s, quant: null };
+function clipboardFallbackMessage(settings) {
+  const shortcut = getPlatformShortcut(settings);
+  if (shortcut) {
+    return `Copied to clipboard - open chat with ${shortcut} and paste.`;
+  }
+  return 'Copied to clipboard - paste into chat.';
 }
 
-// ── Resolve org/repo:quant → actual filename via HF siblings API ─────────────
-function resolveHFQuant(repo, quant) {
-    return new Promise(resolve => {
-        const req = https.get(
-            `https://huggingface.co/api/models/${encodeURIComponent(repo).replace('%2F', '/')}`,
-            { headers: { 'User-Agent': 'cortex-chat-vscode/1.0' } },
-            res => {
-                let data = '';
-                res.on('data', d => data += d);
-                res.on('end', () => {
-                    try {
-                        const files = (JSON.parse(data).siblings || [])
-                            .map(s => s.rfilename)
-                            .filter(f => f.endsWith('.gguf'));
-                        resolve(files.find(f => f.toUpperCase().includes(quant.toUpperCase())) || null);
-                    } catch (_) { resolve(null); }
-                });
-            }
-        );
-        req.on('error', () => resolve(null));
-        req.setTimeout(8000, () => { req.destroy(); resolve(null); });
-    });
+function getNonce() {
+  return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
 }
 
-// ── Fully resolve a modelId to { repo, file } (async) ─────────────────────
-async function resolveModelId(input) {
-    const { repo, file, quant } = parseModelId(input);
-    if (file) return { repo, file };  // already fully resolved
-    // Need to look up the filename via HF API
-    const resolved = await resolveHFQuant(repo, quant);
-    if (resolved) return { repo, file: resolved };
-    throw new Error(`Cannot resolve "${quant}" in ${repo} — check the repo name or use the full filename`);
-}
-
-// ── List models (GET /v1/local/models) ───────────────────────────────────────
-function listModels(port) {
-    return new Promise((resolve) => {
-        const req = http.request({
-            hostname: '127.0.0.1', port, path: '/v1/local/models', method: 'GET'
-        }, res => {
-            let data = '';
-            res.on('data', d => data += d);
-            res.on('end', () => {
-                try { resolve(JSON.parse(data).models || []); }
-                catch (_) { resolve([]); }
-            });
-        });
-        req.on('error', () => resolve([]));
-        req.setTimeout(3000, () => { req.destroy(); resolve([]); });
-        req.end();
-    });
-}
-
-// ── Reload model (POST /v1/local/reload-model) ────────────────────────────────
-// `modelRepo` is the HuggingFace repo (e.g. "unsloth/Qwen3-4B-GGUF").
-// If omitted/empty the server uses its built-in default download URL.
-function reloadModel(port, modelName, modelRepo) {
-    return new Promise((resolve, reject) => {
-        const body = JSON.stringify({ model: modelName, repo: modelRepo || '' });
-        const req = http.request({
-            hostname: '127.0.0.1', port, path: '/v1/local/reload-model', method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
-        }, res => {
-            let data = '';
-            res.on('data', d => data += d);
-            res.on('end', () => {
-                try {
-                    const json = JSON.parse(data);
-                    if (res.statusCode === 200) resolve(json);
-                    else reject(new Error(json.error || `status ${res.statusCode}`));
-                } catch (e) { reject(e); }
-            });
-        });
-        req.on('error', reject);
-        // No timeout — download can take several minutes
-        req.write(body);
-        req.end();
-    });
-}
-
-// ── Port probe ────────────────────────────────────────────────────────────────
-function probePort(port) {
-    return new Promise(resolve => {
-        const req = http.request(
-            { hostname: '127.0.0.1', port, path: '/v1/local/chat/completions', method: 'HEAD' },
-            () => resolve(port)
-        );
-        req.on('error', () => resolve(null));
-        req.setTimeout(300, () => { req.destroy(); resolve(null); });
-        req.end();
-    });
-}
-
-async function findLocalPort() {
-    for (const port of PORT_RANGE) {
-        const found = await probePort(port);
-        if (found) return found;
-    }
-    return null;
-}
-
-// ── Local LLM call ────────────────────────────────────────────────────────────
-function callLocalLLM(port, userPrompt) {
-    return new Promise((resolve, reject) => {
-        const cfg = vscode.workspace.getConfiguration('cortexChat');
-        const sourceLanguageHint = cfg.get('sourceLanguageHint', '');
-        const body = JSON.stringify({
-            messages: [
-                { role: 'system', content: COMPRESS_SYSTEM },
-                { role: 'user', content: buildCompressPrompt(userPrompt, sourceLanguageHint) }
-            ],
-            max_tokens: cfg.get('maxTokens', 60),
-            temperature: cfg.get('temperature', 0.0),
-            top_k: 1,
-            repetition_penalty: cfg.get('repetitionPenalty', 1.15)
-        });
-
-        const req = http.request({
-            hostname: '127.0.0.1',
-            port,
-            path: '/v1/local/chat/completions',
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(body)
-            }
-        }, res => {
-            let data = '';
-            res.on('data', d => data += d);
-            res.on('end', () => {
-                try {
-                    const json = JSON.parse(data);
-                    if (json.error) {
-                        reject(new Error(json.error.message || 'engine_error'));
-                    } else {
-                        resolve(json.choices[0].message.content.trim());
-                    }
-                } catch (e) {
-                    reject(new Error('Parse error: ' + data.substring(0, 100)));
-                }
-            });
-        });
-
-        req.on('error', reject);
-        const timeoutMs = vscode.workspace.getConfiguration('cortexChat').get('llmTimeoutMs', 30000);
-        req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error(`Timeout after ${timeoutMs}ms`)); });
-        req.write(body);
-        req.end();
-    });
-}
-
-// ── Health check (fast ping — 1.5s timeout) ───────────────────────────────────
-function checkHealth(port) {
-    return new Promise(resolve => {
-        const body = JSON.stringify({
-            messages: [{ role: 'user', content: 'ping' }],
-            max_tokens: 1,
-            temperature: 0.0
-        });
-        const req = http.request({
-            hostname: '127.0.0.1', port,
-            path: '/v1/local/chat/completions', method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
-        }, res => { res.resume(); resolve(res.statusCode < 500); });
-        req.on('error', () => resolve(false));
-        req.setTimeout(1500, () => { req.destroy(); resolve(false); });
-        req.write(body);
-        req.end();
-    });
-}
-
-// ── Chunk long text by paragraphs/lines (charLimit per chunk) ─────────────────
-function splitIntoChunks(text, charLimit = 300) {
-    if (text.length <= charLimit) return [text];
-    const chunks = [];
-    let current = '';
-    const paragraphs = text.split(/\n\n+/);
-    for (const para of paragraphs) {
-        const lines = para.split('\n');
-        for (const line of lines) {
-            const candidate = current ? current + '\n' + line : line;
-            if (candidate.length > charLimit && current.length > 0) {
-                chunks.push(current.trim());
-                current = line;
-            } else {
-                current = candidate;
-            }
-        }
-        current += '\n';
-    }
-    if (current.trim()) chunks.push(current.trim());
-    return chunks.filter(c => c.length > 0);
-}
-
-// ── Sidebar WebView Provider ──────────────────────────────────────────────────
+// ── Sidebar WebView Provider ───────────────────────────────────────────────────
 class CortexChatViewProvider {
     constructor(context) {
         this._context = context;
         this._view = null;
     }
 
+  _proxyApiRequest(msg) {
+    if (!this._view || !msg || !msg.requestId) {
+      return;
+    }
+
+    const requestId = String(msg.requestId);
+    const path = typeof msg.path === 'string' ? msg.path : '';
+    const method = typeof msg.method === 'string' ? msg.method.toUpperCase() : 'GET';
+    const headers = msg.headers && typeof msg.headers === 'object' ? msg.headers : {};
+    const body = typeof msg.body === 'string' ? msg.body : null;
+    const timeoutMs = Math.max(1000, Number(msg.timeoutMs) || 8000);
+
+    const url = new URL(SYNC_BASE + path);
+    const options = {
+      hostname: url.hostname,
+      port: Number(url.port) || 80,
+      path: url.pathname + url.search,
+      method,
+      headers: Object.assign({}, headers),
+    };
+
+    if (body) {
+      options.headers['Content-Length'] = Buffer.byteLength(body);
+    }
+
+    const send = (resolve) => {
+      const req = http.request(options, (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const bodyText = Buffer.concat(chunks).toString('utf8');
+          resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, bodyText, error: null });
+        });
+        res.on('error', (e) => {
+          resolve({ ok: false, status: 0, bodyText: '', error: e.message });
+        });
+      });
+
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        resolve({ ok: false, status: 0, bodyText: '', error: `Backend request timed out after ${timeoutMs}ms` });
+      });
+
+      req.on('error', (e) => {
+        const msg2 = e.code === 'ECONNREFUSED' || e.code === 'ENOENT'
+          ? `Cortex sync is not running. Start cortex-daemon or run cortex_sync.`
+          : `Cortex sync backend unavailable (${e.code || e.message})`;
+        resolve({ ok: false, status: 0, bodyText: '', error: msg2 });
+      });
+
+      if (body) req.write(body);
+      req.end();
+    };
+
+    new Promise(send).then((result) => {
+      this._post({
+        type: 'apiResponse',
+        requestId,
+        ok: result.ok,
+        status: result.status,
+        bodyText: result.bodyText,
+        error: result.error || null,
+      });
+    });
+  }
+
     resolveWebviewView(webviewView) {
         this._view = webviewView;
         webviewView.webview.options = { enableScripts: true };
-        webviewView.webview.html = this._html();
+        const wsPath = ((vscode.workspace.workspaceFolders || [])[0] || {})?.uri?.fsPath || '';
+      const ideSettings = Object.assign({}, configuredIdeDefaults(),
+            this._context.globalState.get('cortex.ideSettings', {}));
+        webviewView.webview.html = this._html(wsPath, ideSettings, webviewView.webview.cspSource);
+
         webviewView.webview.onDidReceiveMessage(async msg => {
-            if (msg.type === 'send') await this._handleSend(msg.text);
-            if (msg.type === 'openSettings') vscode.commands.executeCommand('workbench.action.openSettings', 'cortexChat');
-            if (msg.type === 'selectModel') vscode.commands.executeCommand('cortex.selectModel');
+            if (msg.type === 'openChat') {
+              const s = Object.assign({}, configuredIdeDefaults(),
+                    this._context.globalState.get('cortex.ideSettings', {}));
+                if (s.sendMethod === 'clipboard' || !s.chatCommand) {
+                    await vscode.env.clipboard.writeText(msg.query || '');
+                  this._post({ type: 'info', text: clipboardFallbackMessage(s) });
+                    return;
+                }
+                try {
+                    const cmdArgs = s.chatCommandArg
+                        ? { [s.chatCommandArg]: msg.query || '' }
+                        : undefined;
+                    await vscode.commands.executeCommand(s.chatCommand, cmdArgs);
+                } catch (_) {
+                    await vscode.env.clipboard.writeText(msg.query || '');
+                    this._post({ type: 'info', text: clipboardFallbackMessage(s) });
+                }
+            } else if (msg.type === 'saveIdeSettings') {
+                await this._context.globalState.update('cortex.ideSettings', msg.settings);
+                this._post({ type: 'ideSettingsSaved' });
+            } else if (msg.type === 'apiRequest') {
+              await this._proxyApiRequest(msg);
+            } else if (msg.type === 'webviewError') {
+              vscode.window.showErrorMessage('Cortex Chat webview failed: ' + (msg.text || 'unknown error'));
+            }
         });
     }
 
-    async _handleSend(rawInput) {
-        if (!rawInput?.trim()) return;
-        const input = rawInput.trim();
-        this._post({ type: 'status', text: 'checking...' });
-
-        let payload = input;
-        // Skip the local hop only when the text already looks like minimal English.
-        const skipLen = vscode.workspace.getConfiguration('cortexChat').get('skipCompressionLength', 40);
-        const alwaysCompress = vscode.workspace.getConfiguration('cortexChat').get('alwaysCompress', false);
-        const shouldBypassCompression = !alwaysCompress && isLikelyMinimalEnglish(input, skipLen);
-
-        if (!shouldBypassCompression) {
-            const port = await findLocalPort();
-            const alive = port ? await checkHealth(port) : false;
-
-            if (!alive) {
-                // Fallback: proxy offline or unhealthy → send original prompt as-is
-                this._post({ type: 'warn', text: 'proxy offline — sending raw' });
-            } else {
-                try {
-                    const chunkSize = vscode.workspace.getConfiguration('cortexChat').get('chunkSize', 300);
-                    const chunks = splitIntoChunks(input, chunkSize);
-                    if (chunks.length === 1) {
-                        this._post({ type: 'status', text: 'compressing...' });
-                        payload = await callLocalLLM(port, input);
-                    } else {
-                        // Long prompt — compress each chunk then merge
-                        const results = [];
-                        for (let i = 0; i < chunks.length; i++) {
-                            this._post({ type: 'status', text: `compressing ${i + 1}/${chunks.length}...` });
-                            results.push(await callLocalLLM(port, chunks[i]));
-                        }
-                        const merged = results.join(' ');
-                        // Recursive pass: if merged result is still long, compress once more
-                        if (merged.length > chunkSize) {
-                            this._post({ type: 'status', text: 'final pass...' });
-                            payload = await callLocalLLM(port, merged);
-                        } else {
-                            payload = merged;
-                        }
-                    }
-                } catch (e) {
-                    this._post({ type: 'warn', text: `compress failed: ${e.message}` });
-                    payload = input; // fallback to raw on any error
-                }
-            }
-        }
-
-        this._post({ type: 'sent', compressed: payload });
-
-        try {
-            await vscode.commands.executeCommand('workbench.action.chat.open', { query: payload });
-            setTimeout(async () => {
-                try {
-                    await vscode.commands.executeCommand('workbench.action.chat.acceptInput');
-                } catch (_) {
-                    await vscode.env.clipboard.writeText(payload);
-                    this._post({ type: 'info', text: 'copied to clipboard — paste into Copilot' });
-                }
-            }, 450);
-        } catch (_) {
-            await vscode.env.clipboard.writeText(payload);
-            this._post({ type: 'info', text: 'copied to clipboard — paste into Copilot' });
-        }
-    }
-
-    // Post model-loading status into the webview panel
-    postModelStatus(text, isLoading = false) {
-        this._post({ type: 'modelStatus', text, isLoading });
-    }
-
-    async loadModel(modelId) {
-        const port = await findLocalPort();
-        if (!port) {
-            this.postModelStatus('⚠ proxy offline', false);
-            vscode.window.showWarningMessage('Cortex proxy is offline. Start cortex-mcp first.');
-            return;
-        }
-        // Show the human-readable id immediately while we (possibly) resolve quant
-        this.postModelStatus(`🔄 resolving ${modelId}…`, true);
-        vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: resolving ${modelId}…`);
-        let resolved;
-        try {
-            resolved = await resolveModelId(modelId);
-        } catch (e) {
-            this.postModelStatus(`⚠ ${e.message}`, false);
-            vscode.window.showErrorMessage(`Cortex: ${e.message}`);
-            return;
-        }
-        const { file, repo } = resolved;
-        const label = modelId; // keep the short form (e.g. org/repo:quant) for display
-        this.postModelStatus(`🔄 loading ${label}…`, true);
-        vscode.window.setStatusBarMessage(`$(sync~spin) Cortex: loading ${file}…`);
-        try {
-            await reloadModel(port, file, repo);
-            this.postModelStatus(`✓ ${label}`, false);
-            vscode.window.setStatusBarMessage(`$(zap) Cortex: ${label}`, 5000);
-            vscode.window.showInformationMessage(`Cortex: model switched to ${label} (${file})`);
-        } catch (e) {
-            this.postModelStatus(`⚠ load failed: ${e.message}`, false);
-            vscode.window.showErrorMessage(`Cortex: model load failed — ${e.message}`);
-        }
-    }
-
     _post(msg) { if (this._view) this._view.webview.postMessage(msg); }
-    focus() { if (this._view) this._view.show(true); }
+    focus()    { if (this._view) this._view.show(true); }
 
-    _html() {
-        return /* html */`<!DOCTYPE html><html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{display:flex;flex-direction:column;height:100vh;padding:8px;gap:6px;
-  font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);
-  color:var(--vscode-foreground);background:transparent}
-#history{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding-bottom:4px}
-.msg{padding:5px 8px;border-radius:4px;font-size:12px;line-height:1.5;word-break:break-word}
-.you{background:var(--vscode-input-background);border-left:2px solid var(--vscode-focusBorder,#007acc)}
-.sent{background:var(--vscode-editor-selectionBackground);border-left:2px solid #e8a000;
-  font-family:var(--vscode-editor-font-family,monospace);font-size:11px}
-.info,.warn{font-size:11px;color:var(--vscode-descriptionForeground);font-style:italic;padding:2px 4px}
-.warn{color:#e8a000}
-.lbl{font-size:9px;opacity:.45;text-transform:uppercase;letter-spacing:.5px;margin-bottom:2px}
-#footer{display:flex;flex-direction:column;gap:4px;flex-shrink:0}
-#status{font-size:11px;color:var(--vscode-descriptionForeground);min-height:15px}
-textarea{width:100%;resize:none;
-  background:var(--vscode-input-background);color:var(--vscode-input-foreground);
-  border:1px solid var(--vscode-input-border,transparent);border-radius:4px;
-  padding:6px;font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);
-  outline:none;line-height:1.4}
-textarea:focus{border-color:var(--vscode-focusBorder,#007acc)}
-button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);
-  border:none;border-radius:4px;padding:6px 10px;cursor:pointer;font-size:12px;font-weight:600;width:100%}
-button:hover{background:var(--vscode-button-hoverBackground)}
-button:disabled{opacity:.45;cursor:default}
-#gear{background:none;border:none;width:auto;padding:2px 6px;font-size:14px;opacity:.5;cursor:pointer;float:right;margin-top:-2px}
-#gear:hover{opacity:1;background:none}
-#model-bar{display:flex;align-items:center;gap:4px;font-size:10px;opacity:.65;padding:1px 0 3px 0;border-bottom:1px solid var(--vscode-input-border,transparent);margin-bottom:3px;min-height:16px}
-#model-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#model-btn{background:none;border:none;width:auto;padding:0 4px;font-size:10px;opacity:.7;cursor:pointer;}
-#model-btn:hover{opacity:1;background:none}
-#loading-overlay{display:none;position:absolute;inset:0;background:rgba(0,0,0,.55);z-index:99;
-  align-items:center;justify-content:center;flex-direction:column;gap:8px;border-radius:4px}
-#loading-overlay.active{display:flex}
-#loading-text{color:#fff;font-size:12px;text-align:center}
-@keyframes spin{to{transform:rotate(360deg)}}
-#spinner{width:28px;height:28px;border:3px solid rgba(255,255,255,.2);border-top-color:#fff;
-  border-radius:50%;animation:spin .8s linear infinite}
-body{position:relative}
-.hint{font-size:10px;color:var(--vscode-descriptionForeground);text-align:center;opacity:.6}
-</style>
-</head><body>
-<div id="loading-overlay"><div id="spinner"></div><div id="loading-text">Loading model…</div></div>
-<div id="model-bar">
-  <span>🧠</span>
-  <span id="model-name">checking…</span>
-  <button id="model-btn" title="Change model">🔄 switch</button>
-</div>
-<div id="history"><div class="info">⚡ Type naturally — your prompt will be compressed before it is sent to Copilot.</div></div>
-<div id="footer">
-  <div style="display:flex;align-items:center;justify-content:space-between">
-    <div id="status"></div>
-    <button id="gear" title="Cortex Chat Settings">⚙</button>
-  </div>
-    <textarea id="inp" rows="3" placeholder="Help me fix the bug in login.rs&#10;or / fix bug login.rs"></textarea>
-  <button id="btn">⚡ Send to Copilot</button>
-  <div class="hint">Ctrl+Enter / ⌘+Enter to send</div>
-</div>
-<script>
-const api=acquireVsCodeApi(),inp=document.getElementById('inp'),btn=document.getElementById('btn'),
-  hist=document.getElementById('history'),st=document.getElementById('status'),
-  overlay=document.getElementById('loading-overlay'),loadTxt=document.getElementById('loading-text'),
-  modelName=document.getElementById('model-name');
-document.getElementById('gear').addEventListener('click',()=>api.postMessage({type:'openSettings'}));
-document.getElementById('model-btn').addEventListener('click',()=>api.postMessage({type:'selectModel'}));
-function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
-function add(cls,lbl,txt){
-  const d=document.createElement('div');d.className='msg '+cls;
-  d.innerHTML='<div class="lbl">'+lbl+'</div>'+esc(txt);
-  hist.appendChild(d);hist.scrollTop=hist.scrollHeight;
+    _html(wsPath = '', ideSettings = {}, cspSource = 'vscode-webview:') {
+        const mergedIde = Object.assign({}, DEFAULT_IDE_SETTINGS, ideSettings);
+      const nonce = getNonce();
+        const CSS = [
+            '*{box-sizing:border-box;margin:0;padding:0}',
+            'body{display:flex;flex-direction:column;height:100vh;overflow:hidden;',
+            '  font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);',
+            '  color:var(--vscode-foreground);background:transparent}',
+            '::-webkit-scrollbar{width:5px}',
+            '::-webkit-scrollbar-track{background:transparent}',
+            '::-webkit-scrollbar-thumb{background:var(--vscode-scrollbarSlider-background,rgba(128,128,128,.3));border-radius:3px}',
+            '#tab-bar{display:flex;flex-shrink:0;border-bottom:1px solid var(--vscode-input-border,rgba(128,128,128,.25))}',
+            '.tab-btn{flex:1;background:transparent;border:none;border-bottom:2px solid transparent;',
+            '  padding:7px 4px 5px;font-size:11px;font-weight:600;cursor:pointer;',
+            '  color:var(--vscode-descriptionForeground)}',
+            '.tab-btn:hover{color:var(--vscode-foreground)}',
+            '.tab-btn.active{color:var(--vscode-foreground);border-bottom-color:var(--vscode-button-background,#007acc)}',
+            '.tab-panel{display:none;flex-direction:column;flex:1;min-height:0;overflow:hidden}',
+            '.tab-panel.active{display:flex}',
+            '#chat-footer{display:flex;flex-direction:column;gap:4px;flex-shrink:0;padding:4px 8px 8px}',
+            '#status{font-size:11px;color:var(--vscode-descriptionForeground);min-height:15px;padding:2px 8px 0;transition:opacity .25s ease}',
+            '#status.warn{color:#e8a000}',
+            'textarea{width:100%;resize:none;',
+            '  background:var(--vscode-input-background);color:var(--vscode-input-foreground);',
+            '  border:1px solid var(--vscode-input-border,transparent);border-radius:4px;',
+            '  padding:6px;font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);',
+            '  outline:none;line-height:1.4}',
+            'textarea:focus{border-color:var(--vscode-focusBorder,#007acc)}',
+            '.primary-btn{background:var(--vscode-button-background);color:var(--vscode-button-foreground);',
+            '  border:none;border-radius:4px;padding:6px 10px;cursor:pointer;font-size:12px;font-weight:600;width:100%}',
+            '.primary-btn:hover{background:var(--vscode-button-hoverBackground)}',
+            '.primary-btn:disabled{opacity:.45;cursor:default}',
+            '.hint{font-size:10px;color:var(--vscode-descriptionForeground);text-align:center;opacity:.6}',
+            '#queue-section{flex-shrink:0}',
+            '#queue-header{display:none;align-items:center;justify-content:space-between;padding:4px 8px 2px}',
+            '#queue-header.visible{display:flex}',
+            '#queue-count{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;',
+            '  color:var(--vscode-descriptionForeground);opacity:.65}',
+            '#clear-all-btn{background:none;border:none;cursor:pointer;font-size:10px;',
+            '  color:var(--vscode-descriptionForeground);opacity:.5;padding:2px 5px;border-radius:3px}',
+            '#clear-all-btn:hover{opacity:.9;background:var(--vscode-list-hoverBackground,rgba(128,128,128,.1))}',
+            '#queue-list-wrap{overflow-y:auto;padding:2px 8px 6px;display:flex;flex-direction:column;gap:7px;max-height:230px}',
+            '#queue-empty{padding:16px 8px;text-align:center;color:var(--vscode-descriptionForeground);',
+            '  font-size:11px;opacity:.5;display:none}',
+            '#load-status{font-size:11px;color:var(--vscode-descriptionForeground);padding:3px 8px;opacity:.55;flex-shrink:0;min-height:16px}',
+            '.queue-item{background:var(--vscode-editorWidget-background,var(--vscode-input-background));',
+            '  border:1px solid var(--vscode-input-border,rgba(128,128,128,.2));border-radius:5px;overflow:hidden}',
+            '.queue-item.syncing{opacity:.55;pointer-events:none}',
+            '.queue-item.has-error{border-color:var(--vscode-inputValidation-errorBorder,#be1100)}',
+            '.item-header{padding:5px 8px 2px}',
+            '.item-intent{font-size:11px;font-weight:500;line-height:1.4;overflow:hidden;',
+            '  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
+            '.item-meta{display:flex;align-items:center;flex-wrap:wrap;gap:3px;margin-top:3px}',
+            '.meta-badge{display:inline-flex;align-items:center;gap:3px;font-size:10px;',
+            '  background:var(--vscode-badge-background,rgba(128,128,128,.15));',
+            '  color:var(--vscode-badge-foreground,var(--vscode-descriptionForeground));',
+            '  border-radius:3px;padding:1px 4px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+            '.meta-time{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.5;margin-left:auto;white-space:nowrap}',
+            '.item-answer{padding:3px 8px 4px}',
+            '.answer-label{font-size:10px;text-transform:uppercase;letter-spacing:.5px;',
+            '  color:var(--vscode-descriptionForeground);opacity:.6;margin-bottom:2px}',
+            '.answer-textarea{min-height:56px}',
+            '.item-error{font-size:11px;color:var(--vscode-inputValidation-errorForeground,#f48771);',
+            '  padding:0 8px 4px;display:none}',
+            '.item-error.visible{display:block}',
+            '.item-actions{display:flex;gap:4px;padding:0 8px 6px}',
+            '.btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;',
+            '  border:none;border-radius:4px;cursor:pointer;font-size:11px;font-weight:600;',
+            '  padding:4px 8px;white-space:nowrap;line-height:1}',
+            '.btn:disabled{opacity:.4;cursor:default}',
+            '.btn-paste{background:var(--vscode-button-secondaryBackground,rgba(128,128,128,.15));',
+            '  color:var(--vscode-button-secondaryForeground,var(--vscode-foreground));flex:1}',
+            '.btn-paste:hover:not(:disabled){background:var(--vscode-button-secondaryHoverBackground,rgba(128,128,128,.25))}',
+            '.btn-sync{background:var(--vscode-button-background);color:var(--vscode-button-foreground);flex:1}',
+            '.btn-sync:hover:not(:disabled){background:var(--vscode-button-hoverBackground)}',
+            '.btn-discard{background:transparent;color:var(--vscode-descriptionForeground);',
+            '  border:1px solid var(--vscode-input-border,rgba(128,128,128,.3));flex:0 0 auto;opacity:.65}',
+            '.btn-discard:hover:not(:disabled){opacity:1;color:var(--vscode-errorForeground,#f48771);',
+            '  border-color:var(--vscode-errorForeground,#f48771)}',
+            '@keyframes spin{to{transform:rotate(360deg)}}',
+            '.spinner{width:10px;height:10px;border:2px solid currentColor;border-top-color:transparent;',
+            '  border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle}',
+            '#hist-toolbar{display:flex;align-items:center;justify-content:space-between;padding:5px 8px 3px;flex-shrink:0}',
+            '#hist-project-label{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:185px}',
+            '.icon-btn{background:none;border:none;cursor:pointer;font-size:13px;color:var(--vscode-descriptionForeground);padding:2px 5px;border-radius:3px;line-height:1}',
+            '.icon-btn:hover{background:var(--vscode-list-hoverBackground,rgba(128,128,128,.1))}',
+            '#hist-list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:4px 8px 4px}',
+            '#hist-load-status{font-size:11px;color:var(--vscode-descriptionForeground);padding:3px 8px;opacity:.55;flex-shrink:0;min-height:14px}',
+            '.hist-item{background:var(--vscode-editorWidget-background,var(--vscode-input-background));',
+            '  border:1px solid var(--vscode-input-border,rgba(128,128,128,.2));border-radius:5px;',
+            '  padding:6px 8px;display:flex;flex-direction:column;gap:3px}',
+            '.hist-item.pending{border-color:#d9a441;background:color-mix(in srgb, var(--vscode-editorWidget-background,var(--vscode-input-background)) 88%, #d9a441 12%)}',
+            '.hist-item:hover{border-color:var(--vscode-focusBorder,#007acc);cursor:pointer}',
+            '.hist-intent{font-size:12px;line-height:1.4;overflow:hidden;',
+            '  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
+            '.hist-row{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:2px}',
+            '.hist-top{display:flex;align-items:flex-start;justify-content:space-between;gap:6px}',
+            '.hist-top .hist-intent{flex:1}',
+            '.hist-normalized{font-size:10px;color:var(--vscode-descriptionForeground);',
+            '  font-family:var(--vscode-editor-font-family,monospace);opacity:.7;',
+            '  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}',
+            '.hist-time{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.45;white-space:nowrap;flex-shrink:0}',
+            '.badge-pending{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:rgba(217,164,65,.18);color:#d9a441;white-space:nowrap;flex-shrink:0}',
+            '.hist-del{background:none;border:none;cursor:pointer;font-size:11px;',
+            '  color:var(--vscode-descriptionForeground);opacity:.4;padding:0 2px;line-height:1}',
+            '.hist-del:hover{opacity:1;color:var(--vscode-errorForeground,#f48771)}',
+            '#settings-form{padding:10px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;flex:1}',
+            '.settings-section-title{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;',
+            '  color:var(--vscode-descriptionForeground);opacity:.65;padding-bottom:5px;',
+            '  border-bottom:1px solid var(--vscode-input-border,rgba(128,128,128,.2))}',
+            '.settings-group{display:flex;flex-direction:column;gap:3px}',
+            '.settings-label{font-size:11px;font-weight:600;color:var(--vscode-foreground)}',
+            '.settings-input,.settings-select{background:var(--vscode-input-background);',
+            '  color:var(--vscode-input-foreground);border:1px solid var(--vscode-input-border,rgba(128,128,128,.2));',
+            '  border-radius:4px;padding:5px 7px;font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);',
+            '  outline:none;width:100%}',
+            '.settings-input:focus,.settings-select:focus{border-color:var(--vscode-focusBorder,#007acc)}',
+            '.settings-hint{font-size:9px;color:var(--vscode-descriptionForeground);opacity:.5;line-height:1.3}',
+            '#settings-notice{text-align:center;font-size:11px;color:var(--vscode-descriptionForeground);min-height:14px}',
+            '.settings-inline-actions{display:flex;gap:6px;align-items:center}',
+            '.settings-inline-actions .primary-btn{width:auto;flex:1}',
+            '.ghost-btn{background:var(--vscode-button-secondaryBackground,rgba(128,128,128,.15));color:var(--vscode-button-secondaryForeground,var(--vscode-foreground));border:none;border-radius:4px;padding:6px 10px;cursor:pointer;font-size:11px;font-weight:600}',
+            '.ghost-btn:hover{background:var(--vscode-button-secondaryHoverBackground,rgba(128,128,128,.22))}',
+            '.benchmark-model-row{display:flex;gap:6px;align-items:center}',
+            '.benchmark-model-row .settings-input{flex:1}',
+            '#benchmark-results{display:flex;flex-direction:column;gap:6px;padding-bottom:6px}',
+            '.benchmark-card{border:1px solid var(--vscode-input-border,rgba(128,128,128,.2));border-radius:6px;padding:7px;background:var(--vscode-editorWidget-background,var(--vscode-input-background));display:flex;flex-direction:column;gap:4px}',
+            '.benchmark-card.error{border-color:var(--vscode-inputValidation-errorBorder,#be1100)}',
+            '.benchmark-title{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:700}',
+            '.benchmark-meta{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.75;display:flex;flex-wrap:wrap;gap:8px}',
+            '.benchmark-output{font-size:11px;line-height:1.4;font-family:var(--vscode-editor-font-family,monospace);white-space:pre-wrap;word-break:break-word}',
+        ].join('\n');
+
+        const BODY = [
+            '<div id="tab-bar">',
+            '  <button class="tab-btn active" data-tab="chat">&#x26A1; Chat</button>',
+            '  <button class="tab-btn" data-tab="hist">&#x1F4DC; History</button>',
+            '  <button class="tab-btn" data-tab="settings">&#x2699;&#xFE0F; Settings</button>',
+            '</div>',
+            '<div id="chat-tab" class="tab-panel active">',
+            '  <div id="queue-section">',
+            '    <div id="queue-header">',
+            '      <span id="queue-count">Pending 0</span>',
+            '      <button id="clear-all-btn">Clear all</button>',
+            '    </div>',
+            '    <div id="queue-list-wrap"><div id="queue-list"></div></div>',
+            '    <div id="queue-empty">No pending items &#x2014; send a prompt below.</div>',
+            '  </div>',
+            '  <div id="load-status"></div>',
+            '  <div id="chat-footer">',
+            '    <div id="status"></div>',
+            '    <textarea id="inp" rows="3" placeholder="Describe what you need&#10;Ctrl+Enter to send"></textarea>',
+            '    <button class="primary-btn" id="btn" type="button">&#x26A1; Send to Chat</button>',
+            '    <div class="hint">Ctrl+Enter / &#x2318;+Enter to send</div>',
+            '  </div>',
+            '</div>',
+            '<div id="hist-tab" class="tab-panel">',
+            '  <div id="hist-toolbar">',
+            '    <span id="hist-project-label"></span>',
+            '    <button id="hist-refresh-btn" class="icon-btn" title="Refresh">&#x21bb;</button>',
+            '  </div>',
+            '  <div id="hist-list"></div>',
+            '  <div id="hist-empty" style="display:none;padding:16px 8px;text-align:center;font-size:11px;color:var(--vscode-descriptionForeground);opacity:.5">No history for this workspace yet.</div>',
+            '  <div id="hist-load-status"></div>',
+            '</div>',
+            '<div id="settings-tab" class="tab-panel">',
+            '  <div id="settings-form">',
+            '    <div class="settings-section-title">Inference Provider</div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-provider">Provider</label>',
+            '      <select id="s-provider" class="settings-select">',
+            '        <option value="ollama">Ollama</option>',
+            '        <option value="lmstudio">LM Studio</option>',
+            '        <option value="openai">OpenAI</option>',
+            '      </select>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-url">Base URL</label>',
+            '      <input id="s-url" class="settings-input" type="text" placeholder="http://127.0.0.1:11434" />',
+            '      <p class="settings-hint">Inference server root URL.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-apikey">API Key</label>',
+            '      <input id="s-apikey" class="settings-input" type="password" placeholder="sk-... (leave blank for local)" />',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-model">Model ID</label>',
+            '      <input id="s-model" class="settings-input" type="text" placeholder="llama3 / gpt-4o / qwen3:1.7b" />',
+            '    </div>',
+            '    <div class="settings-section-title" style="margin-top:6px">IDE Chat Integration</div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-ide-type">IDE / Chat Plugin</label>',
+            '      <select id="s-ide-type" class="settings-select">',
+            '        <option value="vscode">VS Code &#x2014; Copilot Chat</option>',
+            '        <option value="cursor">Cursor AI</option>',
+            '        <option value="windsurf">Windsurf (Codeium)</option>',
+            '        <option value="continue_ext">Continue Extension</option>',
+            '        <option value="custom">Custom / Other</option>',
+            '      </select>',
+            '      <p class="settings-hint">Auto-fills the chat command.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-chat-cmd">Chat Command ID</label>',
+            '      <input id="s-chat-cmd" class="settings-input" type="text" placeholder="workbench.action.chat.open" />',
+            '      <p class="settings-hint">Command used to open chat.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-chat-arg">Command Arg Key</label>',
+            '      <input id="s-chat-arg" class="settings-input" type="text" placeholder="query" />',
+            '      <p class="settings-hint">Prompt key. Blank = clipboard fallback.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-send-method">Send Method</label>',
+            '      <select id="s-send-method" class="settings-select">',
+            '        <option value="command">Command API (recommended)</option>',
+            '        <option value="clipboard">Clipboard only (universal fallback)</option>',
+            '      </select>',
+            '      <p class="settings-hint">Use clipboard if command mode fails.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-shortcut-mac">macOS Chat Shortcut</label>',
+            '      <input id="s-shortcut-mac" class="settings-input" type="text" placeholder="Optional, e.g. Cmd+L" />',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-shortcut-linux">Linux Chat Shortcut</label>',
+            '      <input id="s-shortcut-linux" class="settings-input" type="text" placeholder="Optional, e.g. Ctrl+L" />',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-shortcut-windows">Windows Chat Shortcut</label>',
+            '      <input id="s-shortcut-windows" class="settings-input" type="text" placeholder="Optional, e.g. Ctrl+L" />',
+            '      <p class="settings-hint">Shown in clipboard fallback instructions.</p>',
+            '    </div>',
+            '    <div class="settings-section-title" style="margin-top:6px">Translation</div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-normalize">Normalize Prompts</label>',
+            '      <select id="s-normalize" class="settings-select">',
+            '        <option value="auto">Auto &#x2014; skip if already English</option>',
+            '        <option value="always">Always translate to minimal English</option>',
+            '        <option value="off">Disabled</option>',
+            '      </select>',
+            '      <p class="settings-hint">Auto skips likely-English input.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-norm-timeout">Normalize Timeout (s)</label>',
+            '      <input id="s-norm-timeout" class="settings-input" type="number" min="5" max="120" placeholder="30" />',
+            '      <p class="settings-hint">Wait longer for slower local models.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-norm-prompt">System Prompt (Translation)</label>',
+            '      <textarea id="s-norm-prompt" class="settings-input" rows="4" placeholder="You are an expert technical translator..."></textarea>',
+            '      <p class="settings-hint">Tune how aggressively text is compressed.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-think-mode">Hybrid Mode (Reasoning Models)</label>',
+            '      <select id="s-think-mode" class="settings-select">',
+            '        <option value="false">Standard Model (No thinking)</option>',
+            '        <option value="true">Reasoning Model (Allow thinking)</option>',
+            '      </select>',
+            '      <p class="settings-hint">Enable if using models that generate &lt;think&gt; tags.</p>',
+            '    </div>',
+            '    <div class="settings-section-title" style="margin-top:6px">Benchmark</div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-benchmark-text">Benchmark Text</label>',
+            '      <textarea id="s-benchmark-text" class="settings-input" rows="3" placeholder="Paste text to translate for model comparison"></textarea>',
+            '      <p class="settings-hint">Use a real Thai technical request for useful results.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label">Benchmark Models</label>',
+            '      <div id="benchmark-model-list"></div>',
+            '      <div class="settings-inline-actions">',
+            '        <button id="add-benchmark-model-btn" class="ghost-btn" type="button">+ Add Model</button>',
+            '        <button id="run-benchmark-btn" class="primary-btn" type="button">Run Benchmark</button>',
+            '      </div>',
+            '      <p class="settings-hint">Runs models one by one and compares speed and memory.</p>',
+            '    </div>',
+            '    <div id="benchmark-status" class="settings-hint"></div>',
+            '    <div id="benchmark-results"></div>',
+            '    </div>',
+            '    <button class="primary-btn" id="save-settings-btn" type="button">&#x1F4BE; Save Settings</button>',
+            '    <p id="settings-notice"></p>',
+            '  </div>',
+            '</div>',
+        ].join('\n');
+
+        const syncBaseJs = JSON.stringify(SYNC_BASE);
+        const wsPathJs = JSON.stringify(wsPath || '');
+        const ideSettingsJs = JSON.stringify(mergedIde);
+        const idePresetsJs = JSON.stringify(IDE_PRESETS);
+        const JS = `(function(){
+var _dbg=document.getElementById('_dbg');
+if(_dbg)_dbg.style.display='none';
+try{
+var SYNC_BASE=${syncBaseJs};
+var WS_PATH=${wsPathJs};
+var IDE_SETTINGS=${ideSettingsJs};
+var IDE_PRESETS=${idePresetsJs};
+var api=acquireVsCodeApi();
+var inp=document.getElementById('inp'),btn=document.getElementById('btn');
+var st=document.getElementById('status');
+var queueList=document.getElementById('queue-list');
+var queueHeader=document.getElementById('queue-header');
+var queueCount=document.getElementById('queue-count');
+var queueEmpty=document.getElementById('queue-empty');
+var loadStatus=document.getElementById('load-status');
+var itemMap={};
+var queueItems=[];
+var pendingApi={};
+var statusTimer=0;
+
+function reportWebviewError(prefix, error){
+  var message=prefix+(error&&error.message?': '+error.message:'');
+  flashStatus(message,true,6000);
+  try{api.postMessage({type:'webviewError',text:message,stack:error&&error.stack?String(error.stack):''});}catch(_){ }
 }
+
+window.addEventListener('error',function(ev){
+  reportWebviewError('Webview error', ev.error||new Error(ev.message||'unknown error'));
+});
+
+window.addEventListener('unhandledrejection',function(ev){
+  var reason=ev.reason instanceof Error?ev.reason:new Error(String(ev.reason||'promise rejected'));
+  reportWebviewError('Unhandled rejection', reason);
+});
+
+/* tab switching */
+var _tabBar=document.getElementById('tab-bar');
+if(_tabBar)_tabBar.addEventListener('click',function(e){
+  var b=e.target.closest('.tab-btn');if(!b)return;
+  var tab=b.getAttribute('data-tab');
+  document.querySelectorAll('.tab-btn').forEach(function(x){x.classList.toggle('active',x===b);});
+  document.querySelectorAll('.tab-panel').forEach(function(p){p.classList.toggle('active',p.id===tab+'-tab');});
+  if(tab==='settings')fetchSettings();
+  if(tab==='hist')fetchHist();
+});
+
+/* helpers */
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function timeAgo(ts){var s=Math.floor((Date.now()-ts)/1000);if(s<60)return s+'s ago';var m=Math.floor(s/60);if(m<60)return m+'m ago';var h=Math.floor(m/60);return h<24?h+'h ago':Math.floor(h/24)+'d ago';}
+function baseName(p){if(!p)return'';return p.replace(/\\\\/g,'/').split('/').pop();}
+
+function flashStatus(message,isWarn,timeoutMs){
+  if(!st)return;
+  st.textContent=message||'';
+  st.classList.toggle('warn',!!isWarn);
+  st.style.opacity=message?1:0;
+  if(statusTimer)clearTimeout(statusTimer);
+  if(message&&timeoutMs){
+    statusTimer=setTimeout(function(){
+      if(st){
+        st.textContent='';
+        st.style.opacity=0;
+        st.classList.remove('warn');
+      }
+    },timeoutMs);
+  }
+}
+
+function apiFetch(path,opts,timeoutMs){
+  return new Promise(function(resolve,reject){
+    var ms=timeoutMs||8000;
+    var requestId='req_'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+    var timer=setTimeout(function(){
+      delete pendingApi[requestId];
+      reject(new Error('Backend request timed out after '+ms+'ms'));
+    },ms);
+    pendingApi[requestId]={resolve:resolve,reject:reject,timer:timer};
+    api.postMessage({
+      type:'apiRequest',
+      requestId:requestId,
+      path:path,
+      method:(opts&&opts.method)||'GET',
+      headers:(opts&&opts.headers)||{},
+      body:opts&&typeof opts.body==='string'?opts.body:undefined,
+      timeoutMs:ms
+    });
+  });
+}
+
+function isLikelyEnglish(text){
+  if(!text)return true;
+  var ascii=0;
+  for(var i=0;i<text.length;i++){
+    if(text.charCodeAt(i)<=127)ascii++;
+  }
+  return ascii/text.length>0.85;
+}
+
+function normalizePrompt(text){
+  var mode=IDE_SETTINGS.normalizeMode||'auto';
+  if(mode==='off')return Promise.resolve(text);
+  if(mode==='auto'&&isLikelyEnglish(text))return Promise.resolve(text);
+  var timeoutMs=(IDE_SETTINGS.normalizeTimeout||30)*1000;
+  var promptEl=document.getElementById('s-norm-prompt');
+  var thinkEl=document.getElementById('s-think-mode');
+  var sysPrompt=promptEl&&promptEl.value.trim()?promptEl.value.trim():(IDE_SETTINGS.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
+  var thinkMode=thinkEl?thinkEl.value==='true':IDE_SETTINGS.thinkMode===true;
+  return apiFetch('/api/chat/normalize',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      text:text,
+      timeout_seconds:(IDE_SETTINGS.normalizeTimeout||30),
+      system_prompt:sysPrompt,
+      think_mode:thinkMode
+    })
+  },timeoutMs).then(function(r){
+    if(!r.ok){
+      return r.json().catch(function(){ return { error:'HTTP '+r.status }; }).then(function(body){
+        throw new Error(body.error || ('HTTP '+r.status));
+      });
+    }
+    return r.json();
+  }).then(function(body){
+    return body && body.normalized ? body.normalized : text;
+  });
+}
+
+function collectBenchmarkModels(){
+  return Array.prototype.slice.call(document.querySelectorAll('.benchmark-model-input'))
+    .map(function(el){ return el.value.trim(); })
+    .filter(function(model){ return !!model; });
+}
+
+function renderBenchmarkModels(){
+  var list=document.getElementById('benchmark-model-list');
+  if(!list)return;
+  var models=Array.isArray(IDE_SETTINGS.benchmarkModels)?IDE_SETTINGS.benchmarkModels.slice():[];
+  if(!models.length){
+    models=(document.getElementById('s-model')&&document.getElementById('s-model').value.trim())?[document.getElementById('s-model').value.trim()]:[''];
+  }
+  list.innerHTML='';
+  models.forEach(function(model,index){
+    var row=document.createElement('div');
+    row.className='benchmark-model-row';
+    row.innerHTML='<input class="settings-input benchmark-model-input" data-bench-index="'+index+'" type="text" placeholder="qwen3.5:4b" value="'+esc(model)+'" />'+
+      '<button class="ghost-btn benchmark-remove-btn" data-bench-remove="'+index+'" type="button">Remove</button>';
+    list.appendChild(row);
+  });
+}
+
+function syncBenchmarkModelsFromDom(){
+  IDE_SETTINGS.benchmarkModels=collectBenchmarkModels();
+}
+
+function fmtBytes(v){
+  if(v==null||isNaN(v))return '-';
+  var units=['B','KB','MB','GB','TB'];
+  var n=Number(v),u=0;
+  while(n>=1024&&u<units.length-1){n/=1024;u++;}
+  return (n>=10||u===0?Math.round(n):n.toFixed(1))+' '+units[u];
+}
+
+function renderBenchmarkResults(results){
+  var root=document.getElementById('benchmark-results');
+  if(!root)return;
+  root.innerHTML='';
+  (results||[]).forEach(function(result){
+    var card=document.createElement('div');
+    card.className='benchmark-card'+(result.ok?'':' error');
+    var meta=[
+      'Speed '+result.duration_ms+' ms',
+      'Temp '+result.temperature,
+      'RAM '+fmtBytes(result.loaded_size_bytes||result.model_size_bytes),
+      'VRAM '+fmtBytes(result.vram_usage_bytes),
+      result.total_duration_ms!=null?'Provider '+result.total_duration_ms+' ms':'',
+      result.skipped_inference?'short-input map':''
+    ].filter(Boolean).join(' · ');
+    card.innerHTML='<div class="benchmark-title"><span>'+esc(result.model)+'</span><span>'+(result.ok?'OK':'ERR')+'</span></div>'+
+      '<div class="benchmark-meta">'+esc(meta)+'</div>'+
+      '<div class="benchmark-output">'+esc(result.ok?(result.normalized||''):(result.error||''))+'</div>';
+    root.appendChild(card);
+  });
+}
+
+function runBenchmark(){
+  var statusEl=document.getElementById('benchmark-status');
+  var textEl=document.getElementById('s-benchmark-text');
+  var models=collectBenchmarkModels();
+  if(!models.length){
+    if(statusEl)statusEl.textContent='Add at least one model.';
+    return;
+  }
+  var text=textEl?textEl.value.trim():'';
+  if(!text){
+    if(statusEl)statusEl.textContent='Enter benchmark text first.';
+    return;
+  }
+  var promptEl=document.getElementById('s-norm-prompt');
+  var thinkEl=document.getElementById('s-think-mode');
+  var timeout=parseInt((document.getElementById('s-norm-timeout')||{}).value,10)||30;
+  var provider=(document.getElementById('s-provider')||{}).value||'ollama';
+  var url=((document.getElementById('s-url')||{}).value||'').trim();
+  var apiKey=(document.getElementById('s-apikey')||{}).value||'';
+  IDE_SETTINGS.benchmarkModels=models;
+  IDE_SETTINGS.benchmarkText=text;
+  if(statusEl)statusEl.textContent='Running benchmark…';
+  renderBenchmarkResults([]);
+  apiFetch('/api/chat/benchmark',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      text:text,
+      models:models,
+      timeout_seconds:timeout,
+      system_prompt:promptEl&&promptEl.value.trim()?promptEl.value.trim():(IDE_SETTINGS.normalizePrompt||DEFAULT_NORMALIZE_PROMPT),
+      think_mode:thinkEl?thinkEl.value==='true':IDE_SETTINGS.thinkMode===true,
+      provider:provider,
+      url:url,
+      api_key:apiKey
+    })
+  },Math.max(timeout*1000,120000)).then(function(r){
+    if(!r.ok){
+      return r.json().catch(function(){ return { error:'HTTP '+r.status }; }).then(function(body){
+        throw new Error(body.error||('HTTP '+r.status));
+      });
+    }
+    return r.json();
+  }).then(function(body){
+    renderBenchmarkResults(body&&body.results?body.results:[]);
+    if(statusEl)statusEl.textContent='Benchmark complete.';
+  }).catch(function(err){
+    if(statusEl)statusEl.textContent='Benchmark failed: '+err.message;
+  });
+}
+
+/* queue visibility */
+function updateQueueVisibility(){
+  var n=queueItems.length;
+  if(queueHeader)queueHeader.classList.toggle('visible',n>0);
+  if(queueCount)queueCount.textContent='Pending '+n;
+  if(queueEmpty)queueEmpty.style.display=n===0?'':'none';
+}
+
+/* build queue card */
+function buildCard(item){
+  var el=document.createElement('div');
+  el.className='queue-item';
+  el.setAttribute('data-id',item.id);
+  var af=item.active_file||item.activeFile||'';
+  var lang=item.language_id||item.languageId||'';
+  var ts=item.timestamp_ms||item.timestamp||0;
+  var file=baseName(af);
+  var fb=file?'<span class="meta-badge" title="'+esc(af)+'">&#x1F4C4; '+esc(file)+'</span>':'';
+  var lb=lang?'<span class="meta-badge">'+esc(lang)+'</span>':'';
+  el.innerHTML=(
+    '<div class="item-header">'+
+      '<div class="item-intent" title="'+esc(item.intent)+'">'+esc(item.intent)+'</div>'+
+      '<div class="item-meta">'+fb+lb+'<span class="meta-time" data-ts="'+ts+'">'+timeAgo(ts)+'</span></div>'+
+    '</div>'+
+    '<div class="item-answer">'+
+      '<div class="answer-label">Agent answer</div>'+
+      '<textarea class="answer-textarea" placeholder="Paste agent answer here\u2026">'+esc(item.decision||'')+'</textarea>'+
+    '</div>'+
+    '<div class="item-error"></div>'+
+    '<div class="item-actions">'+
+      '<button class="btn btn-paste">&#x1F4CB; Paste</button>'+
+      '<button class="btn btn-sync">&#x2705; Sync</button>'+
+      '<button class="btn btn-discard">&#x1F5D1;</button>'+
+    '</div>'
+  );
+  var ta=el.querySelector('.answer-textarea');
+  var errEl=el.querySelector('.item-error');
+  var pasteBtn=el.querySelector('.btn-paste');
+  var syncBtn=el.querySelector('.btn-sync');
+  var discardBtn=el.querySelector('.btn-discard');
+
+  pasteBtn.addEventListener('click',function(){
+    errEl.textContent='';errEl.classList.remove('visible');
+    navigator.clipboard.readText().then(function(t){
+      if(t){ta.value=t;ta.focus();}
+    }).catch(function(){
+      errEl.textContent='Warning: Clipboard not accessible';errEl.classList.add('visible');
+    });
+  });
+
+  syncBtn.addEventListener('click',function(){
+    errEl.textContent='';errEl.classList.remove('visible');
+    var decision=ta.value.trim();
+    if(!decision){errEl.textContent='Warning: Answer cannot be empty.';errEl.classList.add('visible');return;}
+    el.classList.add('syncing');
+    syncBtn.innerHTML='<span class="spinner"></span> Syncing\u2026';
+    var payload={
+      intent:item.intent,
+      decision:decision,
+      project_path:item.project_path||'',
+      source_ide:'vscode',
+      tags:lang?[lang]:[],
+      files_touched:af?[af]:[]
+    };
+    apiFetch('/api/remember',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    }).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return deleteQueueItem(item.id);
+    }).then(function(){removeCard(item.id);})
+    .catch(function(e){
+      el.classList.remove('syncing');
+      el.classList.add('has-error');
+      syncBtn.innerHTML='Sync';
+      errEl.textContent='Warning: '+e.message;
+      errEl.classList.add('visible');
+      setTimeout(function(){el.classList.remove('has-error');},4000);
+    });
+  });
+
+  discardBtn.addEventListener('click',function(){
+    deleteQueueItem(item.id).finally(function(){removeCard(item.id);});
+  });
+
+  return el;
+}
+
+function deleteQueueItem(id){
+  return apiFetch('/api/queue/'+encodeURIComponent(id),{method:'DELETE'}).catch(function(){});
+}
+
+function removeCard(id){
+  var e=itemMap[id];
+  if(e&&e.el.parentNode)e.el.parentNode.removeChild(e.el);
+  delete itemMap[id];
+  queueItems=queueItems.filter(function(item){ return item.id!==id; });
+  updateQueueVisibility();
+}
+
+function addCard(item){
+  queueItems=[item].concat(queueItems.filter(function(existing){ return existing.id!==item.id; }));
+  renderQueue(queueItems);
+}
+
+function renderQueue(items){
+  queueItems=(items||[]).slice().sort(function(a,b){ return (b.timestamp_ms||b.timestamp||0)-(a.timestamp_ms||a.timestamp||0); });
+  if(queueList)queueList.innerHTML='';itemMap={};
+  queueItems.slice(0,1).forEach(function(item){
+    var el=buildCard(item);if(queueList)queueList.appendChild(el);itemMap[item.id]={item:item,el:el};
+  });
+  updateQueueVisibility();
+}
+
+/* load queue from API */
+function refreshQueue(){
+  if(loadStatus)loadStatus.textContent='';
+  apiFetch('/api/queue')
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(d){renderQueue(Array.isArray(d)?d:[]);})
+    .catch(function(e){if(loadStatus)loadStatus.textContent='Warning: queue: '+e.message;});
+}
+
+/* clear all */
+var _clearAllBtn=document.getElementById('clear-all-btn');
+if(_clearAllBtn)_clearAllBtn.addEventListener('click',function(){
+  var ids=queueItems.map(function(item){ return item.id; });
+  if(!ids.length)return;
+  if(!confirm('Remove all '+ids.length+' pending item(s) without syncing?'))return;
+  ids.forEach(function(id){deleteQueueItem(id).finally(function(){removeCard(id);});});
+});
+
 function send(){
-  const t=inp.value.trim();if(!t)return;
-  add('you','you',t);inp.value='';st.textContent='⏳ compressing...';btn.disabled=true;
-  api.postMessage({type:'send',text:t});
+  var t=inp?inp.value.trim():'';if(!t)return;
+  if(inp)inp.value='';
+  flashStatus('Translating to minimal English...',false,0);if(btn)btn.disabled=true;
+
+  var item={
+    id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),
+    intent:t,
+    project_path:WS_PATH,
+    active_file:'',
+    language_id:'',
+    timestamp_ms:Date.now(),
+    decision:''
+  };
+
+  normalizePrompt(t).catch(function(e){
+    flashStatus('Normalization skipped: '+e.message,true,5000);
+    return t;
+  }).then(function(normalized){
+    flashStatus(normalized !== t ? 'Translated and queueing…' : 'Queueing prompt…',false,0);
+    return apiFetch('/api/queue',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(item)
+    }).then(function(){
+      addCard(item);
+      saveToHistory(item.id, t, normalized, WS_PATH);
+      flashStatus(normalized !== t ? 'Translated and sent to IDE.' : 'Queued and sent to IDE.',false,4000);
+      api.postMessage({type:'openChat',query:normalized});
+    }).catch(function(e){
+      addCard(item);
+      saveToHistory(item.id, t, normalized, WS_PATH);
+      flashStatus('Queue backend unreachable: '+e.message,true,6000);
+      api.postMessage({type:'openChat',query:normalized});
+    });
+  }).finally(function(){if(btn)btn.disabled=false;});
 }
-btn.addEventListener('click',send);
-inp.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send();}});
-window.addEventListener('message',e=>{
-  const m=e.data;
-  if(m.type==='status')st.textContent=m.text;
-  else if(m.type==='sent'){st.textContent='✓ sent';btn.disabled=false;add('sent','→ copilot',m.compressed);}
-  else if(m.type==='info'){st.textContent=m.text;btn.disabled=false;}
-  else if(m.type==='warn'){const d=document.createElement('div');d.className='warn';d.textContent='⚠ '+m.text;hist.appendChild(d);hist.scrollTop=hist.scrollHeight;}
-  else if(m.type==='error'){st.textContent='⚠ '+m.text;btn.disabled=false;}
-  else if(m.type==='modelStatus'){
-    modelName.textContent=m.text;
-    if(m.isLoading){overlay.classList.add('active');loadTxt.textContent=m.text;btn.disabled=true;inp.disabled=true;}
-    else{overlay.classList.remove('active');btn.disabled=false;inp.disabled=false;}
+
+if(btn)btn.addEventListener('click',send);
+if(inp)inp.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send();}
+});
+
+/* save to chat history */
+function saveToHistory(id, intent, normalized, projectPath){
+  var entry={
+    id:id,
+    intent:intent,
+    normalized:normalized||intent,
+    project_path:projectPath||'',
+    timestamp_ms:Date.now()
+  };
+  apiFetch('/api/chat/history',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(entry)
+  }).catch(function(){/* ignore */});
+}
+
+/* history tab */
+var histList=document.getElementById('hist-list');
+var histEmpty=document.getElementById('hist-empty');
+var histLoadStatus=document.getElementById('hist-load-status');
+var histProjectLabel=document.getElementById('hist-project-label');
+if(histProjectLabel&&WS_PATH){
+  var pbase=WS_PATH.replace(/\\\\/g,'/').split('/').pop();
+  histProjectLabel.textContent=pbase?'Project: '+pbase:WS_PATH;
+}
+
+function fetchHist(){
+  if(histLoadStatus)histLoadStatus.textContent='';
+  if(histEmpty)histEmpty.style.display='none';
+  if(histList)histList.innerHTML='';
+  var url='/api/chat/history'+(WS_PATH?'?project='+encodeURIComponent(WS_PATH):'');
+  Promise.all([
+    apiFetch(url).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}),
+    apiFetch('/api/queue').then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}).catch(function(){ return []; })
+  ])
+    .then(function(all){
+      var items=all[0];
+      var queue=(Array.isArray(all[1])?all[1]:[]).filter(function(item){
+        return !WS_PATH || !item.project_path || item.project_path===WS_PATH;
+      });
+      var pendingMap={};
+      queue.forEach(function(item){ pendingMap[item.id]=true; });
+      if(!items||!items.length){if(histEmpty)histEmpty.style.display='block';return;}
+      items.forEach(function(it){if(histList)histList.appendChild(buildHistCard(it,pendingMap));});
+    })
+    .catch(function(e){if(histLoadStatus)histLoadStatus.textContent='Warning: '+e.message;});
+}
+
+function buildHistCard(it,pendingMap){
+  var el=document.createElement('div');
+  var isPending=!!(pendingMap&&pendingMap[it.id]);
+  el.className='hist-item'+(isPending?' pending':'');
+  var ts=it.timestamp_ms||0;
+  var diff=it.normalized&&it.normalized!==it.intent;
+  el.innerHTML=(
+    '<div class="hist-top">'+
+      '<div class="hist-intent">'+esc(it.intent)+'</div>'+
+      (isPending?'<span class="badge-pending">&#x23F3; Pending Answer</span>':'')+
+    '</div>'+
+    (diff?'<div class="hist-normalized">→ '+esc(it.normalized)+'</div>':'')+
+    '<div class="hist-row">'+
+      '<span class="hist-time" data-hts="'+ts+'">'+timeAgo(ts)+'</span>'+
+      '<button class="hist-del" title="Delete">🗑</button>'+
+    '</div>'
+  );
+  el.querySelector('.hist-del').addEventListener('click',function(e){
+    e.stopPropagation();
+    apiFetch('/api/chat/history/'+encodeURIComponent(it.id),{method:'DELETE'})
+      .finally(function(){fetchHist();});
+  });
+  el.addEventListener('click',function(e){
+    if(e.target.classList.contains('hist-del'))return;
+    document.querySelectorAll('.tab-btn').forEach(function(x){x.classList.toggle('active',x.getAttribute('data-tab')==='chat');});
+    document.querySelectorAll('.tab-panel').forEach(function(p){p.classList.toggle('active',p.id==='chat-tab');});
+    if(inp){inp.value=it.intent;inp.focus();}
+  });
+  return el;
+}
+
+var _histRefreshBtn=document.getElementById('hist-refresh-btn');
+if(_histRefreshBtn)_histRefreshBtn.addEventListener('click',fetchHist);
+
+/* settings */
+function setVal(id,v){var el=document.getElementById(id);if(el&&v!=null)el.value=String(v);}
+
+function populateIdeFields(s){
+  setVal('s-ide-type',   s.ideType||'vscode');
+  setVal('s-chat-cmd',   s.chatCommand||'');
+  setVal('s-chat-arg',   s.chatCommandArg||'');
+  setVal('s-send-method',s.sendMethod||'command');
+  setVal('s-shortcut-mac', s.shortcutMac||'');
+  setVal('s-shortcut-linux', s.shortcutLinux||'');
+  setVal('s-shortcut-windows', s.shortcutWindows||'');
+  setVal('s-normalize',  s.normalizeMode||'auto');
+  setVal('s-norm-timeout',s.normalizeTimeout||30);
+  setVal('s-norm-prompt', s.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
+  setVal('s-think-mode', s.thinkMode===true?'true':'false');
+  setVal('s-benchmark-text', s.benchmarkText||'');
+  IDE_SETTINGS.benchmarkModels=Array.isArray(s.benchmarkModels)?s.benchmarkModels.slice():IDE_SETTINGS.benchmarkModels;
+  renderBenchmarkModels();
+}
+
+function fetchSettings(){
+  var n=document.getElementById('settings-notice');
+  if(n)n.textContent='';
+  populateIdeFields(IDE_SETTINGS);
+  apiFetch('/api/inference/settings')
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(s){
+      setVal('s-provider',s.provider);setVal('s-url',s.url);
+      setVal('s-apikey',s.api_key);setVal('s-model',s.model);
+    })
+    .catch(function(e){
+      if(n)n.textContent='Warning: could not load inference settings: '+e.message;
+    });
+}
+
+var _saveSettingsBtn=document.getElementById('save-settings-btn');
+if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
+  var gv=function(id){var e=document.getElementById(id);return e?e.value:'';};
+  syncBenchmarkModelsFromDom();
+  var inferencePayload={
+    provider:gv('s-provider'),
+    url:gv('s-url').trim(),
+    api_key:gv('s-apikey'),
+    model:gv('s-model').trim()
+  };
+  var idePayload={
+    ideType:gv('s-ide-type'),
+    chatCommand:gv('s-chat-cmd').trim(),
+    chatCommandArg:gv('s-chat-arg').trim(),
+    sendMethod:gv('s-send-method'),
+    shortcutMac:gv('s-shortcut-mac').trim(),
+    shortcutLinux:gv('s-shortcut-linux').trim(),
+    shortcutWindows:gv('s-shortcut-windows').trim(),
+    normalizeMode:gv('s-normalize'),
+    normalizeTimeout:parseInt(gv('s-norm-timeout'),10)||30,
+    normalizePrompt:gv('s-norm-prompt').trim()||DEFAULT_NORMALIZE_PROMPT,
+    thinkMode:gv('s-think-mode')==='true',
+    benchmarkText:gv('s-benchmark-text').trim(),
+    benchmarkModels:IDE_SETTINGS.benchmarkModels
+  };
+  Object.assign(IDE_SETTINGS,idePayload);
+  var n=document.getElementById('settings-notice');
+  if(n)n.textContent='Saving\u2026';
+  api.postMessage({type:'saveIdeSettings',settings:idePayload});
+  apiFetch('/api/inference/settings',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(inferencePayload)
+  }).then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    if(n)n.textContent='Saved.';
+    setTimeout(function(){if(n)n.textContent='';},2500);
+  }).catch(function(e){if(n)n.textContent='IDE settings saved. Warning (inference backend): '+e.message;});
+});
+
+var _ideTypeEl=document.getElementById('s-ide-type');
+if(_ideTypeEl)_ideTypeEl.addEventListener('change',function(){
+  var preset=IDE_PRESETS[this.value];
+  if(preset&&this.value!=='custom'){
+    setVal('s-chat-cmd',preset.chatCommand);
+    setVal('s-chat-arg',preset.chatCommandArg);
   }
 });
-inp.focus();
-</script>
-</body></html>`;
+
+var _benchmarkModelList=document.getElementById('benchmark-model-list');
+if(_benchmarkModelList)_benchmarkModelList.addEventListener('click',function(e){
+  var idx=e.target&&e.target.getAttribute?e.target.getAttribute('data-bench-remove'):null;
+  if(idx==null)return;
+  e.preventDefault();
+  syncBenchmarkModelsFromDom();
+  IDE_SETTINGS.benchmarkModels=IDE_SETTINGS.benchmarkModels.filter(function(_,i){ return String(i)!==String(idx); });
+  renderBenchmarkModels();
+});
+
+if(_benchmarkModelList)_benchmarkModelList.addEventListener('input',function(){
+  syncBenchmarkModelsFromDom();
+});
+
+var _addBenchmarkModelBtn=document.getElementById('add-benchmark-model-btn');
+if(_addBenchmarkModelBtn)_addBenchmarkModelBtn.addEventListener('click',function(){
+  syncBenchmarkModelsFromDom();
+  IDE_SETTINGS.benchmarkModels=(IDE_SETTINGS.benchmarkModels||[]).concat(['']);
+  renderBenchmarkModels();
+});
+
+var _runBenchmarkBtn=document.getElementById('run-benchmark-btn');
+if(_runBenchmarkBtn)_runBenchmarkBtn.addEventListener('click',runBenchmark);
+
+/* extension -> webview messages */
+window.addEventListener('message',function(ev){
+  var m=ev.data;
+  if(m.type==='apiResponse'){
+    var pending=pendingApi[m.requestId];
+    if(!pending)return;
+    delete pendingApi[m.requestId];
+    clearTimeout(pending.timer);
+    if(m.error){
+      pending.reject(new Error(m.error));
+      return;
+    }
+    pending.resolve({
+      ok:!!m.ok,
+      status:typeof m.status==='number'?m.status:0,
+      text:function(){ return Promise.resolve(m.bodyText||''); },
+      json:function(){
+        return Promise.resolve().then(function(){
+          return m.bodyText ? JSON.parse(m.bodyText) : null;
+        });
+      }
+    });
+  } else if(m.type==='info'){
+    flashStatus(m.text,false,4000);
+  } else if(m.type==='ideSettingsSaved'){
+    var n=document.getElementById('settings-notice');
+    if(n&&n.textContent==='Saving\u2026')n.textContent='IDE settings saved.';
+  }
+});
+
+/* timestamp refresh */
+setInterval(function(){
+  document.querySelectorAll('.meta-time').forEach(function(el){
+    var ts=parseInt(el.getAttribute('data-ts'),10);
+    if(!isNaN(ts))el.textContent=timeAgo(ts);
+  });
+  document.querySelectorAll('.hist-time').forEach(function(el){
+    var ts=parseInt(el.getAttribute('data-hts'),10);
+    if(!isNaN(ts))el.textContent=timeAgo(ts);
+  });
+},60000);
+
+/* init */
+updateQueueVisibility();
+refreshQueue();
+flashStatus('',false,0);
+if(inp)inp.focus();
+}catch(e){
+var eb=document.getElementById('_dbg');
+if(eb){eb.style.display='block';eb.textContent='Cortex Chat init error: '+e.message+'\\n'+e.stack;}
+console.error('[cortex-chat-webview] INIT CRASH',e);
+}
+}());`;
+
+        return (
+            '<!DOCTYPE html>\n<html lang="en">\n<head>\n' +
+            '<meta charset="UTF-8">\n' +
+          '<meta http-equiv="Content-Security-Policy" content="default-src * \'unsafe-inline\' \'unsafe-eval\' data: blob:; script-src \'nonce-' + nonce + '\' \'unsafe-eval\'; connect-src * \'unsafe-inline\' \'unsafe-eval\' data: blob:;">\n' +
+            '<style>\n' + CSS + '\n</style>\n' +
+            '</head>\n<body>\n' +
+            '<div id="_dbg" style="display:none;position:fixed;top:0;left:0;right:0;z-index:9999;' +
+            'background:#b00020;color:#fff;padding:8px;font-family:monospace;font-size:11px;' +
+            'white-space:pre-wrap;overflow:auto;max-height:180px"></div>\n' +
+            BODY + '\n' +
+          '<script nonce="' + nonce + '">\n' + JS + '\n</script>\n' +
+            '</body>\n</html>'
+        );
     }
 }
 
-// ── Extension lifecycle ───────────────────────────────────────────────────────
+// ── Extension lifecycle ────────────────────────────────────────────────────────
 function activate(context) {
+  if (!vscode) {
+    throw new Error('VS Code API unavailable');
+  }
     const provider = new CortexChatViewProvider(context);
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider('cortex.chatView', provider, {
@@ -523,7 +1159,6 @@ function activate(context) {
         })
     );
 
-    // cortex.chat command — opens/focuses the sidebar panel
     context.subscriptions.push(
         vscode.commands.registerCommand('cortex.chat', () => {
             vscode.commands.executeCommand('workbench.view.extension.cortex-panel')
@@ -531,94 +1166,6 @@ function activate(context) {
         })
     );
 
-    // cortex.selectModel command — QuickPick from KNOWN_MODELS presets + on-disk files
-    context.subscriptions.push(
-        vscode.commands.registerCommand('cortex.selectModel', async () => {
-            const port = await findLocalPort();
-            const available = port ? await listModels(port) : [];
-
-            const items = [];
-            // 1. On-disk files (✅ downloaded)
-            for (const f of available) {
-                // Try to match against a preset using the quant tag
-                const preset = KNOWN_MODELS.find(m => {
-                    const p = parseModelId(m.id);
-                    return p.quant ? f.toUpperCase().includes(p.quant.toUpperCase()) && f.endsWith('.gguf') : p.file === f;
-                });
-                items.push({
-                    label: preset ? preset.label : f,
-                    detail: preset ? preset.id : f,
-                    description: '✅ downloaded',
-                    id: preset ? preset.id : f
-                });
-            }
-            // 2. Presets not yet on disk (☁ will download)
-            for (const m of KNOWN_MODELS) {
-                const { quant } = parseModelId(m.id);
-                const onDisk = quant
-                    ? available.some(f => f.toUpperCase().includes(quant.toUpperCase()))
-                    : available.includes(parseModelId(m.id).file);
-                if (!onDisk) {
-                    items.push({ label: m.label, detail: m.id, description: '☁ will download', id: m.id });
-                }
-            }
-            // 3. Custom / paste URL
-            items.push({
-                label: '✏️  Enter HuggingFace ID or URL…',
-                detail: 'e.g.  unsloth/Qwen3-4B-GGUF:Q4_K_M  •  org/repo/file.gguf  •  https://huggingface.co/...',
-                description: '',
-                id: null
-            });
-
-            const pick = await vscode.window.showQuickPick(items, {
-                placeHolder: 'Search models…',
-                title: 'Cortex: Select Model',
-                matchOnDetail: true
-            });
-            if (!pick) return;
-
-            let chosenId = pick.id;
-            if (!chosenId) {
-                chosenId = await vscode.window.showInputBox({
-                    prompt: 'Enter HuggingFace ID or URL',
-                    placeHolder: 'unsloth/Qwen3-4B-GGUF:Q4_K_M',
-                    value: vscode.workspace.getConfiguration('cortexChat').get('modelId', '')
-                });
-                if (!chosenId) return;
-            }
-
-            // Normalise full URL → org/repo:path is preserved as-is; org/repo/file.gguf stays
-            const parsed = parseModelId(chosenId);
-            const normalised = parsed.quant
-                ? `${parsed.repo}:${parsed.quant}`           // keep short form
-                : parsed.repo ? `${parsed.repo}/${parsed.file}` : parsed.file;
-
-            // Suppress auto-reload — load manually below
-            await vscode.workspace.getConfiguration('cortexChat').update(
-                'modelId', normalised, vscode.ConfigurationTarget.Global
-            );
-            await provider.loadModel(normalised);
-        })
-    );
-
-    // Auto-reload when modelId setting changes directly in Settings UI
-    context.subscriptions.push(
-        vscode.workspace.onDidChangeConfiguration(async e => {
-            if (e.affectsConfiguration('cortexChat.modelId')) {
-                const newId = vscode.workspace.getConfiguration('cortexChat').get('modelId', '');
-                if (newId) await provider.loadModel(newId);
-            }
-        })
-    );
-
-    // Show current model in panel on startup (best-effort)
-    findLocalPort().then(port => {
-        const id = vscode.workspace.getConfiguration('cortexChat')
-            .get('modelId', 'unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q4_K_M.gguf');
-        provider.postModelStatus(port ? id : '⚠ proxy offline', false);
-    });
-
-    // Status bar shortcut
     const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 500);
     statusBar.command = 'cortex.chat';
     statusBar.text = '$(zap) Cortex';
@@ -630,5 +1177,11 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = {
+  activate,
+  deactivate,
+  CortexChatViewProvider,
+  DEFAULT_IDE_SETTINGS,
+  IDE_PRESETS,
+};
 

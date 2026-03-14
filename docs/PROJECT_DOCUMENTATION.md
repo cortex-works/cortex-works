@@ -4,7 +4,7 @@ This document describes the current source-backed architecture and operational m
 
 ## Overview
 
-`cortex-works` ships one MCP gateway, a shared persistence layer, a memory daemon, desktop operators, and a registry-driven tool surface for code work and research.
+`cortex-works` ships one MCP gateway, a shared persistence layer, a memory daemon, desktop operators, IDE extensions, and a registry-driven tool surface for code work and research.
 
 The current coordinated release line is `0.2.0-alpha`.
 
@@ -28,18 +28,22 @@ The current coordinated release line is `0.2.0-alpha`.
                   │
           ┌───────▼────────┐
           │  cortex-sync   │
-          │ memory daemon  │
+          │ memory + REST  │
+          │ inference hub  │
           └───────┬────────┘
                   │
         ┌─────────▼─────────┐
-        │ cortex-proxy      │
-        │ local LLM proxy   │
+        │ Desktop + IDE UI  │
+        │ daemon / studio / │
+        │ chat-ext / sync-ext│
         └───────────────────┘
 ```
 
-Desktop layer:
-- `apps/cortex-daemon`: tray controller for sync and proxy services.
+Desktop and extension layer:
+- `apps/cortex-daemon`: tray controller for sync lifecycle and heartbeat telemetry.
 - `apps/cortex-studio`: Tauri + React desktop UI.
+- `apps/cortex-chat-ext`: minimal-English compression extension.
+- `apps/cortex-sync-ext`: IDE bridge extension.
 
 ## Registry and tools
 
@@ -57,7 +61,7 @@ See [TOOL_CATALOG.md](TOOL_CATALOG.md) for the grouped catalog.
 
 - `cortex-mcp` remains the single public MCP entrypoint.
 - The old runtime mutation gate is no longer enforced. `cortex_memory_retriever` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
-- `cortex-proxy` is used both directly and through the tray app flow.
+- LLM provider settings are stored via `cortex-sync` and consumed by the chat extension plus MCP prompt-compression/response tools.
 - Studio now targets the real backend flows rather than cloud or phase-two placeholders.
 
 ## Build and run
@@ -67,14 +71,14 @@ Core commands from the workspace root:
 ```bash
 cargo check --workspace
 cargo build --release -p cortex-mcp
-cargo build --release -p cortex-proxy
+cargo build --release -p cortex_daemon
 ```
 
 ## Cross-platform release strategy
 
 The repository now separates release packaging into two tracks:
 
-- CLI track: `scripts/release.sh` cross-compiles and packages `cortex-mcp` and `cortex-proxy` from a macOS host.
+- CLI track: `scripts/release.sh` cross-compiles and packages `cortex-mcp` from a macOS host.
 - Desktop track: `apps/cortex-daemon` and `apps/cortex-studio` are built natively on the target OS because Tauri packaging depends on local platform toolchains and system libraries.
 - Linux x86_64 track: `scripts/build_linux_x64.sh` is run on a native x86_64 Linux machine to build and package the Linux x64 CLI archive locally.
 
@@ -97,7 +101,7 @@ End users can either download the packaged release archives or build locally:
 
 ```bash
 cargo build --release -p cortex-mcp
-cargo build --release -p cortex-proxy
+cargo build --release -p cortex_daemon
 ```
 
 ### Desktop apps
@@ -160,9 +164,9 @@ Cargo aliases still available in `.cargo/config.toml`:
 ## Important paths and endpoints
 
 - Sync daemon HTTP surface commonly binds at `http://127.0.0.1:47474`
-- Proxy local endpoints default to the `8080-8089` window unless overridden
 - Local binaries installed by the daemon flow land in `~/.cortex/bin`
-- Local proxy/model configuration reads from `.cortex_llm_config.json` and `~/.cortex/llm_config.json`
+- Shared inference settings live at `~/.cortex/inference_settings.json`
+- Extensions and MCP normalization helpers write/read provider settings through `GET/POST /api/inference/settings`
 
 ## Developer conventions
 

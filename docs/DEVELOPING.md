@@ -32,16 +32,15 @@ rustup show          # should show nightly-aarch64-apple-darwin
 
 ```bash
 # Validate code compiles (no binary output, fastest feedback loop ~5–20s)
-cargo check -p cortex-mcp -p cortex-proxy
+cargo check -p cortex-mcp -p cortex_daemon
 
 # Build only what you're working on (~60–90s after first build)
 cargo build --profile release-fast -p cortex-mcp
-cargo build --profile release-fast -p cortex-proxy
+cargo build --profile release-fast -p cortex_daemon
 
 # Install after build
 cp target/release-fast/cortex-mcp ~/.cortex/bin/cortex-mcp
-cp target/release-fast/cortex-proxy ~/.cortex/bin/cortex-proxy
-codesign -s - --force ~/.cortex/bin/cortex-mcp ~/.cortex/bin/cortex-proxy
+codesign -s - --force ~/.cortex/bin/cortex-mcp
 ```
 
 ### Desktop app development
@@ -66,7 +65,9 @@ Keep the public script surface on these four commands. The old per-app install w
 ### Production release (full optimization, ~8–10 min, use for releases only)
 
 ```bash
-cargo build --release -p cortex-mcp -p cortex-proxy
+cargo build --release -p cortex-mcp
+cargo build --release -p cortex_daemon
+
 ```
 
 ### Check for errors across entire workspace
@@ -123,25 +124,25 @@ The cache lives in `~/.cache/sccache/` by default. No eviction needed; it auto-m
 
 ---
 
-## Robot Language System
+## Inference Settings
 
-The proxy compresses prompts before sending to cloud LLM:
+Prompt normalization and Robot-Language translation now resolve through
+`cortex-sync` inference settings instead of an embedded proxy process.
 
 ```bash
-# Start the proxy (required for compression to work)
-# Use CortexDaemon tray → "Start Proxy"  OR:
-~/.cortex/bin/cortex-proxy
+# Inspect the active provider/model settings
+curl -s http://127.0.0.1:47474/api/inference/settings
 
-# Test local inference
-curl -s http://127.0.0.1:8080/v1/local/chat/completions \
+# Update the provider used by extensions and MCP tools
+curl -s http://127.0.0.1:47474/api/inference/settings \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":20}'
+  -d '{"provider":"ollama","url":"http://127.0.0.1:11434","api_key":"","model":"qwen3.5:4b"}'
 
-# Test compression middleware
-curl -s http://127.0.0.1:8080/v1/chat/completions \
+# Test minimal-English normalization through cortex-sync
+curl -s http://127.0.0.1:47474/api/chat/normalize \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_KEY" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"test"}],"max_tokens":50}'
+  -d '{"text":"ช่วยแก้ build error daemon macos","timeout_seconds":30}'
 ```
 
-Check proxy logs: `~/.cortexast/jobs/` (if started via cortex_job_manager).
+The chat extension, MCP prompt-compressor, and responder tools all consume this
+shared settings source.

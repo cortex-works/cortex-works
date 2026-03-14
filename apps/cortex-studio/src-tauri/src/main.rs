@@ -1718,7 +1718,7 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Rebuild the tray menu to reflect the current sync state.
+/// Rebuild the tray menu so "Pause/Resume" reflects the current toggle state.
 fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
     // Status line (non-clickable)
     let status_label = if running {
@@ -1729,6 +1729,9 @@ fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
     let status_item = MenuItem::with_id(app, "status", status_label, false, None::<&str>)?;
 
     let sep1 = PredefinedMenuItem::separator(app)?;
+
+    let toggle_label = if running { "Pause Sync" } else { "Resume Sync" };
+    let toggle_item = MenuItem::with_id(app, "toggle", toggle_label, true, None::<&str>)?;
 
     let search_item =
         MenuItem::with_id(app, "search", "Quick Search…", true, Some("CmdOrCtrl+K"))?;
@@ -1743,12 +1746,13 @@ fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
         &[
             &status_item,
             &sep1,
+            &toggle_item,
             &search_item,
             &open_item,
             &sep2,
             &quit_item,
         ],
-    )?;;
+    )?;
 
     // Update every registered tray icon.
     if let Some(tray) = app.tray_by_id("main") {
@@ -1807,6 +1811,8 @@ fn main() {
             let status_item =
                 MenuItem::with_id(app, "status", "● Syncing", false, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
+            let toggle_item =
+                MenuItem::with_id(app, "toggle", "Pause Sync", true, None::<&str>)?;
             let search_item =
                 MenuItem::with_id(app, "search", "Quick Search…", true, Some("CmdOrCtrl+K"))?;
             let open_item =
@@ -1820,12 +1826,13 @@ fn main() {
                 &[
                     &status_item,
                     &sep1,
+                    &toggle_item,
                     &search_item,
                     &open_item,
                     &sep2,
                     &quit_item,
                 ],
-            )?;;
+            )?;
             // ── Build tray icon ────────────────────────────────────────────
             // Use the bundled app icon so the tray matches tauri.conf and does
             // not fall back to the old placeholder purple square.
@@ -1857,6 +1864,28 @@ fn main() {
                         app.exit(0);
                     }
                     "open" => show_main_window(app),
+                    "toggle" => {
+                        let state = app.state::<AppState>();
+                        let was_running = state.sync_running.fetch_xor(true, Ordering::SeqCst);
+                        let now_running = !was_running;
+                        eprintln!(
+                            "[tray] Sync {}.",
+                            if now_running { "resumed" } else { "paused" }
+                        );
+
+                        // Update tooltip + rebuild menu to reflect new state.
+                        if let Some(tray) = app.tray_by_id("main") {
+                            let tooltip = if now_running {
+                                "cortex-studio — Syncing"
+                            } else {
+                                "cortex-studio — Paused"
+                            };
+                            let _ = tray.set_tooltip(Some(tooltip));
+                        }
+                        let _ = rebuild_tray_menu(app, now_running);
+
+                        // Future watcher integration can hook into this tray action.
+                    }
                     "search" => {
                         // Bring the window up and pre-focus the search bar.
                         show_main_window(app);

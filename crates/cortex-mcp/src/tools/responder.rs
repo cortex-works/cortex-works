@@ -6,14 +6,14 @@
 //! Execution:
 //! 1. Receive dense Robot Language payload from the cloud LLM.
 //! 2. Load active responder system prompt from `agent_rules` DB (scope=responder).
-//! 3. Forward to embedded local LLM (via cortex-proxy) to translate/format.
+//! 3. Forward to configured local LLM to translate/format.
 //! 4. Return translated text as the tool's result — rendered as the assistant's
 //!    reply visible to the user.
 //!
 //! ## Engine resolution (priority order)
-//! 1. **Embedded proxy** — `http://127.0.0.1:{port}/v1/local/chat/completions`
-//!    (llama-cpp-2 GGUF, started automatically by cortex-mcp).
-//! 2. **CortexDaemon standalone proxy** — probed on ports 8080–8089 automatically.
+//! 1. **Inference settings** — `~/.cortex/inference_settings.json` (managed via
+//!    `POST http://127.0.0.1:47474/api/inference/settings` from cortex-sync).
+//! 2. **Legacy port probe** — fast TCP probe on 8080–8089 for backward compat.
 //! 3. **Unavailable** — returns `Err` so the agent notifies the user.
 //!
 //! ## System prompt source
@@ -22,6 +22,41 @@
 
 use serde_json::Value;
 use super::db_rules;
+
+// ─── Inference-settings resolver ─────────────────────────────────────────────
+
+/// Returns `(completions_url, api_key)` for the configured LLM engine.
+fn resolve_llm_endpoint() -> Option<(String, String)> {
+    if let Some(settings_path) = dirs::home_dir()
+        .map(|h| h.join(".cortex").join("inference_settings.json"))
+    {
+        if let Ok(raw) = std::fs::read_to_string(&settings_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let base = v["url"].as_str().unwrap_or("").trim_end_matches('/').to_string();
+                let api_key = v["api_key"].as_str().unwrap_or("").to_string();
+                if !base.is_empty() {
+                    let url = if base.ends_with("/v1") || base.contains("/v1/") {
+                        format!("{base}/chat/completions")
+                    } else {
+                        format!("{base}/v1/chat/completions")
+                    };
+                    return Some((url, api_key));
+                }
+            }
+        }
+    }
+    for port in 8080u16..=8089 {
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(200),
+        )
+        .is_ok()
+        {
+            return Some((format!("http://127.0.0.1:{port}/v1/chat/completions"), String::new()));
+        }
+    }
+    None
+}
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
@@ -38,17 +73,13 @@ pub fn run(args: &Value) -> Result<String, String> {
     // Load system prompt from DB (strict — returns error if scope not found).
     let system_prompt = db_rules::load_system_prompt("responder")?;
 
-    // ── Locate a running cortex-proxy (embedded OR standalone CortexDaemon) ──
-    if let Some(port) = cortex_proxy::probe_local_port() {
-        let url = format!("http://127.0.0.1:{port}/v1/local/chat/completions");
-        return call_endpoint(&url, "", &system_prompt, robot_payload, 0.3, 2048);
+    if let Some((url, api_key)) = resolve_llm_endpoint() {
+        return call_endpoint(&url, &api_key, &system_prompt, robot_payload, 0.3, 2048);
     }
 
-    // ── No local engine — return payload as-is with a warning ────────────
-    // The agent will display the raw Robot Language payload and the warning.
     Err(
-        "⚠️ Robot Language translation engine unavailable — cortex-proxy is not running. \
-         Start it via CortexDaemon tray → \"Start Proxy\", then retry."
+        "⚠️ Robot Language translation engine unavailable — no LLM configured. \
+         Configure via POST http://127.0.0.1:47474/api/inference/settings, then retry."
             .into(),
     )
 }

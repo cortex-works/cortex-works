@@ -46,14 +46,13 @@ if ! rustup target list --installed | grep -qx "$TARGET"; then
   rustup target add "$TARGET"
 fi
 
-info "Building cortex-mcp and cortex-proxy for $TARGET"
+info "Building cortex-mcp for $TARGET"
 cd "$REPO_ROOT"
-cargo build --release --locked --target "$TARGET" -p cortex-mcp -p cortex-proxy
+cargo build --release --locked --target "$TARGET" -p cortex-mcp
 
 rm -rf "$DIST"
 mkdir -p "$ARCHIVE_DIR"
 cp "$REPO_ROOT/target/$TARGET/release/cortex-mcp" "$ARCHIVE_DIR/"
-cp "$REPO_ROOT/target/$TARGET/release/cortex-proxy" "$ARCHIVE_DIR/"
 cp "$REPO_ROOT/README.md" "$REPO_ROOT/CHANGELOG.md" "$ARCHIVE_DIR/"
 if [[ -f "$REPO_ROOT/LICENSE" ]]; then
   cp "$REPO_ROOT/LICENSE" "$ARCHIVE_DIR/"

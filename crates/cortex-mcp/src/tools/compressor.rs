@@ -5,10 +5,9 @@
 //! LLM can execute cheaply, without re-reading all the context boilerplate.
 //!
 //! ## Engine resolution (priority order)
-//! 1. **Embedded proxy** — `http://127.0.0.1:{port}/v1/local/chat/completions`
-//!    (llama-cpp-2 GGUF, started automatically by cortex-mcp).
-//! 2. **CortexDaemon standalone proxy** — probed on ports 8080–8089 automatically.
-//!    Use CortexDaemon tray → "Start Proxy" to enable this path.
+//! 1. **Inference settings** — `~/.cortex/inference_settings.json` (managed via
+//!    `POST http://127.0.0.1:47474/api/inference/settings` from cortex-sync).
+//! 2. **Legacy port probe** — fast TCP probe on 8080–8089 for backward compat.
 //! 3. **Unavailable** — returns `Err` so the agent notifies the user.
 //!
 //! ## System prompt source
@@ -16,6 +15,46 @@
 //! LanceDB table (managed in cortex-studio UI via `cortex_learn_rule`).
 use serde_json::Value;
 use super::db_rules;
+
+// ─── Inference-settings resolver ─────────────────────────────────────────────
+
+/// Returns `(completions_url, api_key)` for the configured LLM engine.
+///
+/// First tries `~/.cortex/inference_settings.json`; falls back to a fast
+/// port probe on 8080–8089 for backward compatibility.
+fn resolve_llm_endpoint() -> Option<(String, String)> {
+    // 1. Read inference settings file
+    if let Some(settings_path) = dirs::home_dir()
+        .map(|h| h.join(".cortex").join("inference_settings.json"))
+    {
+        if let Ok(raw) = std::fs::read_to_string(&settings_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let base = v["url"].as_str().unwrap_or("").trim_end_matches('/').to_string();
+                let api_key = v["api_key"].as_str().unwrap_or("").to_string();
+                if !base.is_empty() {
+                    let url = if base.ends_with("/v1") || base.contains("/v1/") {
+                        format!("{base}/chat/completions")
+                    } else {
+                        format!("{base}/v1/chat/completions")
+                    };
+                    return Some((url, api_key));
+                }
+            }
+        }
+    }
+    // 2. Legacy port probe (8080–8089)
+    for port in 8080u16..=8089 {
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(200),
+        )
+        .is_ok()
+        {
+            return Some((format!("http://127.0.0.1:{port}/v1/chat/completions"), String::new()));
+        }
+    }
+    None
+}
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
@@ -32,21 +71,13 @@ pub fn run(args: &Value) -> Result<String, String> {
     // Load system prompt from DB (strict — returns error if scope not found).
     let system_prompt = db_rules::load_system_prompt("compressor")?;
 
-    // ── Locate a running cortex-proxy (embedded OR standalone CortexDaemon) ──
-    // probe_local_port() checks the in-process BOUND_PORT first, then does a
-    // fast TCP probe on 8080-8089 so CortexDaemon's standalone proxy also works.
-    if let Some(port) = cortex_proxy::probe_local_port() {
-        let url = format!("http://127.0.0.1:{port}/v1/local/chat/completions");
-        return call_endpoint(&url, "", &system_prompt, user_prompt, 0.1, 512);
+    if let Some((url, api_key)) = resolve_llm_endpoint() {
+        return call_endpoint(&url, &api_key, &system_prompt, user_prompt, 0.1, 512);
     }
 
-    // ── No local engine available — fail gracefully ───────────────────────
-    // Returning Err surfaces the message as a tool error in the agent's context.
-    // The cloud LLM then informs the user that Robot Language is unavailable
-    // and forwards the raw prompt as-is for this turn.
     Err(
-        "⚠️ Robot Language engine unavailable — cortex-proxy is not running. \
-         Start it via CortexDaemon tray → \"Start Proxy\", then retry. \
+        "⚠️ Robot Language engine unavailable — no LLM configured. \
+         Configure via POST http://127.0.0.1:47474/api/inference/settings, then retry. \
          Raw prompt forwarded for this turn."
             .into(),
     )

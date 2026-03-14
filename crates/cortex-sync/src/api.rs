@@ -22,11 +22,12 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     response::{Html, IntoResponse},
@@ -182,10 +183,126 @@ struct LlmConfigWritePayload {
     write_target: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct NormalizePromptPayload {
+    text: String,
+    timeout_seconds: Option<u64>,
+    system_prompt: Option<String>,
+    think_mode: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct NormalizeBenchmarkPayload {
+    text: String,
+    models: Vec<String>,
+    timeout_seconds: Option<u64>,
+    system_prompt: Option<String>,
+    think_mode: Option<bool>,
+    provider: Option<String>,
+    url: Option<String>,
+    api_key: Option<String>,
+}
+
 #[derive(Serialize)]
-struct ProxyMetricsBridgeResponse {
-    port: u16,
-    metrics: serde_json::Value,
+struct NormalizePromptResponse {
+    ok: bool,
+    normalized: String,
+    provider: String,
+    model: String,
+}
+
+#[derive(Serialize)]
+struct NormalizeBenchmarkResult {
+    model: String,
+    ok: bool,
+    normalized: Option<String>,
+    error: Option<String>,
+    duration_ms: u64,
+    temperature: f32,
+    think_mode: bool,
+    skipped_inference: bool,
+    total_duration_ms: Option<u64>,
+    load_duration_ms: Option<u64>,
+    eval_duration_ms: Option<u64>,
+    prompt_eval_duration_ms: Option<u64>,
+    eval_count: Option<u64>,
+    prompt_eval_count: Option<u64>,
+    model_size_bytes: Option<u64>,
+    loaded_size_bytes: Option<u64>,
+    vram_usage_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct NormalizeBenchmarkResponse {
+    ok: bool,
+    results: Vec<NormalizeBenchmarkResult>,
+}
+
+#[derive(Default)]
+struct OllamaMemoryStats {
+    model_size_bytes: Option<u64>,
+    loaded_size_bytes: Option<u64>,
+    vram_usage_bytes: Option<u64>,
+}
+
+struct InferenceRunResult {
+    normalized: String,
+    raw_value: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct InferenceSettings {
+    pub provider: String,   // "ollama" | "lmstudio" | "openai"
+    pub url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+fn default_inference_settings() -> InferenceSettings {
+    InferenceSettings {
+        provider: "ollama".into(),
+        url: "http://127.0.0.1:11434".into(),
+        api_key: String::new(),
+        model: "llama3".into(),
+    }
+}
+
+fn load_inference_settings() -> InferenceSettings {
+    let path = inference_settings_path();
+    if path.exists() {
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<InferenceSettings>(&raw)
+                .unwrap_or_else(|_| default_inference_settings()),
+            Err(_) => default_inference_settings(),
+        }
+    } else {
+        default_inference_settings()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PendingQueueItem {
+    pub id: String,
+    pub intent: String,
+    pub project_path: String,
+    pub active_file: String,
+    pub language_id: String,
+    pub timestamp_ms: i64,
+    pub decision: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ChatHistoryEntry {
+    pub id: String,
+    pub intent: String,
+    pub normalized: String,
+    pub project_path: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Deserialize)]
+struct ChatHistoryQuery {
+    project: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -964,63 +1081,599 @@ async fn handle_set_llm_config(Json(payload): Json<LlmConfigWritePayload>) -> im
     }
 }
 
-/// GET /api/proxy/metrics
-///
-/// Bridge endpoint for cortex-studio: probes local proxy ports and returns the
-/// first reachable `/v1/proxy/metrics` payload.
-async fn handle_proxy_metrics_bridge() -> impl IntoResponse {
-    let mut ports: Vec<u16> = Vec::new();
-    if let Ok(p) = std::env::var("CORTEX_PROXY_PORT") {
-        if let Ok(parsed) = p.parse::<u16>() {
-            ports.push(parsed);
-        }
+// ─── File-path helpers ────────────────────────────────────────────────────────
+
+fn inference_settings_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".cortex")
+        .join("inference_settings.json")
+}
+
+fn pending_queue_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".cortex")
+        .join("pending_queue.json")
+}
+
+// ─── Inference Settings handlers ─────────────────────────────────────────────
+
+/// GET /api/inference/settings
+async fn handle_get_inference_settings() -> impl IntoResponse {
+    Json(load_inference_settings()).into_response()
+}
+
+/// POST /api/inference/settings
+async fn handle_set_inference_settings(Json(payload): Json<InferenceSettings>) -> impl IntoResponse {
+    let path = inference_settings_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    for port in 8080u16..=8089u16 {
-        if !ports.contains(&port) {
-            ports.push(port);
-        }
+    match serde_json::to_string_pretty(&payload) {
+        Ok(json) => match std::fs::write(&path, json) {
+            Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": format!("{e}") })),
+            )
+                .into_response(),
+        },
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+fn resolve_inference_endpoint(settings: &InferenceSettings) -> Option<String> {
+    let base = settings.url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
     }
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(700))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "ok": false, "error": format!("client build failed: {e}") })),
-            )
-                .into_response();
+    let provider = settings.provider.trim().to_ascii_lowercase();
+
+    Some(if provider == "ollama" {
+        if base.ends_with("/api/chat") || base.contains("/api/chat?") {
+            base.to_string()
+        } else {
+            format!("{base}/api/chat")
         }
+    } else if base.ends_with("/v1") || base.contains("/v1/") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    })
+}
+
+fn normalize_system_prompt(custom_prompt: Option<&str>) -> String {
+    custom_prompt
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+        .map(|prompt| prompt.to_string())
+        .unwrap_or_else(|| {
+            "You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.".to_string()
+        })
+}
+
+fn deterministic_temperature() -> f32 {
+    0.0
+}
+
+fn maybe_map_short_input(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() >= 15 {
+        return None;
+    }
+
+    if trimmed.is_ascii() {
+        return Some(trimmed.to_string());
+    }
+
+    let compact = trimmed.split_whitespace().collect::<String>();
+    let mapped = match compact.as_str() {
+        "สวัสดี" | "สวัสดีครับ" | "สวัสดีค่ะ" | "หวัดดี" => "hello",
+        "ขอบคุณ" | "ขอบคุณครับ" | "ขอบคุณค่ะ" => "thanks",
+        "โอเค" | "ตกลง" => "ok",
+        "ใช่" => "yes",
+        "ไม่" => "no",
+        _ => return Some(trimmed.to_string()),
     };
 
-    for port in ports {
-        let url = format!("http://127.0.0.1:{port}/v1/proxy/metrics");
-        let Ok(resp) = client.get(&url).send().await else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
+    Some(mapped.to_string())
+}
+
+fn sanitize_inference_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let extracted = if let Some(idx) = trimmed.rfind("</think>") {
+        &trimmed[idx + "</think>".len()..]
+    } else {
+        trimmed
+    };
+    let cleaned = extracted
+        .replace("<think>", "")
+        .replace("</think>", "")
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn extract_inference_text(value: &serde_json::Value) -> Option<String> {
+    fn first_non_empty(value: Option<&str>) -> Option<String> {
+        value.and_then(sanitize_inference_text)
+    }
+
+    first_non_empty(value["choices"].get(0).and_then(|choice| choice["message"]["content"].as_str()))
+        .or_else(|| first_non_empty(value["choices"].get(0).and_then(|choice| choice["text"].as_str())))
+        .or_else(|| first_non_empty(value["message"]["content"].as_str()))
+        .or_else(|| first_non_empty(value["response"].as_str()))
+}
+
+async fn normalize_prompt_via_inference(
+    settings: &InferenceSettings,
+    text: &str,
+    timeout_seconds: u64,
+    system_prompt: &str,
+    think_mode: bool,
+) -> Result<InferenceRunResult, String> {
+    let endpoint = resolve_inference_endpoint(settings)
+        .ok_or_else(|| "Inference URL is empty. Configure /api/inference/settings first.".to_string())?;
+    let provider = settings.provider.trim().to_ascii_lowercase();
+    let temperature = deterministic_temperature();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_seconds))
+        .build()
+        .map_err(|e| format!("http client build failed: {e}"))?;
+
+    let mut body = if provider == "ollama" {
+        serde_json::json!({
+            "model": settings.model,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": text }
+            ],
+            "stream": false,
+            "options": {
+                "temperature": temperature,
+                "num_predict": if think_mode { 256 } else { 128 }
+            }
+        })
+    } else {
+        serde_json::json!({
+            "model": settings.model,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": text }
+            ],
+            "temperature": temperature,
+            "max_tokens": 512
+        })
+    };
+
+    if provider == "ollama" && !think_mode {
+        body["think"] = serde_json::json!(false);
+    }
+
+    let mut request = client
+        .post(endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&body);
+
+    if !settings.api_key.trim().is_empty() {
+        request = request.bearer_auth(settings.api_key.trim());
+    }
+
+    let response = request
+        .send()
+        .await
+        .map_err(|e| format!("inference request failed: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let error_body = response.text().await.unwrap_or_default();
+        return Err(format!("inference HTTP {status}: {error_body}"));
+    }
+
+    let value = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("inference response parse failed: {e}"))?;
+
+    let normalized = extract_inference_text(&value).ok_or_else(|| {
+        format!(
+            "inference response missing text payload (expected choices[0].message.content, message.content, or response): {value}"
+        )
+    })?;
+
+    Ok(InferenceRunResult { normalized, raw_value: value })
+}
+
+fn parse_duration_ms(value: &serde_json::Value, key: &str) -> Option<u64> {
+    value.get(key)?.as_u64().map(|ns| ns / 1_000_000)
+}
+
+async fn fetch_ollama_memory_stats(
+    client: &reqwest::Client,
+    settings: &InferenceSettings,
+    model: &str,
+) -> OllamaMemoryStats {
+    let provider = settings.provider.trim().to_ascii_lowercase();
+    if provider != "ollama" {
+        return OllamaMemoryStats::default();
+    }
+
+    let mut base = settings.url.trim().trim_end_matches('/').to_string();
+    if let Some(stripped) = base.strip_suffix("/api/chat") {
+        base = stripped.to_string();
+    }
+
+    let mut stats = OllamaMemoryStats::default();
+
+    if let Ok(response) = client.get(format!("{base}/api/tags")).send().await {
+        if let Ok(value) = response.json::<serde_json::Value>().await {
+            if let Some(found) = value["models"].as_array().and_then(|items| {
+                items.iter().find(|item| item["name"].as_str() == Some(model) || item["model"].as_str() == Some(model))
+            }) {
+                stats.model_size_bytes = found["size"].as_u64();
+            }
         }
-        let Ok(metrics) = resp.json::<serde_json::Value>().await else {
-            continue;
-        };
+    }
+
+    if let Ok(response) = client.get(format!("{base}/api/ps")).send().await {
+        if let Ok(value) = response.json::<serde_json::Value>().await {
+            if let Some(found) = value["models"].as_array().and_then(|items| {
+                items.iter().find(|item| item["name"].as_str() == Some(model) || item["model"].as_str() == Some(model))
+            }) {
+                stats.loaded_size_bytes = found["size"].as_u64();
+                stats.vram_usage_bytes = found["size_vram"].as_u64();
+            }
+        }
+    }
+
+    stats
+}
+
+/// POST /api/chat/normalize
+async fn handle_normalize_prompt(Json(payload): Json<NormalizePromptPayload>) -> impl IntoResponse {
+    let text = payload.text.trim();
+    let timeout_seconds = payload.timeout_seconds.unwrap_or(30).clamp(5, 180);
+    let think_mode = payload.think_mode.unwrap_or(false);
+    let system_prompt = normalize_system_prompt(payload.system_prompt.as_deref());
+    if text.is_empty() {
         return (
-            StatusCode::OK,
-            Json(ProxyMetricsBridgeResponse { port, metrics }),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "text must be non-empty"
+            })),
         )
             .into_response();
     }
 
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({
-            "ok": false,
-            "error": "proxy metrics endpoint not reachable on ports 8080-8089"
-        })),
-    )
-        .into_response()
+    if let Some(mapped) = maybe_map_short_input(text) {
+        return (
+            StatusCode::OK,
+            Json(NormalizePromptResponse {
+                ok: true,
+                normalized: mapped,
+                provider: "builtin".into(),
+                model: "short-input-map".into(),
+            }),
+        )
+            .into_response();
+    }
+
+    let settings = load_inference_settings();
+
+    match normalize_prompt_via_inference(&settings, text, timeout_seconds, &system_prompt, think_mode).await {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(NormalizePromptResponse {
+                ok: true,
+                normalized: result.normalized,
+                provider: settings.provider,
+                model: settings.model,
+            }),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": error,
+                "provider": settings.provider,
+                "model": settings.model
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_normalize_benchmark(Json(payload): Json<NormalizeBenchmarkPayload>) -> impl IntoResponse {
+    let text = payload.text.trim();
+    let timeout_seconds = payload.timeout_seconds.unwrap_or(30).clamp(5, 180);
+    let think_mode = payload.think_mode.unwrap_or(false);
+    let system_prompt = normalize_system_prompt(payload.system_prompt.as_deref());
+
+    if text.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "text must be non-empty" })),
+        )
+            .into_response();
+    }
+
+    let models: Vec<String> = payload
+        .models
+        .into_iter()
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty())
+        .collect();
+
+    if models.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "models must contain at least one non-empty model id" })),
+        )
+            .into_response();
+    }
+
+    let base = load_inference_settings();
+    let provider = payload.provider.unwrap_or(base.provider);
+    let url = payload.url.unwrap_or(base.url);
+    let api_key = payload.api_key.unwrap_or(base.api_key);
+    let temperature = deterministic_temperature();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_seconds))
+        .build();
+
+    let mut results = Vec::new();
+
+    for model in models {
+        let started = Instant::now();
+        let settings = InferenceSettings {
+            provider: provider.clone(),
+            url: url.clone(),
+            api_key: api_key.clone(),
+            model: model.clone(),
+        };
+
+        if let Some(mapped) = maybe_map_short_input(text) {
+            results.push(NormalizeBenchmarkResult {
+                model,
+                ok: true,
+                normalized: Some(mapped),
+                error: None,
+                duration_ms: started.elapsed().as_millis() as u64,
+                temperature,
+                think_mode,
+                skipped_inference: true,
+                total_duration_ms: None,
+                load_duration_ms: None,
+                eval_duration_ms: None,
+                prompt_eval_duration_ms: None,
+                eval_count: None,
+                prompt_eval_count: None,
+                model_size_bytes: None,
+                loaded_size_bytes: None,
+                vram_usage_bytes: None,
+            });
+            continue;
+        }
+
+        match normalize_prompt_via_inference(&settings, text, timeout_seconds, &system_prompt, think_mode).await {
+            Ok(run) => {
+                let stats = if let Ok(ref ready_client) = client {
+                    fetch_ollama_memory_stats(ready_client, &settings, &model).await
+                } else {
+                    OllamaMemoryStats::default()
+                };
+
+                results.push(NormalizeBenchmarkResult {
+                    model,
+                    ok: true,
+                    normalized: Some(run.normalized),
+                    error: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    temperature,
+                    think_mode,
+                    skipped_inference: false,
+                    total_duration_ms: parse_duration_ms(&run.raw_value, "total_duration"),
+                    load_duration_ms: parse_duration_ms(&run.raw_value, "load_duration"),
+                    eval_duration_ms: parse_duration_ms(&run.raw_value, "eval_duration"),
+                    prompt_eval_duration_ms: parse_duration_ms(&run.raw_value, "prompt_eval_duration"),
+                    eval_count: run.raw_value["eval_count"].as_u64(),
+                    prompt_eval_count: run.raw_value["prompt_eval_count"].as_u64(),
+                    model_size_bytes: stats.model_size_bytes,
+                    loaded_size_bytes: stats.loaded_size_bytes,
+                    vram_usage_bytes: stats.vram_usage_bytes,
+                });
+            }
+            Err(error) => {
+                let stats = if let Ok(ref ready_client) = client {
+                    fetch_ollama_memory_stats(ready_client, &settings, &model).await
+                } else {
+                    OllamaMemoryStats::default()
+                };
+
+                results.push(NormalizeBenchmarkResult {
+                    model,
+                    ok: false,
+                    normalized: None,
+                    error: Some(error),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    temperature,
+                    think_mode,
+                    skipped_inference: false,
+                    total_duration_ms: None,
+                    load_duration_ms: None,
+                    eval_duration_ms: None,
+                    prompt_eval_duration_ms: None,
+                    eval_count: None,
+                    prompt_eval_count: None,
+                    model_size_bytes: stats.model_size_bytes,
+                    loaded_size_bytes: stats.loaded_size_bytes,
+                    vram_usage_bytes: stats.vram_usage_bytes,
+                });
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(NormalizeBenchmarkResponse { ok: true, results })).into_response()
+}
+
+// ─── Chat History handlers ─────────────────────────────────────────────────────
+
+fn chat_history_path() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".cortex")
+        .join("chat_history.json")
+}
+
+fn load_chat_history() -> Vec<ChatHistoryEntry> {
+    let path = chat_history_path();
+    if !path.exists() {
+        return Vec::new();
+    }
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_chat_history(items: &[ChatHistoryEntry]) -> Result<(), String> {
+    let path = chat_history_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+/// `GET /api/chat/history` — Return chat history, optionally filtered by project path.
+async fn handle_get_chat_history(
+    Query(q): Query<ChatHistoryQuery>,
+) -> impl IntoResponse {
+    let mut items = load_chat_history();
+    if let Some(proj) = q.project.as_deref() {
+        let proj = proj.trim();
+        if !proj.is_empty() {
+            items.retain(|i| i.project_path == proj);
+        }
+    }
+    items.reverse(); // newest first
+    Json(items).into_response()
+}
+
+/// `POST /api/chat/history` — Save a new chat history entry.
+async fn handle_add_chat_history(Json(item): Json<ChatHistoryEntry>) -> impl IntoResponse {
+    let mut items = load_chat_history();
+    items.push(item);
+    // Retain last 500 entries to keep file small
+    if items.len() > 500 {
+        items.drain(..items.len() - 500);
+    }
+    match save_chat_history(&items) {
+        Ok(_) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `DELETE /api/chat/history/:id` — Remove a chat history entry.
+async fn handle_delete_chat_history(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let mut items = load_chat_history();
+    let before = items.len();
+    items.retain(|i| i.id != id);
+    if items.len() == before {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "entry not found" })),
+        )
+            .into_response();
+    }
+    match save_chat_history(&items) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+// ─── Pending Queue handlers ───────────────────────────────────────────────────
+
+fn load_queue() -> Vec<PendingQueueItem> {
+    let path = pending_queue_path();
+    if !path.exists() {
+        return Vec::new();
+    }
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_queue(items: &[PendingQueueItem]) -> Result<(), String> {
+    let path = pending_queue_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+/// GET /api/queue
+async fn handle_get_queue() -> impl IntoResponse {
+    Json(load_queue()).into_response()
+}
+
+/// POST /api/queue
+async fn handle_add_queue_item(Json(item): Json<PendingQueueItem>) -> impl IntoResponse {
+    let mut items = load_queue();
+    items.push(item);
+    match save_queue(&items) {
+        Ok(_) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// DELETE /api/queue/:id
+async fn handle_delete_queue_item(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let mut items = load_queue();
+    let before = items.len();
+    items.retain(|i| i.id != id);
+    if items.len() == before {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "item not found" })),
+        )
+            .into_response();
+    }
+    match save_queue(&items) {
+        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1072,7 +1725,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/settings/reset-adapters", post(handle_reset_adapter_states))
         .route("/api/llm-config", get(handle_get_llm_config))
         .route("/api/llm-config", post(handle_set_llm_config))
-        .route("/api/proxy/metrics", get(handle_proxy_metrics_bridge))
+        // ── Inference Settings (IDE extension thin-client) ──────────
+        .route("/api/inference/settings", get(handle_get_inference_settings))
+        .route("/api/inference/settings", post(handle_set_inference_settings))
+        .route("/api/chat/normalize", post(handle_normalize_prompt))
+        .route("/api/chat/benchmark", post(handle_normalize_benchmark))
+        // ── Chat History ─────────────────────────────────────────────
+        .route("/api/chat/history", get(handle_get_chat_history))
+        .route("/api/chat/history", post(handle_add_chat_history))
+        .route("/api/chat/history/{id}", delete(handle_delete_chat_history))
+        // ── Pending Queue ────────────────────────────────────────────
+        .route("/api/queue", get(handle_get_queue))
+        .route("/api/queue", post(handle_add_queue_item))
+        .route("/api/queue/{id}", delete(handle_delete_queue_item))
         // ── IDE Settings Sync ────────────────────────────────────
         .route("/api/ide-settings/read", get(handle_read_ide_settings))
         .route("/api/ide-settings/push", post(handle_push_ide_settings))

@@ -4,7 +4,7 @@ version = "0.2.0-alpha"
 edition = "2024"
 
 # Desktop daemon manager for Cortex Works.
-# Controls cortex-sync (memory) and cortex-proxy (local LLM middleware).
+# Controls cortex-sync (memory) and emits heartbeat / health telemetry.
 #
 # Build:  cargo build --release -p cortex_daemon
 # Binary: target/release/cortex_daemon
@@ -30,5 +30,12 @@ serde_json = "1"
 
 # dirs for resolving ~/Library/LaunchAgents on macOS.
 dirs = "5"
+
+# System info — CPU temperature + thermal throttle for health telemetry.
+sysinfo = { version = "0.32", default-features = false, features = ["component"] }
+
+# Low-level OS syscalls (kill/waitpid for Zombie Reaper on Unix).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Note: [profile.*] sections live in the workspace root Cargo.toml.

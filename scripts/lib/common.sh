@@ -183,24 +183,21 @@ cortex_install_runtime_bins() {
     suffix=".exe"
   fi
 
-  local proxy_bin="$ROOT_DIR/target/release/cortex-proxy$suffix"
   local mcp_bin="$ROOT_DIR/target/release/cortex-mcp$suffix"
 
-  if [[ ! -f "$proxy_bin" || ! -f "$mcp_bin" ]]; then
-    cortex_info "Building cortex-proxy and cortex-mcp runtime binaries..."
-    (cd "$ROOT_DIR" && cargo build --release -p cortex-proxy -p cortex-mcp)
+  if [[ ! -f "$mcp_bin" ]]; then
+    cortex_info "Building cortex-mcp runtime binary..."
+    (cd "$ROOT_DIR" && cargo build --release -p cortex-mcp)
   fi
 
   local bin_dir
   bin_dir="$(cortex_home_dir)/.cortex/bin"
   mkdir -p "$bin_dir"
 
-  cp "$proxy_bin" "$bin_dir/$(basename "$proxy_bin")"
   cp "$mcp_bin" "$bin_dir/$(basename "$mcp_bin")"
-  cortex_pass "Installed runtime binaries to $bin_dir"
+  cortex_pass "Installed runtime binary to $bin_dir"
 
   if [[ "$platform" == "macos" ]]; then
-    codesign -s - --force "$bin_dir/$(basename "$proxy_bin")" >/dev/null 2>&1 || true
     codesign -s - --force "$bin_dir/$(basename "$mcp_bin")" >/dev/null 2>&1 || true
   fi
 }

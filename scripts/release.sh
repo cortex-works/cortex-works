@@ -24,7 +24,6 @@ SKIPPED_TARGETS=()
 
 BINARIES=(
   "cortex-mcp"
-  "cortex-proxy"
 )
 
 pass() { printf "\033[32m%s\033[0m\n" "[ok] $*"; }
@@ -104,18 +103,18 @@ build_target() {
   set +e
   case "$target" in
     aarch64-apple-darwin)
-      cargo build --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
+      cargo build --release --locked --target "$target" -p cortex-mcp 2>&1 | tee "$log_file"
       ;;
     x86_64-pc-windows-gnullvm)
       env "BINDGEN_EXTRA_CLANG_ARGS_x86_64-pc-windows-gnullvm=--target=x86_64-w64-windows-gnu" \
-        cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
+        cargo zigbuild --release --locked --target "$target" -p cortex-mcp 2>&1 | tee "$log_file"
       ;;
     aarch64-pc-windows-gnullvm)
       env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-pc-windows-gnullvm=--target=aarch64-w64-windows-gnu" \
-        cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
+        cargo zigbuild --release --locked --target "$target" -p cortex-mcp 2>&1 | tee "$log_file"
       ;;
     *)
-      cargo zigbuild --release --locked --target "$target" -p cortex-mcp -p cortex-proxy 2>&1 | tee "$log_file"
+      cargo zigbuild --release --locked --target "$target" -p cortex-mcp 2>&1 | tee "$log_file"
       ;;
   esac
   local status=${PIPESTATUS[0]}
@@ -300,7 +299,7 @@ if [[ ${#BUILT_TARGETS[@]} -eq 0 ]]; then
   die "No release targets were built successfully."
 fi
 
-pass "Built cortex-mcp and cortex-proxy for ${#BUILT_TARGETS[@]} target(s)"
+pass "Built cortex-mcp for ${#BUILT_TARGETS[@]} target(s)"
 if [[ ${#SKIPPED_TARGETS[@]} -gt 0 ]]; then
   warn "Skipped targets: ${SKIPPED_TARGETS[*]}"
 fi

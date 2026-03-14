@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — compress any language to minimal English and inject into Copilot transparently.",
-    "version": "0.2.0-alpha",
+    "version": "0.2.10-alpha",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",
@@ -90,12 +90,23 @@
                     "type": "number",
                     "default": 40,
                     "description": "Likely-minimal English inputs shorter than this many characters skip compression and are sent directly to Copilot. Non-English text should still go through the local LLM."
+                },
+                "cortexChat.normalizePrompt": {
+                    "type": "string",
+                    "default": "You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.",
+                    "description": "System prompt used for translating non-English inputs into minimal technical English for the chat panel."
+                },
+                "cortexChat.thinkMode": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Enable for reasoning-heavy models when you want the backend to allow thinking output before extracting the final answer."
                 }
             }
         }
     },
     "scripts": {
-        "build": "vsce package --allow-missing-repository --allow-star-activation --out cortex-chat-$(node -p \"require('./package.json').version\").vsix",
+        "verify:webview": "node ./scripts/verify-webview.js",
+        "build": "npm run verify:webview && vsce package --allow-missing-repository --allow-star-activation --out cortex-chat-$(node -p \"require('./package.json').version\").vsix",
         "build:root": "bash ../../scripts/build_chat_ext.sh",
         "install:local": "bash ../../scripts/install_chat_ext.sh",
         "install:build-only": "bash ../../scripts/install_chat_ext.sh --build-only",

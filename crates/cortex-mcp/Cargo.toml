@@ -36,6 +36,9 @@ tracing-subscriber.workspace  = true
 # Sync HTTP client — used by cortex_prompt_compressor
 ureq.workspace                = true
 
+# Home-dir resolution — used by compressor/responder inference-settings probe
+dirs.workspace                = true
+
 # ── Internal library crates ─────────────────────────────────────────────────
 # Note: Cargo uses the dep *key* as the local alias (hyphens → underscores in
 # Rust code). Where the actual package name differs, we add `package = "..."`.
@@ -58,5 +61,4 @@ cortex-db   = { path = "../cortex-db" }
 # Package = "cortex-scout"  →  web fetch, search, deep-research (7 tools)
 cortex-scout = { path = "../cortex-scout" }
 
-# Package = "cortex-proxy"  →  embedded True Middleware LLM gateway
-cortex-proxy = { path = "../cortex-proxy" }
+
