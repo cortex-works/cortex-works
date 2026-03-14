@@ -16,7 +16,7 @@ const provider = new CortexChatViewProvider({
   },
 });
 
-const html = provider._html('/tmp/cortex-workspace', DEFAULT_IDE_SETTINGS);
+const html = provider._html('/tmp/cortex-workspace', 'vscode', DEFAULT_IDE_SETTINGS);
 
 if (typeof html !== 'string' || !/<script\b/.test(html)) {
   fail('webview HTML was not generated correctly');
@@ -52,16 +52,12 @@ const requiredIds = [
   'id="btn"',
   'id="inp"',
   'id="save-settings-btn"',
-  'id="s-ide-type"',
   'id="s-norm-prompt"',
   'id="s-think-mode"',
   'id="s-benchmark-text"',
   'id="benchmark-model-list"',
   'id="add-benchmark-model-btn"',
   'id="run-benchmark-btn"',
-  'id="s-shortcut-mac"',
-  'id="s-shortcut-linux"',
-  'id="s-shortcut-windows"',
   'id="hist-refresh-btn"',
 ];
 

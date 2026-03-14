@@ -23,29 +23,37 @@ const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
 const CLIPBOARD_POLL_MS = 1500;
 
 // ── IDE presets — command ID + arg key per IDE / chat plugin ──────────────────
+// sendMethod: 'command' uses vscode.commands.executeCommand; 'clipboard' copies to clipboard.
 const IDE_PRESETS = {
-    vscode:      { label: 'VS Code — Copilot Chat',  chatCommand: 'workbench.action.chat.open',                 chatCommandArg: 'query' },
-    cursor:      { label: 'Cursor AI',                chatCommand: 'aichat.newchataction',                       chatCommandArg: ''      },
-    windsurf:    { label: 'Windsurf (Codeium)',        chatCommand: 'windsurf.openCopilotChat',                  chatCommandArg: 'query' },
-    continue_ext:{ label: 'Continue extension',        chatCommand: 'continue.focusContinueInputWithoutClear',   chatCommandArg: 'text'  },
-    custom:      { label: 'Custom / Other',            chatCommand: '',                                           chatCommandArg: 'query' },
+    vscode:       { label: 'VS Code — Copilot Chat',  chatCommand: 'workbench.action.chat.open',                chatCommandArg: 'query', sendMethod: 'command'   },
+    cursor:       { label: 'Cursor AI',               chatCommand: 'workbench.action.chat.open',                chatCommandArg: 'query', sendMethod: 'command'   },
+    windsurf:     { label: 'Windsurf (Codeium)',      chatCommand: 'windsurf.openCopilotChat',                  chatCommandArg: 'query', sendMethod: 'command'   },
+    trae:         { label: 'Trae AI',                 chatCommand: 'marscode.chat.open',                        chatCommandArg: 'query', sendMethod: 'command'   },
+    antigravity:  { label: 'Antigravity (Google)',    chatCommand: '',                                          chatCommandArg: '',      sendMethod: 'clipboard' },
+    zed:          { label: 'Zed',                     chatCommand: '',                                          chatCommandArg: '',      sendMethod: 'clipboard' },
+    continue_ext: { label: 'Continue extension',      chatCommand: 'continue.focusContinueInputWithoutClear',  chatCommandArg: 'text',  sendMethod: 'command'   },
+    custom:       { label: 'Custom / Other',          chatCommand: '',                                          chatCommandArg: 'query', sendMethod: 'command'   },
 };
 
+/// Detect which IDE preset to use based on vscode.env.appName.
+function detectIdeKey() {
+  const appName = ((vscode && vscode.env && vscode.env.appName) || '').toLowerCase();
+  if (appName.includes('antigravity')) return 'antigravity';
+  if (appName.includes('cursor'))      return 'cursor';
+  if (appName.includes('windsurf'))    return 'windsurf';
+  if (appName.includes('trae'))        return 'trae';
+  if (appName.includes('zed'))         return 'zed';
+  return 'vscode'; // VS Code and all other VS Code forks
+}
+
 const DEFAULT_IDE_SETTINGS = {
-    ideType:          'vscode',
-    chatCommand:      'workbench.action.chat.open',
-    chatCommandArg:   'query',
-    sendMethod:       'command',   // 'command' | 'clipboard'
     normalizeMode:    'auto',      // 'auto' | 'always' | 'off'
     normalizeTimeout: 30,          // seconds
     normalizePrompt:  DEFAULT_NORMALIZE_PROMPT,
     thinkMode:        false,
-  benchmarkText:    'แก้ไขไฟล์ apps/cortex-chat-ext/extension.js ให้เพิ่ม think mode โดยไม่แตะ package.json',
-  benchmarkModels:  ['qwen3.5:2b', 'qwen3.5:4b'],
-  shortcutMac:      '',
-  shortcutLinux:    '',
-  shortcutWindows:  '',
-  autoClipboardSync:true,
+    benchmarkText:    'แก้ไขไฟล์ apps/cortex-chat-ext/extension.js ให้เพิ่ม think mode โดยไม่แตะ package.json',
+    benchmarkModels:  ['qwen3.5:2b', 'qwen3.5:4b'],
+    autoClipboardSync: true,
 };
 
 function configuredIdeDefaults() {
@@ -59,20 +67,8 @@ function configuredIdeDefaults() {
   });
 }
 
-function getPlatformShortcut(settings) {
-  switch (process.platform) {
-    case 'darwin': return settings.shortcutMac || '';
-    case 'win32': return settings.shortcutWindows || '';
-    default: return settings.shortcutLinux || '';
-  }
-}
-
-function clipboardFallbackMessage(settings) {
-  const shortcut = getPlatformShortcut(settings);
-  if (shortcut) {
-    return `Copied to clipboard - open chat with ${shortcut} and paste.`;
-  }
-  return 'Copied to clipboard - paste into chat.';
+function clipboardFallbackMessage() {
+  return 'Copied to clipboard — paste into the agent chat.';
 }
 
 function getNonce() {
@@ -246,27 +242,27 @@ class CortexChatViewProvider {
         this._view = webviewView;
         webviewView.webview.options = { enableScripts: true };
         const wsPath = ((vscode.workspace.workspaceFolders || [])[0] || {})?.uri?.fsPath || '';
-      const ideSettings = Object.assign({}, configuredIdeDefaults(),
+        const ideKey = detectIdeKey();
+        const ideSettings = Object.assign({}, configuredIdeDefaults(),
             this._context.globalState.get('cortex.ideSettings', {}));
-        webviewView.webview.html = this._html(wsPath, ideSettings, webviewView.webview.cspSource);
+        webviewView.webview.html = this._html(wsPath, ideKey, ideSettings, webviewView.webview.cspSource);
 
         webviewView.webview.onDidReceiveMessage(async msg => {
             if (msg.type === 'openChat') {
-              const s = Object.assign({}, configuredIdeDefaults(),
-                    this._context.globalState.get('cortex.ideSettings', {}));
-                if (s.sendMethod === 'clipboard' || !s.chatCommand) {
+                const preset = IDE_PRESETS[detectIdeKey()] || IDE_PRESETS.vscode;
+                if (preset.sendMethod === 'clipboard' || !preset.chatCommand) {
                     await vscode.env.clipboard.writeText(msg.query || '');
-                  this._post({ type: 'info', text: clipboardFallbackMessage(s) });
+                    this._post({ type: 'info', text: clipboardFallbackMessage() });
                     return;
                 }
                 try {
-                    const cmdArgs = s.chatCommandArg
-                        ? { [s.chatCommandArg]: msg.query || '' }
+                    const cmdArgs = preset.chatCommandArg
+                        ? { [preset.chatCommandArg]: msg.query || '' }
                         : undefined;
-                    await vscode.commands.executeCommand(s.chatCommand, cmdArgs);
+                    await vscode.commands.executeCommand(preset.chatCommand, cmdArgs);
                 } catch (_) {
                     await vscode.env.clipboard.writeText(msg.query || '');
-                    this._post({ type: 'info', text: clipboardFallbackMessage(s) });
+                    this._post({ type: 'info', text: clipboardFallbackMessage() });
                 }
             } else if (msg.type === 'saveIdeSettings') {
                 await this._context.globalState.update('cortex.ideSettings', msg.settings);
@@ -288,7 +284,7 @@ class CortexChatViewProvider {
     _post(msg) { if (this._view) this._view.webview.postMessage(msg); }
     focus()    { if (this._view) this._view.show(true); }
 
-    _html(wsPath = '', ideSettings = {}, cspSource = 'vscode-webview:') {
+    _html(wsPath = '', ideKey = 'vscode', ideSettings = {}, cspSource = 'vscode-webview:') {
         const mergedIde = Object.assign({}, DEFAULT_IDE_SETTINGS, ideSettings);
       const nonce = getNonce();
         const CSS = [
@@ -491,49 +487,6 @@ class CortexChatViewProvider {
             '      <label class="settings-label" for="s-model">Model ID</label>',
             '      <input id="s-model" class="settings-input" type="text" placeholder="llama3 / gpt-4o / qwen3:1.7b" />',
             '    </div>',
-            '    <div class="settings-section-title" style="margin-top:6px">IDE Chat Integration</div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-ide-type">IDE / Chat Plugin</label>',
-            '      <select id="s-ide-type" class="settings-select">',
-            '        <option value="vscode">VS Code &#x2014; Copilot Chat</option>',
-            '        <option value="cursor">Cursor AI</option>',
-            '        <option value="windsurf">Windsurf (Codeium)</option>',
-            '        <option value="continue_ext">Continue Extension</option>',
-            '        <option value="custom">Custom / Other</option>',
-            '      </select>',
-            '      <p class="settings-hint">Auto-fills the chat command.</p>',
-            '    </div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-chat-cmd">Chat Command ID</label>',
-            '      <input id="s-chat-cmd" class="settings-input" type="text" placeholder="workbench.action.chat.open" />',
-            '      <p class="settings-hint">Command used to open chat.</p>',
-            '    </div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-chat-arg">Command Arg Key</label>',
-            '      <input id="s-chat-arg" class="settings-input" type="text" placeholder="query" />',
-            '      <p class="settings-hint">Prompt key. Blank = clipboard fallback.</p>',
-            '    </div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-send-method">Send Method</label>',
-            '      <select id="s-send-method" class="settings-select">',
-            '        <option value="command">Command API (recommended)</option>',
-            '        <option value="clipboard">Clipboard only (universal fallback)</option>',
-            '      </select>',
-            '      <p class="settings-hint">Use clipboard if command mode fails.</p>',
-            '    </div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-shortcut-mac">macOS Chat Shortcut</label>',
-            '      <input id="s-shortcut-mac" class="settings-input" type="text" placeholder="Optional, e.g. Cmd+L" />',
-            '    </div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-shortcut-linux">Linux Chat Shortcut</label>',
-            '      <input id="s-shortcut-linux" class="settings-input" type="text" placeholder="Optional, e.g. Ctrl+L" />',
-            '    </div>',
-            '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-shortcut-windows">Windows Chat Shortcut</label>',
-            '      <input id="s-shortcut-windows" class="settings-input" type="text" placeholder="Optional, e.g. Ctrl+L" />',
-            '      <p class="settings-hint">Shown in clipboard fallback instructions.</p>',
-            '    </div>',
             '    <div class="settings-section-title" style="margin-top:6px">Translation</div>',
             '    <div class="settings-group">',
             '      <label class="settings-label" for="s-normalize">Normalize Prompts</label>',
@@ -589,15 +542,15 @@ class CortexChatViewProvider {
         const syncBaseJs = JSON.stringify(SYNC_BASE);
         const wsPathJs = JSON.stringify(wsPath || '');
         const ideSettingsJs = JSON.stringify(mergedIde);
-        const idePresetsJs = JSON.stringify(IDE_PRESETS);
+        const detectedIdeJs = JSON.stringify(ideKey || 'vscode');
         const JS = `(function(){
 var _dbg=document.getElementById('_dbg');
 if(_dbg)_dbg.style.display='none';
 try{
 var SYNC_BASE=${syncBaseJs};
 var WS_PATH=${wsPathJs};
+var DETECTED_IDE=${detectedIdeJs};
 var IDE_SETTINGS=${ideSettingsJs};
-var IDE_PRESETS=${idePresetsJs};
 var api=acquireVsCodeApi();
 var inp=document.getElementById('inp'),btn=document.getElementById('btn');
 var st=document.getElementById('status');
@@ -749,18 +702,26 @@ function normalizedComparable(text){
 }
 
 function sourceIde(){
-  var ide=IDE_SETTINGS.ideType||'vscode';
-  if(ide==='cursor'||ide==='windsurf')return ide;
+  var ide=DETECTED_IDE||IDE_SETTINGS.ideType||'vscode';
+  if(ide==='antigravity')return 'antigravity';
+  if(ide==='cursor')return 'cursor';
+  if(ide==='windsurf')return 'windsurf';
+  if(ide==='trae')return 'trae';
+  if(ide==='zed')return 'zed';
+  if(ide==='continue_ext')return 'continue';
   return 'vscode';
 }
 
 function integrationTags(languageId){
-  var ide=IDE_SETTINGS.ideType||'vscode';
+  var ide=DETECTED_IDE||IDE_SETTINGS.ideType||'vscode';
   var primaryTag='chat_extension';
   if(ide==='vscode')primaryTag='vscode_copilot';
   else if(ide==='cursor')primaryTag='cursor_ai';
   else if(ide==='windsurf')primaryTag='windsurf';
   else if(ide==='continue_ext')primaryTag='continue';
+  else if(ide==='trae')primaryTag='trae_ai';
+  else if(ide==='antigravity')primaryTag='antigravity';
+  else if(ide==='zed')primaryTag='zed';
   return uniqueStrings([primaryTag,'auto_captured',languageId||'']);
 }
 
@@ -1176,10 +1137,17 @@ if(histProjectLabel&&WS_PATH){
 
 function fetchHist(){
   if(histLoadStatus)histLoadStatus.textContent='';
-  if(histEmpty)histEmpty.style.display='none';
   if(histPendingList)histPendingList.innerHTML='';
   if(histSyncedList)histSyncedList.innerHTML='';
-  var url='/api/chat/history'+(WS_PATH?'?project='+encodeURIComponent(WS_PATH):'');
+  if(!WS_PATH){
+    if(histEmpty){
+      histEmpty.textContent='Open a project folder to view its chat history.';
+      histEmpty.style.display='block';
+    }
+    return;
+  }
+  if(histEmpty)histEmpty.style.display='none';
+  var url='/api/chat/history?project='+encodeURIComponent(WS_PATH);
   Promise.all([
     apiFetch(url).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}),
     apiFetch('/api/queue').then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}).catch(function(){ return []; })
@@ -1241,13 +1209,6 @@ if(_histRefreshBtn)_histRefreshBtn.addEventListener('click',fetchHist);
 function setVal(id,v){var el=document.getElementById(id);if(el&&v!=null)el.value=String(v);}
 
 function populateIdeFields(s){
-  setVal('s-ide-type',   s.ideType||'vscode');
-  setVal('s-chat-cmd',   s.chatCommand||'');
-  setVal('s-chat-arg',   s.chatCommandArg||'');
-  setVal('s-send-method',s.sendMethod||'command');
-  setVal('s-shortcut-mac', s.shortcutMac||'');
-  setVal('s-shortcut-linux', s.shortcutLinux||'');
-  setVal('s-shortcut-windows', s.shortcutWindows||'');
   setVal('s-normalize',  s.normalizeMode||'auto');
   setVal('s-norm-timeout',s.normalizeTimeout||30);
   setVal('s-norm-prompt', s.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
@@ -1283,13 +1244,6 @@ if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
     model:gv('s-model').trim()
   };
   var idePayload={
-    ideType:gv('s-ide-type'),
-    chatCommand:gv('s-chat-cmd').trim(),
-    chatCommandArg:gv('s-chat-arg').trim(),
-    sendMethod:gv('s-send-method'),
-    shortcutMac:gv('s-shortcut-mac').trim(),
-    shortcutLinux:gv('s-shortcut-linux').trim(),
-    shortcutWindows:gv('s-shortcut-windows').trim(),
     normalizeMode:gv('s-normalize'),
     normalizeTimeout:parseInt(gv('s-norm-timeout'),10)||30,
     normalizePrompt:gv('s-norm-prompt').trim()||DEFAULT_NORMALIZE_PROMPT,
@@ -1310,15 +1264,6 @@ if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
     if(n)n.textContent='Saved.';
     setTimeout(function(){if(n)n.textContent='';},2500);
   }).catch(function(e){if(n)n.textContent='IDE settings saved. Warning (inference backend): '+e.message;});
-});
-
-var _ideTypeEl=document.getElementById('s-ide-type');
-if(_ideTypeEl)_ideTypeEl.addEventListener('change',function(){
-  var preset=IDE_PRESETS[this.value];
-  if(preset&&this.value!=='custom'){
-    setVal('s-chat-cmd',preset.chatCommand);
-    setVal('s-chat-arg',preset.chatCommandArg);
-  }
 });
 
 var _benchmarkModelList=document.getElementById('benchmark-model-list');
@@ -1465,5 +1410,6 @@ module.exports = {
   CortexChatViewProvider,
   DEFAULT_IDE_SETTINGS,
   IDE_PRESETS,
+  detectIdeKey,
 };
 
