@@ -146,3 +146,25 @@ curl -s http://127.0.0.1:47474/api/chat/normalize \
 
 The chat extension, MCP prompt-compressor, and responder tools all consume this
 shared settings source.
+
+### Chat history sync
+
+When `apps/cortex-chat-ext` is installed, CortexDaemon should already be running
+`cortex-sync` in the background. The chat extension uses that local API for both
+its pending queue and final memory sync:
+
+```bash
+# Save a prompt/history row (normally done by the extension)
+curl -s http://127.0.0.1:47474/api/chat/history \
+  -H "Content-Type: application/json" \
+  -d '{"id":"demo-1","intent":"Overview of chatbot specialties","normalized":"overview chatbot specialties","project_path":"/tmp/demo","timestamp_ms":1710000000000,"active_file":"/tmp/demo/README.md","language_id":"markdown","decision":"","source_ide":"vscode","tags":["vscode_copilot","auto_captured"]}'
+
+# Persist that history row into the main memory DB once the answer is known
+curl -s http://127.0.0.1:47474/api/chat/history/demo-1/sync \
+  -H "Content-Type: application/json" \
+  -d '{"decision":"I specialize in helping you explore, edit, and understand codebases.","source_ide":"vscode","active_file":"/tmp/demo/README.md","language_id":"markdown","tags":["vscode_copilot","auto_captured"],"files_touched":["/tmp/demo/README.md"]}'
+```
+
+`apps/cortex-chat-ext/install-local.sh` also removes the legacy
+`Hero.cortex-antigravity-bridge` extension from each target IDE so chat history
+is not captured twice.

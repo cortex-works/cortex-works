@@ -4,6 +4,8 @@ try {
 } catch (_) {
   vscode = null;
 }
+const childProcess = require('child_process');
+const fs = require('fs');
 const http = require('http');
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -16,6 +18,8 @@ const http = require('http');
 
 const SYNC_BASE = 'http://127.0.0.1:47474';
 const DEFAULT_NORMALIZE_PROMPT = 'You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.';
+const LEGACY_SYNC_EXTENSION_ID = 'Hero.cortex-antigravity-bridge';
+const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
 
 // ── IDE presets — command ID + arg key per IDE / chat plugin ──────────────────
 const IDE_PRESETS = {
@@ -71,6 +75,96 @@ function clipboardFallbackMessage(settings) {
 
 function getNonce() {
   return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+}
+
+function getActiveEditorContext() {
+  if (!vscode || !vscode.window || !vscode.window.activeTextEditor) {
+    return { activeFile: '', languageId: '' };
+  }
+  const editor = vscode.window.activeTextEditor;
+  const document = editor && editor.document;
+  if (!document) {
+    return { activeFile: '', languageId: '' };
+  }
+  const activeFile = document.uri && document.uri.scheme === 'file'
+    ? document.uri.fsPath
+    : (document.uri ? document.uri.toString() : '');
+  return {
+    activeFile: activeFile || '',
+    languageId: document.languageId || '',
+  };
+}
+
+function cliCandidatesForCurrentIde() {
+  const appName = ((vscode && vscode.env && vscode.env.appName) || '').toLowerCase();
+  if (appName.includes('cursor')) {
+    return ['cursor', '/Applications/Cursor.app/Contents/Resources/app/bin/cursor'];
+  }
+  if (appName.includes('windsurf')) {
+    return ['windsurf', '/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf'];
+  }
+  if (appName.includes('codium')) {
+    return ['codium', '/Applications/VSCodium.app/Contents/Resources/app/bin/codium'];
+  }
+  if (appName.includes('insiders')) {
+    return ['code-insiders', '/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders'];
+  }
+  if (appName.includes('openvscode')) {
+    return ['openvscode-server'];
+  }
+  return ['code', '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'];
+}
+
+function resolveCliBinary(candidates) {
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    if (candidate.includes('/') && fs.existsSync(candidate)) {
+      return candidate;
+    }
+    const probe = childProcess.spawnSync('which', [candidate], { encoding: 'utf8' });
+    if (probe.status === 0) {
+      const resolved = (probe.stdout || '').trim();
+      if (resolved) {
+        return resolved;
+      }
+    }
+  }
+  return '';
+}
+
+async function removeLegacySyncExtension(context) {
+  if (!vscode || !vscode.extensions || !vscode.extensions.getExtension(LEGACY_SYNC_EXTENSION_ID)) {
+    return;
+  }
+  if (context.globalState.get(LEGACY_SYNC_REMOVAL_STATE_KEY, false)) {
+    return;
+  }
+
+  const cli = resolveCliBinary(cliCandidatesForCurrentIde());
+  if (!cli) {
+    return;
+  }
+
+  try {
+    await new Promise((resolve, reject) => {
+      childProcess.execFile(
+        cli,
+        ['--uninstall-extension', LEGACY_SYNC_EXTENSION_ID],
+        { timeout: 15000 },
+        (error) => error ? reject(error) : resolve()
+      );
+    });
+    await context.globalState.update(LEGACY_SYNC_REMOVAL_STATE_KEY, true);
+    void vscode.window.showInformationMessage(
+      'Removed legacy cortex-sync Bridge to prevent duplicate history capture. Reload the window if it is still active.'
+    );
+  } catch (_) {
+    void vscode.window.showWarningMessage(
+      'Legacy cortex-sync Bridge is still installed. Remove Hero.cortex-antigravity-bridge to avoid duplicate history capture.'
+    );
+  }
 }
 
 // ── Sidebar WebView Provider ───────────────────────────────────────────────────
@@ -177,6 +271,12 @@ class CortexChatViewProvider {
                 this._post({ type: 'ideSettingsSaved' });
             } else if (msg.type === 'apiRequest') {
               await this._proxyApiRequest(msg);
+            } else if (msg.type === 'getEditorContext') {
+              this._post({
+                type: 'editorContextResponse',
+                requestId: String(msg.requestId || ''),
+                context: getActiveEditorContext(),
+              });
             } else if (msg.type === 'webviewError') {
               vscode.window.showErrorMessage('Cortex Chat webview failed: ' + (msg.text || 'unknown error'));
             }
@@ -493,6 +593,7 @@ var loadStatus=document.getElementById('load-status');
 var itemMap={};
 var queueItems=[];
 var pendingApi={};
+var pendingHost={};
 var statusTimer=0;
 
 function reportWebviewError(prefix, error){
@@ -562,6 +663,44 @@ function apiFetch(path,opts,timeoutMs){
       timeoutMs:ms
     });
   });
+}
+
+function requestEditorContext(){
+  return new Promise(function(resolve,reject){
+    var requestId='host_'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+    var timer=setTimeout(function(){
+      delete pendingHost[requestId];
+      reject(new Error('Editor context timed out'));
+    },3000);
+    pendingHost[requestId]={resolve:resolve,reject:reject,timer:timer};
+    api.postMessage({type:'getEditorContext',requestId:requestId});
+  });
+}
+
+function uniqueStrings(values){
+  var out=[];
+  (values||[]).forEach(function(value){
+    var text=String(value||'').trim();
+    if(!text)return;
+    if(out.indexOf(text)===-1)out.push(text);
+  });
+  return out;
+}
+
+function sourceIde(){
+  var ide=IDE_SETTINGS.ideType||'vscode';
+  if(ide==='cursor'||ide==='windsurf')return ide;
+  return 'vscode';
+}
+
+function integrationTags(languageId){
+  var ide=IDE_SETTINGS.ideType||'vscode';
+  var primaryTag='chat_extension';
+  if(ide==='vscode')primaryTag='vscode_copilot';
+  else if(ide==='cursor')primaryTag='cursor_ai';
+  else if(ide==='windsurf')primaryTag='windsurf';
+  else if(ide==='continue_ext')primaryTag='continue';
+  return uniqueStrings([primaryTag,'auto_captured',languageId||'']);
 }
 
 function isLikelyEnglish(text){
@@ -770,19 +909,21 @@ function buildCard(item){
     var payload={
       intent:item.intent,
       decision:decision,
-      project_path:item.project_path||'',
-      source_ide:'vscode',
-      tags:lang?[lang]:[],
-      files_touched:af?[af]:[]
+      source_ide:item.source_ide||sourceIde(),
+      active_file:af||'',
+      language_id:lang||'',
+      tags:uniqueStrings((item.tags||[]).concat(lang?[lang]:[])),
+      files_touched:af?[af]:[],
+      agent_model:item.agent_model||null
     };
-    apiFetch('/api/remember',{
+    apiFetch('/api/chat/history/'+encodeURIComponent(item.id)+'/sync',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload)
     }).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);
       return deleteQueueItem(item.id);
-    }).then(function(){removeCard(item.id);})
+    }).then(function(){removeCard(item.id);fetchHist();})
     .catch(function(e){
       el.classList.remove('syncing');
       el.classList.add('has-error');
@@ -849,36 +990,47 @@ function send(){
   if(inp)inp.value='';
   flashStatus('Translating to minimal English...',false,0);if(btn)btn.disabled=true;
 
-  var item={
-    id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),
-    intent:t,
-    project_path:WS_PATH,
-    active_file:'',
-    language_id:'',
-    timestamp_ms:Date.now(),
-    decision:''
-  };
+  requestEditorContext().catch(function(){
+    return { activeFile:'', languageId:'' };
+  }).then(function(editorContext){
+    var item={
+      id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),
+      intent:t,
+      project_path:WS_PATH,
+      active_file:editorContext.activeFile||'',
+      language_id:editorContext.languageId||'',
+      timestamp_ms:Date.now(),
+      decision:'',
+      source_ide:sourceIde(),
+      tags:integrationTags(editorContext.languageId||''),
+      agent_model:null
+    };
 
-  normalizePrompt(t).catch(function(e){
-    flashStatus('Normalization skipped: '+e.message,true,5000);
-    return t;
-  }).then(function(normalized){
-    flashStatus(normalized !== t ? 'Translated and queueing…' : 'Queueing prompt…',false,0);
-    return apiFetch('/api/queue',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(item)
-    }).then(function(){
-      addCard(item);
-      saveToHistory(item.id, t, normalized, WS_PATH);
-      flashStatus(normalized !== t ? 'Translated and sent to IDE.' : 'Queued and sent to IDE.',false,4000);
-      api.postMessage({type:'openChat',query:normalized});
-    }).catch(function(e){
-      addCard(item);
-      saveToHistory(item.id, t, normalized, WS_PATH);
-      flashStatus('Queue backend unreachable: '+e.message,true,6000);
-      api.postMessage({type:'openChat',query:normalized});
+    return normalizePrompt(t).catch(function(e){
+      flashStatus('Normalization skipped: '+e.message,true,5000);
+      return t;
+    }).then(function(normalized){
+      return { item:item, normalized:normalized };
     });
+  }).then(function(result){
+      var item=result.item;
+      var normalized=result.normalized;
+      flashStatus(normalized !== t ? 'Translated and queueing…' : 'Queueing prompt…',false,0);
+      return apiFetch('/api/queue',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(item)
+      }).then(function(){
+        addCard(item);
+        saveToHistory(item, normalized);
+        flashStatus(normalized !== t ? 'Translated and sent to IDE.' : 'Queued and sent to IDE.',false,4000);
+        api.postMessage({type:'openChat',query:normalized});
+      }).catch(function(e){
+        addCard(item);
+        saveToHistory(item, normalized);
+        flashStatus('Queue backend unreachable: '+e.message,true,6000);
+        api.postMessage({type:'openChat',query:normalized});
+      });
   }).finally(function(){if(btn)btn.disabled=false;});
 }
 
@@ -888,13 +1040,19 @@ if(inp)inp.addEventListener('keydown',function(e){
 });
 
 /* save to chat history */
-function saveToHistory(id, intent, normalized, projectPath){
+function saveToHistory(item, normalized){
   var entry={
-    id:id,
-    intent:intent,
-    normalized:normalized||intent,
-    project_path:projectPath||'',
-    timestamp_ms:Date.now()
+    id:item.id,
+    intent:item.intent,
+    normalized:normalized||item.intent,
+    project_path:item.project_path||'',
+    timestamp_ms:item.timestamp_ms||Date.now(),
+    active_file:item.active_file||'',
+    language_id:item.language_id||'',
+    decision:item.decision||'',
+    source_ide:item.source_ide||sourceIde(),
+    tags:uniqueStrings(item.tags||[]),
+    agent_model:item.agent_model||null
   };
   apiFetch('/api/chat/history',{
     method:'POST',
@@ -938,15 +1096,18 @@ function fetchHist(){
 function buildHistCard(it,pendingMap){
   var el=document.createElement('div');
   var isPending=!!(pendingMap&&pendingMap[it.id]);
+  var isSynced=!!it.memory_entry_id;
   el.className='hist-item'+(isPending?' pending':'');
   var ts=it.timestamp_ms||0;
   var diff=it.normalized&&it.normalized!==it.intent;
+  var decision=(it.decision||'').trim();
   el.innerHTML=(
     '<div class="hist-top">'+
       '<div class="hist-intent">'+esc(it.intent)+'</div>'+
-      (isPending?'<span class="badge-pending">&#x23F3; Pending Answer</span>':'')+
+      (isPending?'<span class="badge-pending">&#x23F3; Pending Answer</span>':(isSynced?'<span class="badge-pending">&#x2713; Synced</span>':''))+
     '</div>'+
     (diff?'<div class="hist-normalized">→ '+esc(it.normalized)+'</div>':'')+
+    (decision?'<div class="hist-normalized">'+esc(decision)+'</div>':'')+
     '<div class="hist-row">'+
       '<span class="hist-time" data-hts="'+ts+'">'+timeAgo(ts)+'</span>'+
       '<button class="hist-del" title="Delete">🗑</button>'+
@@ -1104,6 +1265,12 @@ window.addEventListener('message',function(ev){
   } else if(m.type==='ideSettingsSaved'){
     var n=document.getElementById('settings-notice');
     if(n&&n.textContent==='Saving\u2026')n.textContent='IDE settings saved.';
+  } else if(m.type==='editorContextResponse'){
+    var pending=pendingHost[m.requestId];
+    if(!pending)return;
+    delete pendingHost[m.requestId];
+    clearTimeout(pending.timer);
+    pending.resolve(m.context||{activeFile:'',languageId:''});
   }
 });
 
@@ -1152,6 +1319,7 @@ function activate(context) {
   if (!vscode) {
     throw new Error('VS Code API unavailable');
   }
+    void removeLegacySyncExtension(context);
     const provider = new CortexChatViewProvider(context);
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider('cortex.chatView', provider, {

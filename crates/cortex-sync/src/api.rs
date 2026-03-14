@@ -33,7 +33,7 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{delete, get, post, put},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
@@ -289,6 +289,12 @@ pub struct PendingQueueItem {
     pub language_id: String,
     pub timestamp_ms: i64,
     pub decision: String,
+    #[serde(default)]
+    pub source_ide: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub agent_model: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -298,11 +304,40 @@ pub struct ChatHistoryEntry {
     pub normalized: String,
     pub project_path: String,
     pub timestamp_ms: i64,
+    #[serde(default)]
+    pub active_file: String,
+    #[serde(default)]
+    pub language_id: String,
+    #[serde(default)]
+    pub decision: String,
+    #[serde(default)]
+    pub source_ide: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub agent_model: Option<String>,
+    #[serde(default)]
+    pub memory_entry_id: Option<String>,
+    #[serde(default)]
+    pub synced_at_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct ChatHistoryQuery {
     project: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SyncChatHistoryPayload {
+    decision: String,
+    source_ide: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    files_touched: Vec<String>,
+    active_file: Option<String>,
+    language_id: Option<String>,
+    agent_model: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -464,6 +499,85 @@ fn truncate(s: String, max_chars: usize) -> String {
     truncated + "..."
 }
 
+fn parse_source_ide(value: Option<&str>) -> SourceIde {
+    match value {
+        Some("cursor") => SourceIde::Cursor,
+        Some("windsurf") => SourceIde::Windsurf,
+        Some("vscode") => SourceIde::VSCode,
+        Some("trae") => SourceIde::Trae,
+        Some("claude") | Some("claudecode") => SourceIde::ClaudeCode,
+        Some("antigravity") => SourceIde::Antigravity,
+        _ => SourceIde::Unknown,
+    }
+}
+
+fn dedupe_strings(values: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized = trimmed.to_string();
+        if !out.iter().any(|existing| existing == &normalized) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+fn upsert_chat_history(items: &mut Vec<ChatHistoryEntry>, item: ChatHistoryEntry) {
+    if let Some(existing) = items.iter_mut().find(|existing| existing.id == item.id) {
+        *existing = item;
+    } else {
+        items.push(item);
+    }
+}
+
+fn save_history_memory_entry(
+    state: &AppState,
+    payload: RememberPayload,
+    is_manual: bool,
+) -> Result<String, String> {
+    let session_id = Uuid::new_v4();
+    let source_ide = parse_source_ide(payload.source_ide.as_deref());
+
+    let intent = truncate(payload.intent, 250);
+    let decision = truncate(payload.decision, 250);
+
+    let mut entry = MemoryEntry::new_with_timestamp(
+        Utc::now(),
+        session_id,
+        source_ide,
+        payload.project_path,
+        intent,
+        decision,
+        payload.tool_calls,
+        payload.files_touched,
+        payload.tags,
+        payload.heavy_artifacts,
+    );
+    entry.is_manual = is_manual;
+    entry.agent_model = payload.agent_model;
+    if let Some(ts) = payload.timestamp {
+        if let Ok(parsed) = DateTime::parse_from_rfc3339(&ts) {
+            entry.timestamp = parsed.with_timezone(&Utc);
+        }
+    }
+
+    if let Some(ref emb) = state.embedder {
+        entry.vector = Some(emb.embed(&entry.intent));
+    }
+
+    match state.writer.lock() {
+        Ok(mut w) => match w.write_entry(&entry) {
+            Ok(_) => Ok::<String, String>(format!("{}", entry.id)),
+            Err(e) => Err(format!("write_entry failed: {e}")),
+        },
+        Err(_) => Err("writer mutex poisoned".to_string()),
+    }
+}
+
 async fn handle_remember(
     state: State<AppState>,
     Json(payload): Json<RememberPayload>,
@@ -484,63 +598,13 @@ async fn handle_remember_inner(
     payload: RememberPayload,
     is_manual: bool,
 ) -> impl IntoResponse {
-    let session_id = Uuid::new_v4();
-    let source_ide = match payload.source_ide.as_deref() {
-        Some("cursor") => SourceIde::Cursor,
-        Some("windsurf") => SourceIde::Windsurf,
-        Some("vscode") => SourceIde::VSCode,
-        Some("trae") => SourceIde::Trae,
-        Some("claude") | Some("claudecode") => SourceIde::ClaudeCode,
-        Some("antigravity") => SourceIde::Antigravity,
-        _ => SourceIde::Unknown,
-    };
-
-    // Enforce server-side length limits regardless of what the LLM sent.
-    // This guards the embedder against over-length inputs and keeps the
-    // JSONL journal compact.
-    let intent = truncate(payload.intent, 250);
-    let decision = truncate(payload.decision, 250);
-
-    let mut entry = MemoryEntry::new_with_timestamp(
-        Utc::now(),
-        session_id,
-        source_ide,
-        payload.project_path,
-        intent,
-        decision,
-        payload.tool_calls,
-        payload.files_touched,
-        payload.tags,
-        payload.heavy_artifacts,
-    );
-    entry.is_manual = is_manual;
-    entry.agent_model = payload.agent_model;
-    // Backend-supplied timestamp override (e.g. for backdated manual entries).
-    if let Some(ts) = payload.timestamp {
-        if let Ok(parsed) = DateTime::parse_from_rfc3339(&ts) {
-            entry.timestamp = parsed.with_timezone(&Utc);
-        }
-    }
-
-    // Embed the intent string when a model is loaded.
-    if let Some(ref emb) = state.embedder {
-        entry.vector = Some(emb.embed(&entry.intent));
-    }
-
-    match state.writer.lock() {
-        Ok(mut w) => match w.write_entry(&entry) {
-            Ok(_) => (
-                StatusCode::OK,
-                Json(serde_json::json!({"ok": true, "id": entry.id})),
-            )
-                .into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("write_entry failed: {e}"),
-            )
-                .into_response(),
-        },
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "writer mutex poisoned").into_response(),
+    match save_history_memory_entry(&state, payload, is_manual) {
+        Ok(id) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "id": id})),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     }
 }
 
@@ -1576,7 +1640,7 @@ async fn handle_get_chat_history(
 /// `POST /api/chat/history` — Save a new chat history entry.
 async fn handle_add_chat_history(Json(item): Json<ChatHistoryEntry>) -> impl IntoResponse {
     let mut items = load_chat_history();
-    items.push(item);
+    upsert_chat_history(&mut items, item);
     // Retain last 500 entries to keep file small
     if items.len() > 500 {
         items.drain(..items.len() - 500);
@@ -1586,6 +1650,122 @@ async fn handle_add_chat_history(Json(item): Json<ChatHistoryEntry>) -> impl Int
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/chat/history/:id/sync` — Persist one chat history entry into the
+/// main memory DB and mark the history row as synced.
+async fn handle_sync_chat_history(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<SyncChatHistoryPayload>,
+) -> impl IntoResponse {
+    if payload.decision.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "decision must be non-empty" })),
+        )
+            .into_response();
+    }
+
+    let mut items = load_chat_history();
+    let Some(item) = items.iter_mut().find(|entry| entry.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "entry not found" })),
+        )
+            .into_response();
+    };
+
+    if !payload.active_file.as_deref().unwrap_or("").trim().is_empty() {
+        item.active_file = payload.active_file.clone().unwrap_or_default();
+    }
+    if !payload.language_id.as_deref().unwrap_or("").trim().is_empty() {
+        item.language_id = payload.language_id.clone().unwrap_or_default();
+    }
+    if let Some(source_ide) = payload.source_ide.clone() {
+        if !source_ide.trim().is_empty() {
+            item.source_ide = source_ide;
+        }
+    }
+    if let Some(agent_model) = payload.agent_model.clone() {
+        item.agent_model = Some(agent_model);
+    }
+
+    item.decision = payload.decision.trim().to_string();
+    item.tags = dedupe_strings(
+        item.tags
+            .clone()
+            .into_iter()
+            .chain(payload.tags.clone().into_iter())
+            .chain(std::iter::once("auto_captured".to_string()))
+            .collect(),
+    );
+
+    let files_touched = if !payload.files_touched.is_empty() {
+        dedupe_strings(payload.files_touched.clone())
+    } else if !item.active_file.trim().is_empty() {
+        vec![item.active_file.clone()]
+    } else {
+        Vec::new()
+    };
+
+    let timestamp = Utc
+        .timestamp_millis_opt(item.timestamp_ms)
+        .single()
+        .map(|ts| ts.to_rfc3339());
+
+    let remember_payload = RememberPayload {
+        intent: item.intent.clone(),
+        decision: item.decision.clone(),
+        project_path: item.project_path.clone(),
+        files_touched,
+        tags: item.tags.clone(),
+        tool_calls: Vec::new(),
+        source_ide: Some(if item.source_ide.trim().is_empty() {
+            "vscode".to_string()
+        } else {
+            item.source_ide.clone()
+        }),
+        agent_model: item.agent_model.clone(),
+        heavy_artifacts: Vec::new(),
+        timestamp,
+    };
+
+    let memory_entry_id = if let Some(existing_id) = item.memory_entry_id.clone() {
+        existing_id
+    } else {
+        match save_history_memory_entry(&state, remember_payload, false) {
+            Ok(memory_entry_id) => memory_entry_id,
+            Err(error) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "ok": false, "error": error })),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    item.memory_entry_id = Some(memory_entry_id.clone());
+    item.synced_at_ms = Some(Utc::now().timestamp_millis());
+    let history_id = item.id.clone();
+
+    match save_chat_history(&items) {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "id": history_id,
+                "memory_entry_id": memory_entry_id
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error })),
         )
             .into_response(),
     }
@@ -1733,6 +1913,7 @@ pub fn build_router(state: AppState) -> Router {
         // ── Chat History ─────────────────────────────────────────────
         .route("/api/chat/history", get(handle_get_chat_history))
         .route("/api/chat/history", post(handle_add_chat_history))
+        .route("/api/chat/history/{id}/sync", post(handle_sync_chat_history))
         .route("/api/chat/history/{id}", delete(handle_delete_chat_history))
         // ── Pending Queue ────────────────────────────────────────────
         .route("/api/queue", get(handle_get_queue))

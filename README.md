@@ -253,34 +253,20 @@ Notes:
 
 ## VS Code extension scripts
 
-Run extension packaging and local IDE installation from the repository root:
+The active IDE extension lives at [apps/cortex-chat-ext/install-local.sh](/Users/hero/Documents/GitHub/cortex-works/apps/cortex-chat-ext/install-local.sh).
 
 ```bash
-./scripts/build_chat_ext.sh
-./scripts/install_chat_ext.sh
-./scripts/install_chat_ext.sh --build-only
-./scripts/install_chat_ext.sh --list
-
-./scripts/build_sync_ext.sh
-./scripts/install_sync_ext.sh
-./scripts/install_sync_ext.sh --build-only
-./scripts/install_sync_ext.sh --list
-```
-
-Release wrappers are also available at the root:
-
-```bash
-./scripts/release_chat_ext.sh --no-bump
-./scripts/release_sync_ext.sh --dry-run
+cd apps/cortex-chat-ext
+./install-local.sh
+./install-local.sh --build-only
+./install-local.sh --list
 ```
 
 Notes:
-- `./scripts/build_chat_ext.sh` and `./scripts/build_sync_ext.sh` create only the `.vsix` package and stop before IDE installation.
-- `./scripts/install_chat_ext.sh` and `./scripts/install_sync_ext.sh` delegate to the extension-local packaging flow and install the generated `.vsix` into any detected VS Code-compatible IDE.
-- `./scripts/release_chat_ext.sh` is a local release helper: it bumps the extension version, builds the `.vsix`, and installs it into detected IDEs. It does not publish to the VS Code Marketplace.
-- `./scripts/release_sync_ext.sh` creates or refreshes a GitHub Release with the built `.vsix`. It is not a Marketplace publish step and still requires a clean working tree.
-- `npm run build:root`, `npm run install:local`, `npm run install:build-only`, `npm run list:ides`, and `npm run release:local` inside each extension now route through these root scripts.
-- `cortex-sync-ext` now uses standard VS Code editor and workspace events for ingestion. It no longer relies on hidden eval files or IPC monkey-patching.
+- `./install-local.sh` packages the `.vsix`, installs it into every detected IDE, and automatically removes the legacy `Hero.cortex-antigravity-bridge` extension from that IDE to prevent duplicate history capture.
+- `node ./scripts/verify-webview.js` is run before packaging so a broken inline webview script cannot ship silently.
+- The chat extension does not run its own backend. It talks to `cortex-sync` on `http://127.0.0.1:47474`, which is normally started for you by CortexDaemon.
+- Prompt history is stored in `~/.cortex/chat_history.json`, and when the user syncs an answer the history row is persisted into the main memory DB through `POST /api/chat/history/:id/sync`.
 - `cargo tauri-daemon` remains the cargo alias for the tray app. `cargo tauri-sync` is preserved only as backward compatibility.
 
 ## Current runtime behavior
@@ -293,8 +279,7 @@ Notes:
 
 - Studio provides timeline, analytics, project map, rules, codebase sync, tool stats, and IDE sync views against the real backend.
 - CortexDaemon manages the local sync lifecycle from the macOS tray and writes heartbeat telemetry for other components.
-- The chat extension translates any-language prompts into minimal-English payloads before handoff.
-- The sync extension bridges IDE activity into Cortex memory.
+- The chat extension translates any-language prompts into minimal-English payloads before handoff, keeps a pending queue, and syncs completed chat history into Cortex memory through the daemon-backed `cortex-sync` API.
 - The gateway exposes a single MCP surface instead of splitting capabilities across multiple binaries.
 
 ## Documentation

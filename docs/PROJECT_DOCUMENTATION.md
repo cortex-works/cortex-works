@@ -35,15 +35,14 @@ The current coordinated release line is `0.2.0-alpha`.
         ┌─────────▼─────────┐
         │ Desktop + IDE UI  │
         │ daemon / studio / │
-        │ chat-ext / sync-ext│
+        │ chat-ext          │
         └───────────────────┘
 ```
 
 Desktop and extension layer:
 - `apps/cortex-daemon`: tray controller for sync lifecycle and heartbeat telemetry.
 - `apps/cortex-studio`: Tauri + React desktop UI.
-- `apps/cortex-chat-ext`: minimal-English compression extension.
-- `apps/cortex-sync-ext`: IDE bridge extension.
+- `apps/cortex-chat-ext`: minimal-English compression extension with pending-queue UI. It talks directly to `cortex-sync` for normalization, chat history, and memory sync.
 
 ## Registry and tools
 
@@ -62,6 +61,7 @@ See [TOOL_CATALOG.md](TOOL_CATALOG.md) for the grouped catalog.
 - `cortex-mcp` remains the single public MCP entrypoint.
 - The old runtime mutation gate is no longer enforced. `cortex_memory_retriever` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
 - LLM provider settings are stored via `cortex-sync` and consumed by the chat extension plus MCP prompt-compression/response tools.
+- Installing `apps/cortex-chat-ext` removes the legacy `Hero.cortex-antigravity-bridge` extension from that IDE so chat capture stays single-source.
 - Studio now targets the real backend flows rather than cloud or phase-two placeholders.
 
 ## Build and run
@@ -166,7 +166,9 @@ Cargo aliases still available in `.cargo/config.toml`:
 - Sync daemon HTTP surface commonly binds at `http://127.0.0.1:47474`
 - Local binaries installed by the daemon flow land in `~/.cortex/bin`
 - Shared inference settings live at `~/.cortex/inference_settings.json`
+- Chat history queue metadata lives at `~/.cortex/chat_history.json` and pending queue items live at `~/.cortex/pending_queue.json`
 - Extensions and MCP normalization helpers write/read provider settings through `GET/POST /api/inference/settings`
+- The chat extension finalizes memory capture through `POST /api/chat/history/{id}/sync`, which converts one history row into a normal `MemoryEntry` in the main DB.
 
 ## Developer conventions
 

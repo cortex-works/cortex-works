@@ -27,6 +27,7 @@ die()    { printf "\033[31m❌  %s\033[0m\n"  "$*" >&2; exit 1; }
 APP_NAME="cortex-chat"
 VERSION="$(node -p "require('./package.json').version")"
 VSIX_FILE="${APP_NAME}-${VERSION}.vsix"
+LEGACY_SYNC_EXTENSION_ID="Hero.cortex-antigravity-bridge"
 
 # ── Detect IDE CLI commands ───────────────────────────────────────────────────
 declare -A IDE_MAP=(
@@ -138,6 +139,9 @@ for entry in "${IDES[@]}"; do
   info "Installing into ${label} (${cmd})…"
   if "$cmd" --install-extension "$VSIX_FILE" 2>&1; then
     pass "${label} — done"
+    if "$cmd" --uninstall-extension "$LEGACY_SYNC_EXTENSION_ID" >/dev/null 2>&1; then
+      pass "${label} — removed legacy cortex-sync Bridge"
+    fi
     (( INSTALL_COUNT++ )) || true
   else
     warn "${label} — install failed (may already be loaded)"
