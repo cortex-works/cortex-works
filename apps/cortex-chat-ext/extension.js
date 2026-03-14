@@ -22,17 +22,38 @@ const LEGACY_SYNC_EXTENSION_ID = 'Hero.cortex-antigravity-bridge';
 const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
 const CLIPBOARD_POLL_MS = 1500;
 
-// ── IDE presets — command ID + arg key per IDE / chat plugin ──────────────────
-// sendMethod: 'command' uses vscode.commands.executeCommand; 'clipboard' copies to clipboard.
+// ── IDE presets — ordered list of command attempts per IDE ──────────────────────
+// Each entry is an array of { cmd, arg } tried in order until one succeeds.
+// 'workbench.action.chat.open' with { query } is the VS Code standard (works in all
+// VS Code forks: Cursor, Windsurf, Antigravity, Trae, etc.).
+// For IDEs not based on VS Code (Zed), the array is empty → clipboard fallback.
 const IDE_PRESETS = {
-    vscode:       { label: 'VS Code — Copilot Chat',  chatCommand: 'workbench.action.chat.open',                chatCommandArg: 'query', sendMethod: 'command'   },
-    cursor:       { label: 'Cursor AI',               chatCommand: 'workbench.action.chat.open',                chatCommandArg: 'query', sendMethod: 'command'   },
-    windsurf:     { label: 'Windsurf (Codeium)',      chatCommand: 'windsurf.openCopilotChat',                  chatCommandArg: 'query', sendMethod: 'command'   },
-    trae:         { label: 'Trae AI',                 chatCommand: 'marscode.chat.open',                        chatCommandArg: 'query', sendMethod: 'command'   },
-    antigravity:  { label: 'Antigravity (Google)',    chatCommand: '',                                          chatCommandArg: '',      sendMethod: 'clipboard' },
-    zed:          { label: 'Zed',                     chatCommand: '',                                          chatCommandArg: '',      sendMethod: 'clipboard' },
-    continue_ext: { label: 'Continue extension',      chatCommand: 'continue.focusContinueInputWithoutClear',  chatCommandArg: 'text',  sendMethod: 'command'   },
-    custom:       { label: 'Custom / Other',          chatCommand: '',                                          chatCommandArg: 'query', sendMethod: 'command'   },
+    vscode:       { label: 'VS Code — Copilot Chat', attempts: [
+                      { cmd: 'workbench.action.chat.open', arg: 'query' },
+                  ] },
+    cursor:       { label: 'Cursor AI', attempts: [
+                      { cmd: 'workbench.action.chat.open', arg: 'query' },
+                      { cmd: 'aichat.newchataction',       arg: '' },
+                  ] },
+    windsurf:     { label: 'Windsurf (Codeium)', attempts: [
+                      { cmd: 'windsurf.openCopilotChat',       arg: 'query' },
+                      { cmd: 'workbench.action.chat.open',     arg: 'query' },
+                  ] },
+    trae:         { label: 'Trae AI', attempts: [
+                      { cmd: 'marscode.chat.open',          arg: 'query' },
+                      { cmd: 'workbench.action.chat.open',  arg: 'query' },
+                  ] },
+    antigravity:  { label: 'Antigravity (Google)', attempts: [
+                      { cmd: 'workbench.action.chat.open',  arg: 'query' },
+                  ] },
+    zed:          { label: 'Zed', attempts: [] },
+    continue_ext: { label: 'Continue extension', attempts: [
+                      { cmd: 'continue.focusContinueInputWithoutClear', arg: 'text' },
+                      { cmd: 'workbench.action.chat.open',              arg: 'query' },
+                  ] },
+    custom:       { label: 'Custom / Other', attempts: [
+                      { cmd: 'workbench.action.chat.open',  arg: 'query' },
+                  ] },
 };
 
 /// Detect which IDE preset to use based on vscode.env.appName.
@@ -249,19 +270,28 @@ class CortexChatViewProvider {
 
         webviewView.webview.onDidReceiveMessage(async msg => {
             if (msg.type === 'openChat') {
-                const preset = IDE_PRESETS[detectIdeKey()] || IDE_PRESETS.vscode;
-                if (preset.sendMethod === 'clipboard' || !preset.chatCommand) {
-                    await vscode.env.clipboard.writeText(msg.query || '');
-                    this._post({ type: 'info', text: clipboardFallbackMessage() });
-                    return;
+                const query = msg.query || '';
+                const key = detectIdeKey();
+                const preset = IDE_PRESETS[key] || IDE_PRESETS.vscode;
+                // Cascade through IDE-specific commands; workbench.action.chat.open is the
+                // VS Code standard and works in all VS Code forks (Cursor, Antigravity, Windsurf…).
+                // Always append it as a final safety net if not already listed.
+                const attempts = (preset.attempts || []).slice();
+                const hasStandard = attempts.some(a => a.cmd === 'workbench.action.chat.open');
+                if (!hasStandard) attempts.push({ cmd: 'workbench.action.chat.open', arg: 'query' });
+
+                let sent = false;
+                for (const { cmd, arg } of attempts) {
+                    if (!cmd) continue;
+                    try {
+                        const cmdArgs = arg ? { [arg]: query } : undefined;
+                        await vscode.commands.executeCommand(cmd, cmdArgs);
+                        sent = true;
+                        break;
+                    } catch (_) { /* try next */ }
                 }
-                try {
-                    const cmdArgs = preset.chatCommandArg
-                        ? { [preset.chatCommandArg]: msg.query || '' }
-                        : undefined;
-                    await vscode.commands.executeCommand(preset.chatCommand, cmdArgs);
-                } catch (_) {
-                    await vscode.env.clipboard.writeText(msg.query || '');
+                if (!sent) {
+                    await vscode.env.clipboard.writeText(query);
                     this._post({ type: 'info', text: clipboardFallbackMessage() });
                 }
             } else if (msg.type === 'saveIdeSettings') {
