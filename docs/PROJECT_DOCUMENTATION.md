@@ -42,7 +42,7 @@ The current coordinated release line is `0.2.0-alpha`.
 Desktop and extension layer:
 - `apps/cortex-daemon`: tray controller for sync lifecycle and heartbeat telemetry.
 - `apps/cortex-studio`: Tauri + React desktop UI.
-- `apps/cortex-chat-ext`: minimal-English compression extension with pending-queue UI. It talks directly to `cortex-sync` for normalization, chat history, and memory sync.
+- `apps/cortex-chat-ext`: minimal-English compression extension with pending-queue UI. It talks directly to `cortex-sync` for normalization, chat history, memory sync, split Pending/Synced history sections, and clipboard-driven auto-sync of likely answers.
 
 ## Registry and tools
 
@@ -62,6 +62,7 @@ See [TOOL_CATALOG.md](TOOL_CATALOG.md) for the grouped catalog.
 - The old runtime mutation gate is no longer enforced. `cortex_memory_retriever` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
 - LLM provider settings are stored via `cortex-sync` and consumed by the chat extension plus MCP prompt-compression/response tools.
 - Installing `apps/cortex-chat-ext` removes the legacy `Hero.cortex-antigravity-bridge` extension from that IDE so chat capture stays single-source.
+- Short non-English prompts are no longer returned unchanged by the chat normalization fast path; unknown short prompts now fall through to the configured translation model.
 - Studio now targets the real backend flows rather than cloud or phase-two placeholders.
 
 ## Build and run

@@ -284,6 +284,8 @@ fn load_inference_settings() -> InferenceSettings {
 pub struct PendingQueueItem {
     pub id: String,
     pub intent: String,
+    #[serde(default)]
+    pub normalized: String,
     pub project_path: String,
     pub active_file: String,
     pub language_id: String,
@@ -1243,7 +1245,7 @@ fn maybe_map_short_input(text: &str) -> Option<String> {
         "โอเค" | "ตกลง" => "ok",
         "ใช่" => "yes",
         "ไม่" => "no",
-        _ => return Some(trimmed.to_string()),
+        _ => return None,
     };
 
     Some(mapped.to_string())

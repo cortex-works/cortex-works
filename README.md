@@ -266,7 +266,8 @@ Notes:
 - `./install-local.sh` packages the `.vsix`, installs it into every detected IDE, and automatically removes the legacy `Hero.cortex-antigravity-bridge` extension from that IDE to prevent duplicate history capture.
 - `node ./scripts/verify-webview.js` is run before packaging so a broken inline webview script cannot ship silently.
 - The chat extension does not run its own backend. It talks to `cortex-sync` on `http://127.0.0.1:47474`, which is normally started for you by CortexDaemon.
-- Prompt history is stored in `~/.cortex/chat_history.json`, and when the user syncs an answer the history row is persisted into the main memory DB through `POST /api/chat/history/:id/sync`.
+- Prompt history is stored in `~/.cortex/chat_history.json`, shown as separate Pending and Synced sections in the History tab, and when the user syncs an answer the history row is persisted into the main memory DB through `POST /api/chat/history/:id/sync`.
+- The extension polls clipboard changes and auto-syncs the newest pending row when it sees a likely assistant answer, while ignoring prompt text and normalized prompt echoes.
 - `cargo tauri-daemon` remains the cargo alias for the tray app. `cargo tauri-sync` is preserved only as backward compatibility.
 
 ## Current runtime behavior
@@ -279,7 +280,8 @@ Notes:
 
 - Studio provides timeline, analytics, project map, rules, codebase sync, tool stats, and IDE sync views against the real backend.
 - CortexDaemon manages the local sync lifecycle from the macOS tray and writes heartbeat telemetry for other components.
-- The chat extension translates any-language prompts into minimal-English payloads before handoff, keeps a pending queue, and syncs completed chat history into Cortex memory through the daemon-backed `cortex-sync` API.
+- The chat extension translates any-language prompts into minimal-English payloads before handoff, including short non-English prompts that now correctly fall through to model translation instead of being returned unchanged.
+- The chat extension keeps a pending queue, separates Pending and Synced history in-panel, and syncs completed chat history into Cortex memory through the daemon-backed `cortex-sync` API.
 - The gateway exposes a single MCP surface instead of splitting capabilities across multiple binaries.
 
 ## Documentation

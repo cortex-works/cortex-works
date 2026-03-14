@@ -168,3 +168,8 @@ curl -s http://127.0.0.1:47474/api/chat/history/demo-1/sync \
 `apps/cortex-chat-ext/install-local.sh` also removes the legacy
 `Hero.cortex-antigravity-bridge` extension from each target IDE so chat history
 is not captured twice.
+
+The chat extension also polls the IDE clipboard and auto-syncs the newest
+pending history row when the clipboard changes to a likely assistant answer.
+Inside the History tab, rows are rendered in separate Pending and Synced
+sections so you can verify capture status without opening Studio.

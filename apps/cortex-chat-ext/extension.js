@@ -20,6 +20,7 @@ const SYNC_BASE = 'http://127.0.0.1:47474';
 const DEFAULT_NORMALIZE_PROMPT = 'You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.';
 const LEGACY_SYNC_EXTENSION_ID = 'Hero.cortex-antigravity-bridge';
 const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
+const CLIPBOARD_POLL_MS = 1500;
 
 // ── IDE presets — command ID + arg key per IDE / chat plugin ──────────────────
 const IDE_PRESETS = {
@@ -44,6 +45,7 @@ const DEFAULT_IDE_SETTINGS = {
   shortcutMac:      '',
   shortcutLinux:    '',
   shortcutWindows:  '',
+  autoClipboardSync:true,
 };
 
 function configuredIdeDefaults() {
@@ -370,14 +372,18 @@ class CortexChatViewProvider {
             '  border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle}',
             '#hist-toolbar{display:flex;align-items:center;justify-content:space-between;padding:5px 8px 3px;flex-shrink:0}',
             '#hist-project-label{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:185px}',
+            '#hist-groups{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:4px 8px 4px}',
+            '.hist-group{display:flex;flex-direction:column;gap:5px}',
+            '.hist-group-title{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:var(--vscode-descriptionForeground);opacity:.65}',
             '.icon-btn{background:none;border:none;cursor:pointer;font-size:13px;color:var(--vscode-descriptionForeground);padding:2px 5px;border-radius:3px;line-height:1}',
             '.icon-btn:hover{background:var(--vscode-list-hoverBackground,rgba(128,128,128,.1))}',
-            '#hist-list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:4px 8px 4px}',
+            '.hist-list{display:flex;flex-direction:column;gap:5px}',
             '#hist-load-status{font-size:11px;color:var(--vscode-descriptionForeground);padding:3px 8px;opacity:.55;flex-shrink:0;min-height:14px}',
             '.hist-item{background:var(--vscode-editorWidget-background,var(--vscode-input-background));',
             '  border:1px solid var(--vscode-input-border,rgba(128,128,128,.2));border-radius:5px;',
             '  padding:6px 8px;display:flex;flex-direction:column;gap:3px}',
             '.hist-item.pending{border-color:#d9a441;background:color-mix(in srgb, var(--vscode-editorWidget-background,var(--vscode-input-background)) 88%, #d9a441 12%)}',
+            '.hist-item.synced{border-color:var(--vscode-input-border,rgba(128,128,128,.25))}',
             '.hist-item:hover{border-color:var(--vscode-focusBorder,#007acc);cursor:pointer}',
             '.hist-intent{font-size:12px;line-height:1.4;overflow:hidden;',
             '  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
@@ -389,6 +395,7 @@ class CortexChatViewProvider {
             '  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}',
             '.hist-time{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.45;white-space:nowrap;flex-shrink:0}',
             '.badge-pending{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:rgba(217,164,65,.18);color:#d9a441;white-space:nowrap;flex-shrink:0}',
+            '.badge-synced{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:rgba(145,199,104,.16);color:#91c768;white-space:nowrap;flex-shrink:0}',
             '.hist-del{background:none;border:none;cursor:pointer;font-size:11px;',
             '  color:var(--vscode-descriptionForeground);opacity:.4;padding:0 2px;line-height:1}',
             '.hist-del:hover{opacity:1;color:var(--vscode-errorForeground,#f48771)}',
@@ -447,7 +454,16 @@ class CortexChatViewProvider {
             '    <span id="hist-project-label"></span>',
             '    <button id="hist-refresh-btn" class="icon-btn" title="Refresh">&#x21bb;</button>',
             '  </div>',
-            '  <div id="hist-list"></div>',
+            '  <div id="hist-groups">',
+            '    <div class="hist-group">',
+            '      <div class="hist-group-title">Pending</div>',
+            '      <div id="hist-pending-list" class="hist-list"></div>',
+            '    </div>',
+            '    <div class="hist-group">',
+            '      <div class="hist-group-title">Synced</div>',
+            '      <div id="hist-synced-list" class="hist-list"></div>',
+            '    </div>',
+            '  </div>',
             '  <div id="hist-empty" style="display:none;padding:16px 8px;text-align:center;font-size:11px;color:var(--vscode-descriptionForeground);opacity:.5">No history for this workspace yet.</div>',
             '  <div id="hist-load-status"></div>',
             '</div>',
@@ -595,11 +611,52 @@ var queueItems=[];
 var pendingApi={};
 var pendingHost={};
 var statusTimer=0;
+var lastClipboardText='';
+var autoSyncInFlight=false;
 
 function reportWebviewError(prefix, error){
   var message=prefix+(error&&error.message?': '+error.message:'');
   flashStatus(message,true,6000);
   try{api.postMessage({type:'webviewError',text:message,stack:error&&error.stack?String(error.stack):''});}catch(_){ }
+}
+
+function startClipboardMonitor(provider) {
+  if (!vscode || !vscode.env || typeof vscode.env.clipboard?.readText !== 'function') {
+    return { dispose() {} };
+  }
+
+  let seeded = false;
+  let lastText = '';
+  let polling = false;
+
+  const timer = setInterval(async () => {
+    if (polling) {
+      return;
+    }
+    polling = true;
+    try {
+      const text = await vscode.env.clipboard.readText();
+      if (!seeded) {
+        seeded = true;
+        lastText = text || '';
+        return;
+      }
+      if (!text || text === lastText) {
+        return;
+      }
+      lastText = text;
+      provider._post({ type: 'clipboardChanged', text });
+    } catch (_) {
+    } finally {
+      polling = false;
+    }
+  }, CLIPBOARD_POLL_MS);
+
+  return {
+    dispose() {
+      clearInterval(timer);
+    },
+  };
 }
 
 window.addEventListener('error',function(ev){
@@ -685,6 +742,10 @@ function uniqueStrings(values){
     if(out.indexOf(text)===-1)out.push(text);
   });
   return out;
+}
+
+function normalizedComparable(text){
+  return String(text||'').trim().replace(/\s+/g,' ').toLowerCase();
 }
 
 function sourceIde(){
@@ -858,6 +919,60 @@ function updateQueueVisibility(){
   if(queueEmpty)queueEmpty.style.display=n===0?'':'none';
 }
 
+function syncHistoryItem(item, decision, opts){
+  var options=opts||{};
+  var activeFile=options.activeFile!=null?options.activeFile:(item.active_file||item.activeFile||'');
+  var languageId=options.languageId!=null?options.languageId:(item.language_id||item.languageId||'');
+  return apiFetch('/api/chat/history/'+encodeURIComponent(item.id)+'/sync',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      decision:decision,
+      source_ide:item.source_ide||sourceIde(),
+      active_file:activeFile,
+      language_id:languageId,
+      tags:uniqueStrings((item.tags||[]).concat(languageId?[languageId]:[])),
+      files_touched:activeFile?[activeFile]:[],
+      agent_model:item.agent_model||null
+    })
+  });
+}
+
+function shouldAutoSyncClipboard(item, text){
+  if(!item||!text||!IDE_SETTINGS.autoClipboardSync)return false;
+  var trimmed=String(text||'').trim();
+  if(!trimmed)return false;
+  if(trimmed.length < 12 && !/[\\n.!?]/.test(trimmed))return false;
+  var clip=normalizedComparable(trimmed);
+  if(!clip)return false;
+  if(clip===normalizedComparable(item.intent))return false;
+  if(clip===normalizedComparable(item.normalized||''))return false;
+  return true;
+}
+
+function maybeAutoSyncClipboard(text){
+  if(autoSyncInFlight)return;
+  var item=queueItems[0];
+  if(!shouldAutoSyncClipboard(item,text))return;
+  autoSyncInFlight=true;
+  syncHistoryItem(item, String(text||'').trim())
+    .then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return deleteQueueItem(item.id);
+    })
+    .then(function(){
+      removeCard(item.id);
+      fetchHist();
+      flashStatus('Clipboard answer auto-synced.',false,3500);
+    })
+    .catch(function(err){
+      flashStatus('Clipboard auto-sync skipped: '+err.message,true,4500);
+    })
+    .finally(function(){
+      autoSyncInFlight=false;
+    });
+}
+
 /* build queue card */
 function buildCard(item){
   var el=document.createElement('div');
@@ -906,21 +1021,7 @@ function buildCard(item){
     if(!decision){errEl.textContent='Warning: Answer cannot be empty.';errEl.classList.add('visible');return;}
     el.classList.add('syncing');
     syncBtn.innerHTML='<span class="spinner"></span> Syncing\u2026';
-    var payload={
-      intent:item.intent,
-      decision:decision,
-      source_ide:item.source_ide||sourceIde(),
-      active_file:af||'',
-      language_id:lang||'',
-      tags:uniqueStrings((item.tags||[]).concat(lang?[lang]:[])),
-      files_touched:af?[af]:[],
-      agent_model:item.agent_model||null
-    };
-    apiFetch('/api/chat/history/'+encodeURIComponent(item.id)+'/sync',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(payload)
-    }).then(function(r){
+    syncHistoryItem(item, decision, { activeFile:af||'', languageId:lang||'' }).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);
       return deleteQueueItem(item.id);
     }).then(function(){removeCard(item.id);fetchHist();})
@@ -1015,6 +1116,7 @@ function send(){
   }).then(function(result){
       var item=result.item;
       var normalized=result.normalized;
+      item.normalized=normalized||'';
       flashStatus(normalized !== t ? 'Translated and queueing…' : 'Queueing prompt…',false,0);
       return apiFetch('/api/queue',{
         method:'POST',
@@ -1062,7 +1164,8 @@ function saveToHistory(item, normalized){
 }
 
 /* history tab */
-var histList=document.getElementById('hist-list');
+var histPendingList=document.getElementById('hist-pending-list');
+var histSyncedList=document.getElementById('hist-synced-list');
 var histEmpty=document.getElementById('hist-empty');
 var histLoadStatus=document.getElementById('hist-load-status');
 var histProjectLabel=document.getElementById('hist-project-label');
@@ -1074,7 +1177,8 @@ if(histProjectLabel&&WS_PATH){
 function fetchHist(){
   if(histLoadStatus)histLoadStatus.textContent='';
   if(histEmpty)histEmpty.style.display='none';
-  if(histList)histList.innerHTML='';
+  if(histPendingList)histPendingList.innerHTML='';
+  if(histSyncedList)histSyncedList.innerHTML='';
   var url='/api/chat/history'+(WS_PATH?'?project='+encodeURIComponent(WS_PATH):'');
   Promise.all([
     apiFetch(url).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}),
@@ -1088,7 +1192,10 @@ function fetchHist(){
       var pendingMap={};
       queue.forEach(function(item){ pendingMap[item.id]=true; });
       if(!items||!items.length){if(histEmpty)histEmpty.style.display='block';return;}
-      items.forEach(function(it){if(histList)histList.appendChild(buildHistCard(it,pendingMap));});
+      items.forEach(function(it){
+        var target=(pendingMap[it.id]||!it.memory_entry_id)?histPendingList:histSyncedList;
+        if(target)target.appendChild(buildHistCard(it,pendingMap));
+      });
     })
     .catch(function(e){if(histLoadStatus)histLoadStatus.textContent='Warning: '+e.message;});
 }
@@ -1097,14 +1204,14 @@ function buildHistCard(it,pendingMap){
   var el=document.createElement('div');
   var isPending=!!(pendingMap&&pendingMap[it.id]);
   var isSynced=!!it.memory_entry_id;
-  el.className='hist-item'+(isPending?' pending':'');
+  el.className='hist-item'+(isPending?' pending':(isSynced?' synced':''));
   var ts=it.timestamp_ms||0;
   var diff=it.normalized&&it.normalized!==it.intent;
   var decision=(it.decision||'').trim();
   el.innerHTML=(
     '<div class="hist-top">'+
       '<div class="hist-intent">'+esc(it.intent)+'</div>'+
-      (isPending?'<span class="badge-pending">&#x23F3; Pending Answer</span>':(isSynced?'<span class="badge-pending">&#x2713; Synced</span>':''))+
+      (isPending?'<span class="badge-pending">&#x23F3; Pending Answer</span>':(isSynced?'<span class="badge-synced">&#x2713; Synced</span>':''))+
     '</div>'+
     (diff?'<div class="hist-normalized">→ '+esc(it.normalized)+'</div>':'')+
     (decision?'<div class="hist-normalized">'+esc(decision)+'</div>':'')+
@@ -1271,6 +1378,12 @@ window.addEventListener('message',function(ev){
     delete pendingHost[m.requestId];
     clearTimeout(pending.timer);
     pending.resolve(m.context||{activeFile:'',languageId:''});
+  } else if(m.type==='clipboardChanged'){
+    var nextText=String(m.text||'');
+    if(nextText && nextText!==lastClipboardText){
+      lastClipboardText=nextText;
+      maybeAutoSyncClipboard(nextText);
+    }
   }
 });
 
@@ -1341,6 +1454,7 @@ function activate(context) {
     statusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     statusBar.show();
     context.subscriptions.push(statusBar);
+    context.subscriptions.push(startClipboardMonitor(provider));
 }
 
 function deactivate() {}
