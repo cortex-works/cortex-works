@@ -13,7 +13,8 @@ const http = require('http');
 //
 // All persistent state (queue, inference settings) lives in cortex-sync at
 // 127.0.0.1:47474.  The extension is a pure UI shell: it renders a webview that
-// talks directly to the REST API and opens the IDE chat panel.
+// talks directly to the REST API and prepares prompts for manual copy into the
+// active IDE chat.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const SYNC_BASE = 'http://127.0.0.1:47474';
@@ -21,50 +22,7 @@ const DEFAULT_NORMALIZE_PROMPT = 'You are a faithful technical translator. Trans
 const DEFAULT_ANSWER_TRANSLATE_PROMPT = 'You are a precise technical translator for developer chat answers. Translate the assistant answer into {{origin_language}}. Preserve code blocks, inline code, file paths, commands, API names, identifiers, markdown structure, and technical terminology exactly when translating them would reduce correctness. Do not explain, summarize, or add commentary. Output ONLY the translated answer.';
 const LEGACY_SYNC_EXTENSION_ID = 'Hero.cortex-antigravity-bridge';
 const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
-const CLIPBOARD_POLL_MS = 1500;
 const SMART_CHUNK_CHAR_LIMIT = 300;
-const CHAT_OPEN_DELAY_MS = 220;
-const CHAT_SUBMIT_DELAY_MS = 280;
-
-// ── IDE presets — ordered list of command attempts per IDE ──────────────────────
-// VS Code Copilot: workbench.action.chat.open with { query } auto-fills AND submits.
-// All other IDEs: commands here are used to OPEN/FOCUS the chat only.
-//   Text is inserted via clipboard paste, then submitted via submitAttemptsForIde.
-// For IDEs not based on VS Code (Zed), the array is empty → clipboard fallback.
-const IDE_PRESETS = {
-    vscode:       { label: 'VS Code — Copilot Chat', direct: true, attempts: [
-                      { cmd: 'workbench.action.chat.open', arg: 'query' },
-                  ] },
-    cursor:       { label: 'Cursor AI', attempts: [
-            { cmd: 'composer.startComposerPrompt' },
-            { cmd: 'composer.newAgentChat'       },
-            { cmd: 'workbench.panel.chat.view.copilot.focus' },
-            { cmd: 'workbench.action.chat.open'  },
-            { cmd: 'aichat.newchataction'        },
-                  ] },
-    windsurf:     { label: 'Windsurf (Codeium)', attempts: [
-            { cmd: 'windsurf.prioritized.chat.openNewConversation' },
-            { cmd: 'windsurf.prioritized.chat.open' },
-                      { cmd: 'workbench.action.chat.open'  },
-                  ] },
-    trae:         { label: 'Trae AI', attempts: [
-                      { cmd: 'marscode.chat.open'          },   // open/focus only
-                      { cmd: 'workbench.action.chat.open'  },
-                  ] },
-    antigravity:  { label: 'Antigravity (Google)', attempts: [
-                      { cmd: 'antigravity.toggleChatFocus' },   // opens AND focuses input
-            { cmd: 'antigravity.openAgent'       },
-                      { cmd: 'workbench.action.chat.open'  },
-                  ] },
-    zed:          { label: 'Zed', attempts: [] },
-    continue_ext: { label: 'Continue extension', direct: true, attempts: [
-                      { cmd: 'continue.focusContinueInputWithoutClear', arg: 'text' },
-                      { cmd: 'workbench.action.chat.open',              arg: 'query' },
-                  ] },
-    custom:       { label: 'Custom / Other', attempts: [
-                      { cmd: 'workbench.action.chat.open'  },
-                  ] },
-};
 
 /// Detect which IDE preset to use based on vscode.env.appName.
 function detectIdeKey() {
@@ -88,7 +46,6 @@ const DEFAULT_IDE_SETTINGS = {
     thinkMode:        false,
     benchmarkText:    'แก้ไขไฟล์ apps/cortex-chat-ext/extension.js ให้เพิ่ม think mode โดยไม่แตะ package.json',
     benchmarkModels:  ['qwen3.5:2b', 'qwen3.5:4b'],
-    autoClipboardSync: true,
 };
 
 function configuredIdeDefaults() {
@@ -103,216 +60,6 @@ function configuredIdeDefaults() {
     answerTranslatePrompt: config.get('answerTranslatePrompt', DEFAULT_IDE_SETTINGS.answerTranslatePrompt),
     thinkMode: config.get('thinkMode', DEFAULT_IDE_SETTINGS.thinkMode),
   });
-}
-
-function clipboardFallbackMessage() {
-  return 'Copied to clipboard and opened chat when possible. If the IDE did not submit automatically, paste and press Enter.';
-}
-
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function getAvailableCommandSet() {
-  if (!vscode || !vscode.commands || typeof vscode.commands.getCommands !== 'function') {
-    return null;
-  }
-  try {
-    return new Set(await vscode.commands.getCommands(true));
-  } catch (_) {
-    return null;
-  }
-}
-
-function commandAvailable(available, commandId) {
-  return !!commandId && (!available || available.has(commandId));
-}
-
-async function tryCommand(commandId, args, available) {
-  if (!commandAvailable(available, commandId)) {
-    return false;
-  }
-  try {
-    await vscode.commands.executeCommand(commandId, args);
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-// Like tryCommand but bypasses the available-set check.
-// Used for open/paste/submit where the command may be registered but not
-// appear in vscode.commands.getCommands() (e.g. internal or fork-specific).
-async function tryCommandForced(commandId, args) {
-  if (!commandId || !vscode || !vscode.commands) return false;
-  try {
-    await vscode.commands.executeCommand(commandId, args);
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-async function tryTypeText(text) {
-  if (!text || !vscode || !vscode.commands) return false;
-  try {
-    await vscode.commands.executeCommand('type', { text });
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-async function pressEnterKey() {
-  if (process.platform === 'darwin') {
-    try {
-      await new Promise((resolve, reject) => {
-        childProcess.execFile(
-          'osascript',
-          ['-e', 'tell application "System Events" to key code 36'],
-          (error) => (error ? reject(error) : resolve())
-        );
-      });
-      return true;
-    } catch (_) {
-      // fall through to command-based fallback below
-    }
-  }
-
-  if (await tryCommandForced('lineBreakInsert')) return true;
-  if (await tryTypeText('\r')) return true;
-  if (await tryTypeText('\n')) return true;
-  return false;
-}
-
-// Returns { cmd, args } pairs for IDEs that support direct fill+submit via command arg.
-function openAttemptsForIde(ideKey, query) {
-  const preset = IDE_PRESETS[ideKey] || IDE_PRESETS.vscode;
-  return (preset.attempts || []).map((attempt) => ({
-    cmd: attempt.cmd,
-    args: attempt.arg ? { [attempt.arg]: query } : undefined,
-  }));
-}
-
-// Returns commands that open/focus the chat INPUT (no query arg, just focus).
-function focusAttemptsForIde(ideKey) {
-  const cmds = [];
-  // IDE-specific focus commands first
-  if (ideKey === 'antigravity') cmds.push('antigravity.toggleChatFocus', 'antigravity.openAgent');
-  if (ideKey === 'windsurf')    cmds.push('windsurf.prioritized.chat.open', 'windsurf.prioritized.chat.openNewConversation');
-  if (ideKey === 'trae')        cmds.push('marscode.chat.open');
-  if (ideKey === 'cursor') {
-    // Cursor-specific chat focus/open commands (composer/agent UI first)
-    cmds.push(
-      'composer.startComposerPrompt',
-      'composer.newAgentChat',
-      'workbench.panel.chat.view.copilot.focus',
-      'aichat.newchataction',
-      'workbench.action.openAgentsView',
-      'workbench.action.chat.open'
-    );
-  }
-  // Universal VS Code fallbacks
-  cmds.push('workbench.action.chat.open', 'workbench.panel.chat.view.copilot.focus', 'workbench.panel.chat');
-  // Deduplicate while preserving order
-  const seen = new Set();
-  return cmds.filter((c) => !seen.has(c) && seen.add(c)).map((c) => ({ cmd: c, args: undefined }));
-}
-
-// Returns submit command ids to try in order (used with tryCommandForced).
-function submitAttemptsForIde(ideKey) {
-  const attempts = [];
-  // IDE-specific (tried first since forks may not have workbench.action.chat.*)
-  if (ideKey === 'cursor') {
-    attempts.push(
-      'composer.sendToAgent',
-      'composer.acceptComposerStep',
-      'aichat.submit',
-      'aichat.acceptInput',
-      'aichat.sendMessage',
-      'aichat.send'
-    );
-  }
-  if (ideKey === 'windsurf')    attempts.push('windsurf.chat.submit', 'windsurf.chatPanel.submit');
-  if (ideKey === 'trae')        attempts.push(
-    'workbench.action.chat.submit',
-    'workbench.action.chat.submitWithCodebase',
-    'workbench.action.chat.submitWithoutDispatching',
-    'icube.inlineChat.startChat',
-    'marscode.chat.submit',
-    'marscode.chatPanel.submit'
-  );
-  if (ideKey === 'antigravity') attempts.push('antigravity.chat.submit', 'antigravity.submitChat');
-  // VS Code standard — works in forks that kept the chat framework
-  attempts.push('workbench.action.chat.acceptInput', 'workbench.action.chat.submit');
-  return attempts;
-}
-
-function pasteAttemptsForIde() {
-  return [
-    'editor.action.clipboardPasteAction',
-    'paste',
-  ];
-}
-
-async function openChatAndSubmit(query) {
-  const ideKey = detectIdeKey();
-  const available = await getAvailableCommandSet();
-  const preset = IDE_PRESETS[ideKey] || IDE_PRESETS.custom;
-
-  // ── DIRECT PATH: VS Code Copilot & Continue.dev ────────────────────────────
-  // These IDEs accept a query arg in their open command and auto-submit it.
-  if (preset.direct) {
-    const directAttempts = openAttemptsForIde(ideKey, query);
-    for (const attempt of directAttempts) {
-      if (await tryCommand(attempt.cmd, attempt.args, available)) {
-        return true; // command filled AND submitted the query
-      }
-    }
-    // direct failed → fall through to clipboard path below
-  }
-
-  // ── CLIPBOARD PATH: all other IDEs (Cursor, Windsurf, Trae, Antigravity…) ──
-  // 1. Write query to clipboard
-  // 2. Open/focus the chat input (IDE-specific focus command)
-  // 3. Paste from clipboard into focused input
-  // 4. Submit via IDE-specific or standard command
-  let originalClipboard = '';
-  try { originalClipboard = await vscode.env.clipboard.readText(); } catch (_) {}
-
-  try {
-    await vscode.env.clipboard.writeText(query || '');
-
-    // Step 2: open and focus the chat input
-    for (const attempt of focusAttemptsForIde(ideKey)) {
-      if (await tryCommandForced(attempt.cmd, attempt.args)) break;
-    }
-    await delay(CHAT_OPEN_DELAY_MS);
-
-    // Step 3: paste into focused input
-    for (const cmd of pasteAttemptsForIde()) {
-      if (await tryCommandForced(cmd)) break;
-    }
-    await delay(CHAT_SUBMIT_DELAY_MS);
-
-    // Step 4: submit — tryCommandForced bypasses available-set check
-    for (const cmd of submitAttemptsForIde(ideKey)) {
-      if (await tryCommandForced(cmd)) return true;
-    }
-
-    // Final fallback for IDEs that submit on a real Enter press but do not
-    // expose a stable public submit command in the registry.
-    await delay(80);
-    if (await pressEnterKey()) return true;
-  } catch (_) {
-    // fall through to clipboard notice
-  } finally {
-    if (originalClipboard) {
-      setTimeout(() => vscode.env.clipboard.writeText(originalClipboard).catch(() => {}), 1200);
-    }
-  }
-
-  return false;
 }
 
 function getNonce() {
@@ -492,13 +239,10 @@ class CortexChatViewProvider {
         webviewView.webview.html = this._html(wsPath, ideKey, ideSettings, webviewView.webview.cspSource);
 
         webviewView.webview.onDidReceiveMessage(async msg => {
-            if (msg.type === 'openChat') {
-                const query = msg.query || '';
-            const sent = await openChatAndSubmit(query);
-            if (!sent) {
-              await vscode.env.clipboard.writeText(query);
-              this._post({ type: 'info', text: clipboardFallbackMessage() });
-            }
+          if (msg.type === 'copyText') {
+            const text = typeof msg.text === 'string' ? msg.text : '';
+            await vscode.env.clipboard.writeText(text);
+            this._post({ type: 'copiedText', kind: typeof msg.kind === 'string' ? msg.kind : 'text' });
             } else if (msg.type === 'saveIdeSettings') {
                 await this._context.globalState.update('cortex.ideSettings', msg.settings);
                 this._post({ type: 'ideSettingsSaved' });
@@ -552,6 +296,14 @@ class CortexChatViewProvider {
             '.primary-btn:hover{background:var(--vscode-button-hoverBackground)}',
             '.primary-btn:disabled{opacity:.45;cursor:default}',
             '.hint{font-size:10px;color:var(--vscode-descriptionForeground);text-align:center;opacity:.6}',
+            '.manual-card{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--vscode-input-border,rgba(128,128,128,.2));',
+            '  border-radius:6px;background:var(--vscode-editorWidget-background,var(--vscode-input-background))}',
+            '.manual-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+            '.manual-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:var(--vscode-descriptionForeground);opacity:.7}',
+            '.manual-actions{display:flex;gap:6px;flex-wrap:wrap}',
+            '.manual-actions .primary-btn,.manual-actions .ghost-btn{width:auto;flex:0 0 auto;padding:5px 9px}',
+            '.manual-preview{min-height:96px;font-family:var(--vscode-editor-font-family,monospace)}',
+            '.manual-meta{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.7;line-height:1.4}',
             '#queue-section{flex-shrink:0}',
             '#queue-header{display:none;align-items:center;justify-content:space-between;padding:4px 8px 2px}',
             '#queue-header.visible{display:flex}',
@@ -678,8 +430,19 @@ class CortexChatViewProvider {
             '  <div id="chat-footer">',
             '    <div id="status"></div>',
             '    <textarea id="inp" rows="3" placeholder="Describe what you need&#10;Ctrl+Enter to send"></textarea>',
-            '    <button class="primary-btn" id="btn" type="button">&#x26A1; Send to Chat</button>',
-            '    <div class="hint">Ctrl+Enter / &#x2318;+Enter to send</div>',
+            '    <button class="primary-btn" id="btn" type="button">&#x26A1; Prepare Prompt</button>',
+            '    <div class="manual-card">',
+            '      <div class="manual-head">',
+            '        <span class="manual-label">Translated Prompt</span>',
+            '        <div class="manual-actions">',
+            '          <button class="ghost-btn" id="copy-original-btn" type="button">Copy Original</button>',
+            '          <button class="primary-btn" id="copy-normalized-btn" type="button">Copy Translation</button>',
+            '        </div>',
+            '      </div>',
+            '      <textarea id="normalized-preview" class="manual-preview" rows="6" readonly placeholder="Translated prompt will appear here after preparation."></textarea>',
+            '      <div id="manual-hint" class="manual-meta">Prepare a prompt, then copy it and paste it into your IDE chat manually.</div>',
+            '    </div>',
+            '    <div class="hint">Ctrl+Enter / &#x2318;+Enter to prepare</div>',
             '  </div>',
             '</div>',
             '<div id="hist-tab" class="tab-panel">',
@@ -845,11 +608,13 @@ var WS_PATH=${wsPathJs};
 var DETECTED_IDE=${detectedIdeJs};
 var IDE_SETTINGS=${ideSettingsJs};
 var SMART_CHUNK_CHAR_LIMIT=IDE_SETTINGS.chunkCharLimit||800;
-var CHAT_OPEN_DELAY_MS=220;
-var CHAT_SUBMIT_DELAY_MS=280;
 var api=acquireVsCodeApi();
 var inp=document.getElementById('inp'),btn=document.getElementById('btn');
 var st=document.getElementById('status');
+var normalizedPreview=document.getElementById('normalized-preview');
+var copyOriginalBtn=document.getElementById('copy-original-btn');
+var copyNormalizedBtn=document.getElementById('copy-normalized-btn');
+var manualHint=document.getElementById('manual-hint');
 var queueList=document.getElementById('queue-list');
 var queueHeader=document.getElementById('queue-header');
 var queueCount=document.getElementById('queue-count');
@@ -860,8 +625,8 @@ var queueItems=[];
 var pendingApi={};
 var pendingHost={};
 var statusTimer=0;
-var lastClipboardText='';
-var autoSyncInFlight=false;
+var lastPreparedOriginal='';
+var lastPreparedNormalized='';
 
 var PROVIDER_DEFAULTS={
   ollama:      {url:'http://127.0.0.1:11434', requireKey:false},
@@ -994,6 +759,28 @@ function flashStatus(message,isWarn,timeoutMs){
       }
     },timeoutMs);
   }
+}
+
+function updatePreparedPrompt(originalText, normalizedText){
+  lastPreparedOriginal=String(originalText||'').trim();
+  lastPreparedNormalized=String(normalizedText||'').trim();
+  if(normalizedPreview)normalizedPreview.value=lastPreparedNormalized;
+  if(copyOriginalBtn)copyOriginalBtn.disabled=!lastPreparedOriginal;
+  if(copyNormalizedBtn)copyNormalizedBtn.disabled=!lastPreparedNormalized;
+  if(manualHint){
+    manualHint.textContent=lastPreparedNormalized
+      ? 'Copy the translated prompt and paste it into your IDE chat manually.'
+      : 'Prepare a prompt, then copy it and paste it into your IDE chat manually.';
+  }
+}
+
+function copyPreparedPrompt(kind){
+  var text=kind==='original'?lastPreparedOriginal:lastPreparedNormalized;
+  if(!text){
+    flashStatus('Nothing to copy yet.',true,2500);
+    return;
+  }
+  api.postMessage({type:'copyText',kind:kind,text:text});
 }
 
 function apiFetch(path,opts,timeoutMs){
@@ -1344,41 +1131,6 @@ function syncHistoryItem(item, decision, opts){
   });
 }
 
-function shouldAutoSyncClipboard(item, text){
-  if(!item||!text||!IDE_SETTINGS.autoClipboardSync)return false;
-  var trimmed=String(text||'').trim();
-  if(!trimmed)return false;
-  if(trimmed.length < 12 && !/[\\n.!?]/.test(trimmed))return false;
-  var clip=normalizedComparable(trimmed);
-  if(!clip)return false;
-  if(clip===normalizedComparable(item.intent))return false;
-  if(clip===normalizedComparable(item.normalized||''))return false;
-  return true;
-}
-
-function maybeAutoSyncClipboard(text){
-  if(autoSyncInFlight)return;
-  var item=queueItems[0];
-  if(!shouldAutoSyncClipboard(item,text))return;
-  autoSyncInFlight=true;
-  syncHistoryItem(item, String(text||'').trim())
-    .then(function(r){
-      if(!r.ok)throw new Error('HTTP '+r.status);
-      return deleteQueueItem(item.id);
-    })
-    .then(function(){
-      removeCard(item.id);
-      fetchHist();
-      flashStatus('Clipboard answer auto-synced.',false,3500);
-    })
-    .catch(function(err){
-      flashStatus('Clipboard auto-sync skipped: '+err.message,true,4500);
-    })
-    .finally(function(){
-      autoSyncInFlight=false;
-    });
-}
-
 /* build queue card */
 function buildCard(item){
   var el=document.createElement('div');
@@ -1527,6 +1279,7 @@ function send(){
       var item=result.item;
       var normalized=result.normalized;
       item.normalized=normalized||'';
+      updatePreparedPrompt(t, normalized||t);
       flashStatus(normalized !== t ? 'Translated and queueing…' : 'Queueing prompt…',false,0);
       return apiFetch('/api/queue',{
         method:'POST',
@@ -1535,13 +1288,11 @@ function send(){
       }).then(function(){
         addCard(item);
         saveToHistory(item, normalized);
-        flashStatus(normalized !== t ? 'Translated and sent to IDE.' : 'Queued and sent to IDE.',false,4000);
-        api.postMessage({type:'openChat',query:normalized});
+        flashStatus(normalized !== t ? 'Translated and queued. Copy the prompt below.' : 'Prompt queued. Copy it below.',false,5000);
       }).catch(function(e){
         addCard(item);
         saveToHistory(item, normalized);
-        flashStatus('Queue backend unreachable: '+e.message,true,6000);
-        api.postMessage({type:'openChat',query:normalized});
+        flashStatus('Queue backend unreachable: '+e.message+'. Prompt is still ready to copy below.',true,6000);
       });
   }).finally(function(){if(btn)btn.disabled=false;});
 }
@@ -1550,6 +1301,8 @@ if(btn)btn.addEventListener('click',send);
 if(inp)inp.addEventListener('keydown',function(e){
   if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send();}
 });
+if(copyOriginalBtn)copyOriginalBtn.addEventListener('click',function(){ copyPreparedPrompt('original'); });
+if(copyNormalizedBtn)copyNormalizedBtn.addEventListener('click',function(){ copyPreparedPrompt('normalized'); });
 
 /* save to chat history */
 function saveToHistory(item, normalized){
@@ -1834,18 +1587,14 @@ window.addEventListener('message',function(ev){
   } else if(m.type==='ideSettingsSaved'){
     var n=document.getElementById('settings-notice');
     if(n&&n.textContent==='Saving\u2026')n.textContent='IDE settings saved.';
+  } else if(m.type==='copiedText'){
+    flashStatus((m.kind==='original'?'Original':'Translated')+' prompt copied to clipboard.',false,2500);
   } else if(m.type==='editorContextResponse'){
     var pending=pendingHost[m.requestId];
     if(!pending)return;
     delete pendingHost[m.requestId];
     clearTimeout(pending.timer);
     pending.resolve(m.context||{activeFile:'',languageId:''});
-  } else if(m.type==='clipboardChanged'){
-    var nextText=String(m.text||'');
-    if(nextText && nextText!==lastClipboardText){
-      lastClipboardText=nextText;
-      maybeAutoSyncClipboard(nextText);
-    }
   }
 });
 
@@ -1865,6 +1614,7 @@ setInterval(function(){
 updateQueueVisibility();
 refreshQueue();
 flashStatus('',false,0);
+updatePreparedPrompt('','');
 if(inp)inp.focus();
 }catch(e){
 var eb=document.getElementById('_dbg');
@@ -1887,46 +1637,6 @@ console.error('[cortex-chat-webview] INIT CRASH',e);
             '</body>\n</html>'
         );
     }
-}
-
-// ── Clipboard monitor (extension host scope) ─────────────────────────────────
-function startClipboardMonitor(provider) {
-  if (!vscode || !vscode.env || typeof vscode.env.clipboard?.readText !== 'function') {
-    return { dispose() {} };
-  }
-
-  let seeded = false;
-  let lastText = '';
-  let polling = false;
-
-  const timer = setInterval(async () => {
-    if (polling) {
-      return;
-    }
-    polling = true;
-    try {
-      const text = await vscode.env.clipboard.readText();
-      if (!seeded) {
-        seeded = true;
-        lastText = text || '';
-        return;
-      }
-      if (!text || text === lastText) {
-        return;
-      }
-      lastText = text;
-      provider._post({ type: 'clipboardChanged', text });
-    } catch (_) {
-    } finally {
-      polling = false;
-    }
-  }, CLIPBOARD_POLL_MS);
-
-  return {
-    dispose() {
-      clearInterval(timer);
-    },
-  };
 }
 
 // ── Extension lifecycle ────────────────────────────────────────────────────────
@@ -1956,7 +1666,6 @@ function activate(context) {
     statusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     statusBar.show();
     context.subscriptions.push(statusBar);
-    context.subscriptions.push(startClipboardMonitor(provider));
 }
 
 function deactivate() {}
@@ -1966,7 +1675,6 @@ module.exports = {
   deactivate,
   CortexChatViewProvider,
   DEFAULT_IDE_SETTINGS,
-  IDE_PRESETS,
   detectIdeKey,
 };
 

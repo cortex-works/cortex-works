@@ -1,7 +1,7 @@
 {
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
-    "description": "Sidebar chat panel — compress any language to minimal English and inject into Copilot transparently.",
+    "description": "Sidebar chat panel — translate any language to minimal English and copy the prepared prompt into your IDE chat manually.",
     "version": "0.2.10-alpha",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
@@ -94,7 +94,7 @@
                 "cortexChat.normalizePrompt": {
                     "type": "string",
                     "default": "You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.",
-                    "description": "System prompt used for translating non-English inputs into minimal technical English for the chat panel."
+                    "description": "System prompt used for translating non-English inputs into minimal technical English before manual copy into the IDE chat."
                 },
                 "cortexChat.thinkMode": {
                     "type": "boolean",
