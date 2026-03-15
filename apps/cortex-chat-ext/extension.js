@@ -17,7 +17,7 @@ const http = require('http');
 // ─────────────────────────────────────────────────────────────────────────────
 
 const SYNC_BASE = 'http://127.0.0.1:47474';
-const DEFAULT_NORMALIZE_PROMPT = 'You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.';
+const DEFAULT_NORMALIZE_PROMPT = 'You are a faithful technical translator. Translate the following text to English. Preserve ALL content, structure, bullet points, section headings, numbered lists, code blocks, and technical details exactly. Do not summarize, compress, or omit any information. Do not add commentary. Output ONLY the translated text.';
 const DEFAULT_ANSWER_TRANSLATE_PROMPT = 'You are a precise technical translator for developer chat answers. Translate the assistant answer into {{origin_language}}. Preserve code blocks, inline code, file paths, commands, API names, identifiers, markdown structure, and technical terminology exactly when translating them would reduce correctness. Do not explain, summarize, or add commentary. Output ONLY the translated answer.';
 const LEGACY_SYNC_EXTENSION_ID = 'Hero.cortex-antigravity-bridge';
 const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
@@ -1681,7 +1681,15 @@ if(_autoTuneBtn)_autoTuneBtn.addEventListener('click',function(){
   var notice=document.getElementById('auto-tune-notice');
   if(notice){notice.textContent='Probing model…';notice.className='settings-hint';}
   _autoTuneBtn.disabled=true;
-  apiFetch('/api/inference/probe')
+  apiFetch('/api/inference/probe',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      model:getModelValue()||undefined,
+      url:((document.getElementById('s-url')||{}).value||'').trim()||undefined,
+      provider:((document.getElementById('s-provider')||{}).value||'').trim()||undefined
+    })
+  })
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(function(d){
       var chunkEl=document.getElementById('s-chunk-limit');

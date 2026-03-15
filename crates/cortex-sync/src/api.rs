@@ -1337,14 +1337,26 @@ async fn handle_list_inference_models() -> impl IntoResponse {
     Json(serde_json::json!({ "ok": false, "error": "Unexpected error", "models": [] })).into_response()
 }
 
-/// GET /api/inference/probe — query running model for context window size and
+#[derive(Deserialize, Default)]
+struct ProbeOverride {
+    model: Option<String>,
+    url: Option<String>,
+    provider: Option<String>,
+}
+
+/// POST /api/inference/probe — query running model for context window size and
 /// return auto-tuned chunking recommendations.
-async fn handle_inference_probe() -> impl IntoResponse {
-    let settings = load_inference_settings();
-    let provider = settings.provider.trim().to_ascii_lowercase();
+/// Accepts optional JSON body { model?, url?, provider? } to override saved settings.
+async fn handle_inference_probe(body: Option<Json<ProbeOverride>>) -> impl IntoResponse {
+    let saved = load_inference_settings();
+    let ov = body.map(|b| b.0).unwrap_or_default();
+    let model = ov.model.as_deref().filter(|s| !s.is_empty()).unwrap_or(&saved.model);
+    let url   = ov.url.as_deref().filter(|s| !s.is_empty()).unwrap_or(&saved.url);
+    let prov  = ov.provider.as_deref().filter(|s| !s.is_empty()).unwrap_or(&saved.provider);
+    let provider = prov.trim().to_ascii_lowercase();
 
     if provider == "ollama" {
-        let base = settings.url.trim().trim_end_matches('/');
+        let base = url.trim().trim_end_matches('/');
         // Strip /api/chat suffix if present so we can reach /api/show
         let ollama_base = if let Some(b) = base.strip_suffix("/api/chat") { b } else { base };
         let show_url = format!("{ollama_base}/api/show");
@@ -1354,7 +1366,7 @@ async fn handle_inference_probe() -> impl IntoResponse {
             .unwrap_or_else(|_| reqwest::Client::new());
         if let Ok(resp) = client
             .post(&show_url)
-            .json(&serde_json::json!({ "name": settings.model }))
+            .json(&serde_json::json!({ "name": model }))
             .send()
             .await
         {
@@ -1371,8 +1383,8 @@ async fn handle_inference_probe() -> impl IntoResponse {
                         "context_length": ctx,
                         "suggested_chunk_chars": chunk_chars,
                         "suggested_max_output_tokens": max_output,
-                        "model": settings.model,
-                        "provider": settings.provider,
+                        "model": model,
+                        "provider": prov,
                     }))
                     .into_response();
                 }
@@ -1386,8 +1398,8 @@ async fn handle_inference_probe() -> impl IntoResponse {
         "context_length": 8192,
         "suggested_chunk_chars": 600,
         "suggested_max_output_tokens": 1024,
-        "model": settings.model,
-        "provider": settings.provider,
+        "model": model,
+        "provider": prov,
         "note": "Could not probe model; using conservative defaults"
     }))
     .into_response()
@@ -2115,7 +2127,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/inference/settings", get(handle_get_inference_settings))
         .route("/api/inference/settings", post(handle_set_inference_settings))
         .route("/api/inference/models", get(handle_list_inference_models))
-        .route("/api/inference/probe", get(handle_inference_probe))
+        .route("/api/inference/probe", post(handle_inference_probe))
         .route("/api/chat/normalize", post(handle_normalize_prompt))
         .route("/api/chat/benchmark", post(handle_normalize_benchmark))
         // ── Chat History ─────────────────────────────────────────────
