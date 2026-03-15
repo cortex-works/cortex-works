@@ -573,6 +573,8 @@ class CortexChatViewProvider {
             '.benchmark-title{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:700}',
             '.benchmark-meta{font-size:10px;color:var(--vscode-descriptionForeground);opacity:.75;display:flex;flex-wrap:wrap;gap:8px}',
             '.benchmark-output{font-size:11px;line-height:1.4;font-family:var(--vscode-editor-font-family,monospace);white-space:pre-wrap;word-break:break-word}',
+            '.hint-error{font-size:9px;color:var(--vscode-errorForeground,#f87171);line-height:1.3}',
+            '.ghost-btn:disabled{opacity:.4;cursor:not-allowed;pointer-events:none}',
         ].join('\n');
 
         const BODY = [
@@ -622,23 +624,38 @@ class CortexChatViewProvider {
             '    <div class="settings-group">',
             '      <label class="settings-label" for="s-provider">Provider</label>',
             '      <select id="s-provider" class="settings-select">',
-            '        <option value="ollama">Ollama</option>',
-            '        <option value="lmstudio">LM Studio</option>',
+            '        <option value="ollama">Ollama (Local)</option>',
+            '        <option value="lmstudio">LM Studio (Local)</option>',
+            '        <option value="jan">Jan (Local)</option>',
+            '        <option value="gpt4all">GPT4All (Local)</option>',
+            '        <option value="llamafile">Llamafile (Local)</option>',
             '        <option value="openai">OpenAI</option>',
+            '        <option value="anthropic">Anthropic</option>',
+            '        <option value="groq">Groq</option>',
+            '        <option value="openrouter">OpenRouter</option>',
+            '        <option value="custom">Custom</option>',
             '      </select>',
             '    </div>',
             '    <div class="settings-group">',
             '      <label class="settings-label" for="s-url">Base URL</label>',
             '      <input id="s-url" class="settings-input" type="text" placeholder="http://127.0.0.1:11434" />',
-            '      <p class="settings-hint">Inference server root URL.</p>',
+            '      <p class="settings-hint" id="s-url-hint">Auto-filled when you change provider above.</p>',
             '    </div>',
-            '    <div class="settings-group">',
+            '    <div class="settings-group" id="s-apikey-group">',
             '      <label class="settings-label" for="s-apikey">API Key</label>',
             '      <input id="s-apikey" class="settings-input" type="password" placeholder="sk-... (leave blank for local)" />',
+            '      <p class="settings-hint" id="s-apikey-hint">Leave blank for local providers.</p>',
             '    </div>',
             '    <div class="settings-group">',
-            '      <label class="settings-label" for="s-model">Model ID</label>',
-            '      <input id="s-model" class="settings-input" type="text" placeholder="llama3 / gpt-4o / qwen3:1.7b" />',
+            '      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px">',
+            '        <label class="settings-label" for="s-model-select" style="margin:0">Model</label>',
+            '        <button id="s-model-refresh-btn" class="ghost-btn" type="button" style="padding:2px 8px;font-size:10px" title="Fetch available models from provider">&#x21BB; Refresh</button>',
+            '      </div>',
+            '      <select id="s-model-select" class="settings-select">',
+            '        <option value="__custom__">— click Refresh to load models —</option>',
+            '      </select>',
+            '      <input id="s-model-custom" class="settings-input" type="text" placeholder="e.g. qwen3:1.7b" style="margin-top:5px" />',
+            '      <p class="settings-hint" id="s-model-notice">Select from list or type a model ID manually.</p>',
             '    </div>',
             '    <div class="settings-section-title" style="margin-top:6px">Translation</div>',
             '    <div class="settings-group">',
@@ -763,6 +780,91 @@ var pendingHost={};
 var statusTimer=0;
 var lastClipboardText='';
 var autoSyncInFlight=false;
+
+var PROVIDER_DEFAULTS={
+  ollama:      {url:'http://127.0.0.1:11434', requireKey:false},
+  lmstudio:    {url:'http://127.0.0.1:1234',  requireKey:false},
+  jan:         {url:'http://127.0.0.1:1337',  requireKey:false},
+  gpt4all:     {url:'http://localhost:4891',  requireKey:false},
+  llamafile:   {url:'http://127.0.0.1:8080',  requireKey:false},
+  openai:      {url:'https://api.openai.com', requireKey:true},
+  anthropic:   {url:'https://api.anthropic.com', requireKey:true},
+  groq:        {url:'https://api.groq.com/openai', requireKey:true},
+  openrouter:  {url:'https://openrouter.ai/api', requireKey:false},
+  custom:      {url:'', requireKey:false}
+};
+
+function getModelValue(){
+  var sel=document.getElementById('s-model-select');
+  var inp=document.getElementById('s-model-custom');
+  if(sel&&sel.value&&sel.value!=='__custom__')return sel.value;
+  return inp?inp.value.trim():'';
+}
+
+function setModelValue(model){
+  var sel=document.getElementById('s-model-select');
+  var inp=document.getElementById('s-model-custom');
+  if(!sel)return;
+  var found=false;
+  for(var i=0;i<sel.options.length;i++){
+    if(sel.options[i].value===model&&model&&model!=='__custom__'){found=true;break;}
+  }
+  if(found){
+    sel.value=model;
+    if(inp)inp.style.display='none';
+  }else{
+    sel.value='__custom__';
+    if(inp){inp.style.display='';inp.value=model||'';}
+  }
+}
+
+function fetchModels(pendingModel){
+  var sel=document.getElementById('s-model-select');
+  var notice=document.getElementById('s-model-notice');
+  var btn=document.getElementById('s-model-refresh-btn');
+  if(!sel)return;
+  var current=pendingModel!=null?pendingModel:getModelValue();
+  if(btn)btn.disabled=true;
+  if(notice){notice.textContent='Fetching models\u2026';notice.className='settings-hint';}
+  apiFetch('/api/inference/models')
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(d){
+      if(!d.ok||!d.models||!d.models.length)throw new Error(d.error||'No models returned');
+      sel.innerHTML='';
+      d.models.forEach(function(m){
+        var o=document.createElement('option');o.value=m;o.textContent=m;sel.appendChild(o);
+      });
+      var co=document.createElement('option');co.value='__custom__';co.textContent='\u270F Enter model ID manually\u2026';sel.appendChild(co);
+      setModelValue(current);
+      if(notice){notice.textContent=d.models.length+' models loaded';notice.className='settings-hint';}
+    })
+    .catch(function(e){
+      if(!sel.querySelector('option[value="__custom__"]')){
+        var co=document.createElement('option');co.value='__custom__';co.textContent='\u270F Enter model ID manually\u2026';sel.appendChild(co);
+      }
+      sel.value='__custom__';
+      var inp=document.getElementById('s-model-custom');
+      if(inp){inp.style.display='';if(current)inp.value=current;}
+      if(notice){notice.textContent='Could not load models: '+e.message;notice.className='hint-error';}
+    })
+    .finally(function(){if(btn)btn.disabled=false;});
+}
+
+function onProviderChange(auto){
+  var sel=document.getElementById('s-provider');
+  var urlEl=document.getElementById('s-url');
+  var keyHint=document.getElementById('s-apikey-hint');
+  if(!sel)return;
+  var p=sel.value;
+  var def=PROVIDER_DEFAULTS[p]||PROVIDER_DEFAULTS.custom;
+  if(urlEl){
+    var cur=urlEl.value.trim();
+    var isDefault=Object.keys(PROVIDER_DEFAULTS).some(function(k){return PROVIDER_DEFAULTS[k].url&&PROVIDER_DEFAULTS[k].url===cur;});
+    if(!cur||isDefault)urlEl.value=def.url;
+  }
+  if(keyHint)keyHint.textContent=def.requireKey?'Required for this provider.':'Leave blank for local providers.';
+  if(!auto)fetchModels(null);
+}
 
 function reportWebviewError(prefix, error){
   var message=prefix+(error&&error.message?': '+error.message:'');
@@ -1034,7 +1136,7 @@ function renderBenchmarkModels(){
   if(!list)return;
   var models=Array.isArray(IDE_SETTINGS.benchmarkModels)?IDE_SETTINGS.benchmarkModels.slice():[];
   if(!models.length){
-    models=(document.getElementById('s-model')&&document.getElementById('s-model').value.trim())?[document.getElementById('s-model').value.trim()]:[''];
+    models=[getModelValue()?getModelValue():''];
   }
   list.innerHTML='';
   models.forEach(function(model,index){
@@ -1498,10 +1600,17 @@ function fetchSettings(){
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(function(s){
       setVal('s-provider',s.provider);setVal('s-url',s.url);
-      setVal('s-apikey',s.api_key);setVal('s-model',s.model);
+      setVal('s-apikey',s.api_key);
+      // update apikey hint based on provider
+      var keyHint=document.getElementById('s-apikey-hint');
+      var def=PROVIDER_DEFAULTS[s.provider]||PROVIDER_DEFAULTS.custom;
+      if(keyHint)keyHint.textContent=def.requireKey?'Required for this provider.':'Leave blank for local providers.';
+      // fetch models then select current model
+      fetchModels(s.model);
     })
     .catch(function(e){
       if(n)n.textContent='Warning: could not load inference settings: '+e.message;
+      fetchModels(null);
     });
 }
 
@@ -1513,7 +1622,7 @@ if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
     provider:gv('s-provider'),
     url:gv('s-url').trim(),
     api_key:gv('s-apikey'),
-    model:gv('s-model').trim()
+    model:getModelValue()
   };
   var idePayload={
     normalizeMode:gv('s-normalize'),
@@ -1570,7 +1679,7 @@ if(_runBenchmarkBtn)_runBenchmarkBtn.addEventListener('click',runBenchmark);
 var _autoTuneBtn=document.getElementById('auto-tune-btn');
 if(_autoTuneBtn)_autoTuneBtn.addEventListener('click',function(){
   var notice=document.getElementById('auto-tune-notice');
-  if(notice)notice.textContent='Probing model…';
+  if(notice){notice.textContent='Probing model…';notice.className='settings-hint';}
   _autoTuneBtn.disabled=true;
   apiFetch('/api/inference/probe')
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
@@ -1583,15 +1692,30 @@ if(_autoTuneBtn)_autoTuneBtn.addEventListener('click',function(){
         timeoutEl.value=String(Math.min(suggestedTimeout,120));
       }
       var msg=d.note||(d.model+' • ctx '+d.context_length+' tokens → chunk '+d.suggested_chunk_chars+' chars');
-      if(notice)notice.textContent=msg;
+      if(notice){notice.textContent=msg;notice.className='settings-hint';}
     })
     .catch(function(e){
-      if(notice)notice.textContent='Probe failed: '+e.message+'. Using defaults.';
+      if(notice){notice.textContent='Probe failed: '+e.message+'. Using defaults.';notice.className='hint-error';}
     })
     .finally(function(){
       _autoTuneBtn.disabled=false;
     });
 });
+
+/* provider change — auto-fill URL + fetch model list */
+var _providerSel=document.getElementById('s-provider');
+if(_providerSel)_providerSel.addEventListener('change',function(){onProviderChange(false);});
+
+/* model select change — show/hide custom input */
+var _modelSel=document.getElementById('s-model-select');
+if(_modelSel)_modelSel.addEventListener('change',function(){
+  var inp=document.getElementById('s-model-custom');
+  if(inp)inp.style.display=(this.value==='__custom__')?'':'none';
+});
+
+/* model refresh button */
+var _modelRefreshBtn=document.getElementById('s-model-refresh-btn');
+if(_modelRefreshBtn)_modelRefreshBtn.addEventListener('click',function(){fetchModels(getModelValue());});
 
 /* extension -> webview messages */
 window.addEventListener('message',function(ev){

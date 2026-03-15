@@ -1223,6 +1223,120 @@ fn extract_context_length(val: &serde_json::Value) -> Option<u64> {
     None
 }
 
+/// GET /api/inference/models — fetch available models from configured provider.
+/// Supports Ollama (/api/tags), OpenAI-compatible (/v1/models), and Anthropic (hardcoded).
+async fn handle_list_inference_models() -> impl IntoResponse {
+    let settings = load_inference_settings();
+    let provider = settings.provider.trim().to_ascii_lowercase();
+
+    // Anthropic: no public model listing API, return known models
+    if provider == "anthropic" {
+        return Json(serde_json::json!({
+            "ok": true,
+            "provider": settings.provider,
+            "models": [
+                "claude-opus-4-5",
+                "claude-sonnet-4-5",
+                "claude-3-7-sonnet-20250219",
+                "claude-3-5-haiku-20241022",
+                "claude-3-5-sonnet-20241022",
+                "claude-3-opus-20240229",
+            ]
+        }))
+        .into_response();
+    }
+
+    let base = settings.url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Json(serde_json::json!({
+            "ok": false,
+            "error": "No URL configured. Set Base URL in Settings first.",
+            "models": []
+        }))
+        .into_response();
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    if provider == "ollama" {
+        let ollama_base = base.strip_suffix("/api/chat").unwrap_or(base);
+        let tags_url = format!("{ollama_base}/api/tags");
+        match client.get(&tags_url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    let models: Vec<String> = val
+                        .get("models")
+                        .and_then(|m| m.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|m| {
+                                    m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return Json(serde_json::json!({ "ok": true, "provider": settings.provider, "models": models }))
+                        .into_response();
+                }
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                return Json(serde_json::json!({ "ok": false, "error": format!("HTTP {status}"), "models": [] }))
+                    .into_response();
+            }
+            Err(e) => {
+                return Json(serde_json::json!({ "ok": false, "error": format!("Connection failed: {e}"), "models": [] }))
+                    .into_response();
+            }
+        }
+    }
+
+    // OpenAI-compatible (lmstudio, jan, gpt4all, llamafile, openai, groq, openrouter, custom)
+    let v1_base = if base.ends_with("/v1") || base.contains("/v1/") {
+        base.to_string()
+    } else {
+        format!("{base}/v1")
+    };
+    let models_url = format!("{v1_base}/models");
+    let mut req = client.get(&models_url).header("Accept", "application/json");
+    if !settings.api_key.trim().is_empty() {
+        req = req.bearer_auth(settings.api_key.trim());
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                let models: Vec<String> = val
+                    .get("data")
+                    .and_then(|d| d.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                m.get("id").and_then(|id| id.as_str()).map(|s| s.to_string())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return Json(serde_json::json!({ "ok": true, "provider": settings.provider, "models": models }))
+                    .into_response();
+            }
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            return Json(serde_json::json!({ "ok": false, "error": format!("HTTP {status}"), "models": [] }))
+                .into_response();
+        }
+        Err(e) => {
+            return Json(serde_json::json!({ "ok": false, "error": format!("Connection failed: {e}"), "models": [] }))
+                .into_response();
+        }
+    }
+
+    Json(serde_json::json!({ "ok": false, "error": "Unexpected error", "models": [] })).into_response()
+}
+
 /// GET /api/inference/probe — query running model for context window size and
 /// return auto-tuned chunking recommendations.
 async fn handle_inference_probe() -> impl IntoResponse {
@@ -2000,6 +2114,7 @@ pub fn build_router(state: AppState) -> Router {
         // ── Inference Settings (IDE extension thin-client) ──────────
         .route("/api/inference/settings", get(handle_get_inference_settings))
         .route("/api/inference/settings", post(handle_set_inference_settings))
+        .route("/api/inference/models", get(handle_list_inference_models))
         .route("/api/inference/probe", get(handle_inference_probe))
         .route("/api/chat/normalize", post(handle_normalize_prompt))
         .route("/api/chat/benchmark", post(handle_normalize_benchmark))
