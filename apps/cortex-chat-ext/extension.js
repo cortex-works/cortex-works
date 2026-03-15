@@ -75,6 +75,7 @@ const DEFAULT_IDE_SETTINGS = {
     normalizeMode:    'auto',      // 'auto' | 'always' | 'off'
     normalizeTimeout: 30,          // seconds
     normalizePrompt:  DEFAULT_NORMALIZE_PROMPT,
+    chunkCharLimit:   800,         // chars per chunk (auto-tuned by probe)
   originLanguage:   'auto',
   translateAnswer:  true,
   answerTranslatePrompt: DEFAULT_ANSWER_TRANSLATE_PROMPT,
@@ -655,6 +656,14 @@ class CortexChatViewProvider {
             '      <p class="settings-hint">Wait longer for slower local models.</p>',
             '    </div>',
             '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-chunk-limit">Chunk Size (chars)</label>',
+            '      <div class="settings-inline-actions">',
+            '        <input id="s-chunk-limit" class="settings-input" type="number" min="200" max="16000" placeholder="800" style="flex:1" />',
+            '        <button id="auto-tune-btn" class="ghost-btn" type="button" title="Probe model context window and auto-set chunk size">&#x1F916; Auto Tune</button>',
+            '      </div>',
+            '      <p class="settings-hint" id="auto-tune-notice">Max chars per translation chunk. Auto Tune sets this from model context window.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
             '      <label class="settings-label" for="s-origin-language">Origin Prompt Language</label>',
             '      <select id="s-origin-language" class="settings-select">',
             '        <option value="auto">Auto detect from prompt</option>',
@@ -736,7 +745,7 @@ var SYNC_BASE=${syncBaseJs};
 var WS_PATH=${wsPathJs};
 var DETECTED_IDE=${detectedIdeJs};
 var IDE_SETTINGS=${ideSettingsJs};
-var SMART_CHUNK_CHAR_LIMIT=300;
+var SMART_CHUNK_CHAR_LIMIT=IDE_SETTINGS.chunkCharLimit||800;
 var CHAT_OPEN_DELAY_MS=220;
 var CHAT_SUBMIT_DELAY_MS=280;
 var api=acquireVsCodeApi();
@@ -992,9 +1001,8 @@ function normalizePrompt(text){
     });
   });
   return chain.then(function(){
-    var merged=results.join(' ');
-    flashStatus('Condensing merged translation…',false,0);
-    return normalizePromptSingle(merged).catch(function(){ return merged; });
+    // Join chunks directly — no second compress pass (would lose content)
+    return results.join(' ');
   });
 }
 
@@ -1471,6 +1479,7 @@ function setVal(id,v){var el=document.getElementById(id);if(el&&v!=null)el.value
 function populateIdeFields(s){
   setVal('s-normalize',  s.normalizeMode||'auto');
   setVal('s-norm-timeout',s.normalizeTimeout||30);
+  setVal('s-chunk-limit', s.chunkCharLimit||800);
   setVal('s-origin-language', s.originLanguage||'auto');
   setVal('s-norm-prompt', s.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
   setVal('s-answer-translate', s.translateAnswer===false?'false':'true');
@@ -1509,6 +1518,7 @@ if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
   var idePayload={
     normalizeMode:gv('s-normalize'),
     normalizeTimeout:parseInt(gv('s-norm-timeout'),10)||30,
+    chunkCharLimit:parseInt(gv('s-chunk-limit'),10)||800,
     originLanguage:gv('s-origin-language')||'auto',
     normalizePrompt:gv('s-norm-prompt').trim()||DEFAULT_NORMALIZE_PROMPT,
     translateAnswer:gv('s-answer-translate')==='true',
@@ -1555,6 +1565,33 @@ if(_addBenchmarkModelBtn)_addBenchmarkModelBtn.addEventListener('click',function
 
 var _runBenchmarkBtn=document.getElementById('run-benchmark-btn');
 if(_runBenchmarkBtn)_runBenchmarkBtn.addEventListener('click',runBenchmark);
+
+/* Auto Tune button — probe model context window and fill chunk size */
+var _autoTuneBtn=document.getElementById('auto-tune-btn');
+if(_autoTuneBtn)_autoTuneBtn.addEventListener('click',function(){
+  var notice=document.getElementById('auto-tune-notice');
+  if(notice)notice.textContent='Probing model…';
+  _autoTuneBtn.disabled=true;
+  apiFetch('/api/inference/probe')
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(d){
+      var chunkEl=document.getElementById('s-chunk-limit');
+      if(chunkEl)chunkEl.value=String(d.suggested_chunk_chars||800);
+      var timeoutEl=document.getElementById('s-norm-timeout');
+      if(timeoutEl){
+        var suggestedTimeout=Math.max(30,Math.round((d.context_length||8192)/1000)*5);
+        timeoutEl.value=String(Math.min(suggestedTimeout,120));
+      }
+      var msg=d.note||(d.model+' • ctx '+d.context_length+' tokens → chunk '+d.suggested_chunk_chars+' chars');
+      if(notice)notice.textContent=msg;
+    })
+    .catch(function(e){
+      if(notice)notice.textContent='Probe failed: '+e.message+'. Using defaults.';
+    })
+    .finally(function(){
+      _autoTuneBtn.disabled=false;
+    });
+});
 
 /* extension -> webview messages */
 window.addEventListener('message',function(ev){

@@ -1197,6 +1197,88 @@ async fn handle_set_inference_settings(Json(payload): Json<InferenceSettings>) -
     }
 }
 
+// ── helper: extract context_length from an Ollama /api/show response ──────────
+fn extract_context_length(val: &serde_json::Value) -> Option<u64> {
+    // model_info keys look like "llama.context_length", "qwen2.context_length", etc.
+    if let Some(model_info) = val.get("model_info").and_then(|v| v.as_object()) {
+        for (key, v) in model_info {
+            if key.ends_with(".context_length") {
+                if let Some(n) = v.as_u64() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    // Fall back to "parameters" text block: "num_ctx 8192"
+    if let Some(params) = val.get("parameters").and_then(|v| v.as_str()) {
+        for line in params.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("num_ctx") {
+                if let Some(n) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// GET /api/inference/probe — query running model for context window size and
+/// return auto-tuned chunking recommendations.
+async fn handle_inference_probe() -> impl IntoResponse {
+    let settings = load_inference_settings();
+    let provider = settings.provider.trim().to_ascii_lowercase();
+
+    if provider == "ollama" {
+        let base = settings.url.trim().trim_end_matches('/');
+        // Strip /api/chat suffix if present so we can reach /api/show
+        let ollama_base = if let Some(b) = base.strip_suffix("/api/chat") { b } else { base };
+        let show_url = format!("{ollama_base}/api/show");
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        if let Ok(resp) = client
+            .post(&show_url)
+            .json(&serde_json::json!({ "name": settings.model }))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    let ctx = extract_context_length(&val).unwrap_or(8192);
+                    // chunk chars: 20% of ctx window ÷ 3 tokens-per-Thai-char, clamped
+                    let chunk_chars = ((ctx as f64 * 0.20) / 3.0) as u64;
+                    let chunk_chars = chunk_chars.clamp(400, 8000);
+                    // max output: half the context, clamped to avoid runaway
+                    let max_output = (ctx / 2).clamp(512, 4096);
+                    return Json(serde_json::json!({
+                        "ok": true,
+                        "context_length": ctx,
+                        "suggested_chunk_chars": chunk_chars,
+                        "suggested_max_output_tokens": max_output,
+                        "model": settings.model,
+                        "provider": settings.provider,
+                    }))
+                    .into_response();
+                }
+            }
+        }
+    }
+
+    // Non-Ollama or probe failed — return sensible defaults
+    Json(serde_json::json!({
+        "ok": true,
+        "context_length": 8192,
+        "suggested_chunk_chars": 600,
+        "suggested_max_output_tokens": 1024,
+        "model": settings.model,
+        "provider": settings.provider,
+        "note": "Could not probe model; using conservative defaults"
+    }))
+    .into_response()
+}
+
 fn resolve_inference_endpoint(settings: &InferenceSettings) -> Option<String> {
     let base = settings.url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -1297,6 +1379,10 @@ async fn normalize_prompt_via_inference(
     let provider = settings.provider.trim().to_ascii_lowercase();
     let temperature = deterministic_temperature();
 
+    // Scale output budget to input size: Thai/CJK text uses ~3 subword tokens per char.
+    // Clamp between 256 (minimum reasonable output) and 4096 (avoid runaway).
+    let estimated_output_tokens = ((text.len() as u64).saturating_mul(3)).clamp(256, 4096);
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_seconds))
         .build()
@@ -1312,7 +1398,7 @@ async fn normalize_prompt_via_inference(
             "stream": false,
             "options": {
                 "temperature": temperature,
-                "num_predict": if think_mode { 256 } else { 128 }
+                "num_predict": estimated_output_tokens
             }
         })
     } else {
@@ -1323,7 +1409,7 @@ async fn normalize_prompt_via_inference(
                 { "role": "user", "content": text }
             ],
             "temperature": temperature,
-            "max_tokens": 512
+            "max_tokens": estimated_output_tokens
         })
     };
 
@@ -1914,6 +2000,7 @@ pub fn build_router(state: AppState) -> Router {
         // ── Inference Settings (IDE extension thin-client) ──────────
         .route("/api/inference/settings", get(handle_get_inference_settings))
         .route("/api/inference/settings", post(handle_set_inference_settings))
+        .route("/api/inference/probe", get(handle_inference_probe))
         .route("/api/chat/normalize", post(handle_normalize_prompt))
         .route("/api/chat/benchmark", post(handle_normalize_benchmark))
         // ── Chat History ─────────────────────────────────────────────
