@@ -736,6 +736,9 @@ var SYNC_BASE=${syncBaseJs};
 var WS_PATH=${wsPathJs};
 var DETECTED_IDE=${detectedIdeJs};
 var IDE_SETTINGS=${ideSettingsJs};
+var SMART_CHUNK_CHAR_LIMIT=300;
+var CHAT_OPEN_DELAY_MS=220;
+var CHAT_SUBMIT_DELAY_MS=280;
 var api=acquireVsCodeApi();
 var inp=document.getElementById('inp'),btn=document.getElementById('btn');
 var st=document.getElementById('status');
@@ -756,45 +759,6 @@ function reportWebviewError(prefix, error){
   var message=prefix+(error&&error.message?': '+error.message:'');
   flashStatus(message,true,6000);
   try{api.postMessage({type:'webviewError',text:message,stack:error&&error.stack?String(error.stack):''});}catch(_){ }
-}
-
-function startClipboardMonitor(provider) {
-  if (!vscode || !vscode.env || typeof vscode.env.clipboard?.readText !== 'function') {
-    return { dispose() {} };
-  }
-
-  let seeded = false;
-  let lastText = '';
-  let polling = false;
-
-  const timer = setInterval(async () => {
-    if (polling) {
-      return;
-    }
-    polling = true;
-    try {
-      const text = await vscode.env.clipboard.readText();
-      if (!seeded) {
-        seeded = true;
-        lastText = text || '';
-        return;
-      }
-      if (!text || text === lastText) {
-        return;
-      }
-      lastText = text;
-      provider._post({ type: 'clipboardChanged', text });
-    } catch (_) {
-    } finally {
-      polling = false;
-    }
-  }, CLIPBOARD_POLL_MS);
-
-  return {
-    dispose() {
-      clearInterval(timer);
-    },
-  };
 }
 
 window.addEventListener('error',function(ev){
@@ -1672,6 +1636,46 @@ console.error('[cortex-chat-webview] INIT CRASH',e);
             '</body>\n</html>'
         );
     }
+}
+
+// ── Clipboard monitor (extension host scope) ─────────────────────────────────
+function startClipboardMonitor(provider) {
+  if (!vscode || !vscode.env || typeof vscode.env.clipboard?.readText !== 'function') {
+    return { dispose() {} };
+  }
+
+  let seeded = false;
+  let lastText = '';
+  let polling = false;
+
+  const timer = setInterval(async () => {
+    if (polling) {
+      return;
+    }
+    polling = true;
+    try {
+      const text = await vscode.env.clipboard.readText();
+      if (!seeded) {
+        seeded = true;
+        lastText = text || '';
+        return;
+      }
+      if (!text || text === lastText) {
+        return;
+      }
+      lastText = text;
+      provider._post({ type: 'clipboardChanged', text });
+    } catch (_) {
+    } finally {
+      polling = false;
+    }
+  }, CLIPBOARD_POLL_MS);
+
+  return {
+    dispose() {
+      clearInterval(timer);
+    },
+  };
 }
 
 // ── Extension lifecycle ────────────────────────────────────────────────────────
