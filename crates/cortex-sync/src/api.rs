@@ -289,6 +289,8 @@ pub struct PendingQueueItem {
     pub project_path: String,
     pub active_file: String,
     pub language_id: String,
+    #[serde(default)]
+    pub origin_language: String,
     pub timestamp_ms: i64,
     pub decision: String,
     #[serde(default)]
@@ -310,6 +312,8 @@ pub struct ChatHistoryEntry {
     pub active_file: String,
     #[serde(default)]
     pub language_id: String,
+    #[serde(default)]
+    pub origin_language: String,
     #[serde(default)]
     pub decision: String,
     #[serde(default)]

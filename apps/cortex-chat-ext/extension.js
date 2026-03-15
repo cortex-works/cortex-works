@@ -18,9 +18,13 @@ const http = require('http');
 
 const SYNC_BASE = 'http://127.0.0.1:47474';
 const DEFAULT_NORMALIZE_PROMPT = 'You are a token-compression engine. Translate to absolute minimum English keywords for a coding AI. Drop filler, politeness, pronouns, and articles. Keep tech terms exact. Output ONLY compressed text.';
+const DEFAULT_ANSWER_TRANSLATE_PROMPT = 'You are a precise technical translator for developer chat answers. Translate the assistant answer into {{origin_language}}. Preserve code blocks, inline code, file paths, commands, API names, identifiers, markdown structure, and technical terminology exactly when translating them would reduce correctness. Do not explain, summarize, or add commentary. Output ONLY the translated answer.';
 const LEGACY_SYNC_EXTENSION_ID = 'Hero.cortex-antigravity-bridge';
 const LEGACY_SYNC_REMOVAL_STATE_KEY = 'cortex.legacySyncExtensionRemovedV1';
 const CLIPBOARD_POLL_MS = 1500;
+const SMART_CHUNK_CHAR_LIMIT = 300;
+const CHAT_OPEN_DELAY_MS = 220;
+const CHAT_SUBMIT_DELAY_MS = 280;
 
 // ── IDE presets — ordered list of command attempts per IDE ──────────────────────
 // Each entry is an array of { cmd, arg } tried in order until one succeeds.
@@ -71,6 +75,9 @@ const DEFAULT_IDE_SETTINGS = {
     normalizeMode:    'auto',      // 'auto' | 'always' | 'off'
     normalizeTimeout: 30,          // seconds
     normalizePrompt:  DEFAULT_NORMALIZE_PROMPT,
+  originLanguage:   'auto',
+  translateAnswer:  true,
+  answerTranslatePrompt: DEFAULT_ANSWER_TRANSLATE_PROMPT,
     thinkMode:        false,
     benchmarkText:    'แก้ไขไฟล์ apps/cortex-chat-ext/extension.js ให้เพิ่ม think mode โดยไม่แตะ package.json',
     benchmarkModels:  ['qwen3.5:2b', 'qwen3.5:4b'],
@@ -84,12 +91,145 @@ function configuredIdeDefaults() {
   const config = vscode.workspace.getConfiguration('cortexChat');
   return Object.assign({}, DEFAULT_IDE_SETTINGS, {
     normalizePrompt: config.get('normalizePrompt', DEFAULT_IDE_SETTINGS.normalizePrompt),
+    originLanguage: config.get('originLanguage', DEFAULT_IDE_SETTINGS.originLanguage),
+    translateAnswer: config.get('translateAnswer', DEFAULT_IDE_SETTINGS.translateAnswer),
+    answerTranslatePrompt: config.get('answerTranslatePrompt', DEFAULT_IDE_SETTINGS.answerTranslatePrompt),
     thinkMode: config.get('thinkMode', DEFAULT_IDE_SETTINGS.thinkMode),
   });
 }
 
 function clipboardFallbackMessage() {
-  return 'Copied to clipboard — paste into the agent chat.';
+  return 'Copied to clipboard and opened chat when possible. If the IDE did not submit automatically, paste and press Enter.';
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function getAvailableCommandSet() {
+  if (!vscode || !vscode.commands || typeof vscode.commands.getCommands !== 'function') {
+    return null;
+  }
+  try {
+    return new Set(await vscode.commands.getCommands(true));
+  } catch (_) {
+    return null;
+  }
+}
+
+function commandAvailable(available, commandId) {
+  return !!commandId && (!available || available.has(commandId));
+}
+
+async function tryCommand(commandId, args, available) {
+  if (!commandAvailable(available, commandId)) {
+    return false;
+  }
+  try {
+    await vscode.commands.executeCommand(commandId, args);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function openAttemptsForIde(ideKey, query) {
+  const preset = IDE_PRESETS[ideKey] || IDE_PRESETS.vscode;
+  const attempts = (preset.attempts || []).map((attempt) => ({
+    cmd: attempt.cmd,
+    args: attempt.arg ? { [attempt.arg]: query } : undefined,
+  }));
+  if (!attempts.some((attempt) => attempt.cmd === 'workbench.action.chat.open')) {
+    attempts.push({ cmd: 'workbench.action.chat.open', args: { query } });
+  }
+  return attempts;
+}
+
+function focusAttemptsForIde(ideKey) {
+  return openAttemptsForIde(ideKey, '').map((attempt) => ({ cmd: attempt.cmd, args: undefined }));
+}
+
+function submitAttemptsForIde(ideKey) {
+  const attempts = [
+    'workbench.action.chat.acceptInput',
+    'workbench.action.chat.submit',
+  ];
+  if (ideKey === 'cursor') attempts.unshift('aichat.submit');
+  if (ideKey === 'windsurf') attempts.unshift('windsurf.chat.submit');
+  if (ideKey === 'trae') attempts.unshift('marscode.chat.submit');
+  return attempts;
+}
+
+function pasteAttemptsForIde() {
+  return [
+    'editor.action.clipboardPasteAction',
+    'paste',
+  ];
+}
+
+async function openChatAndSubmit(query) {
+  const ideKey = detectIdeKey();
+  const available = await getAvailableCommandSet();
+  const directAttempts = openAttemptsForIde(ideKey, query);
+  let openedDirect = false;
+
+  for (const attempt of directAttempts) {
+    if (await tryCommand(attempt.cmd, attempt.args, available)) {
+      openedDirect = true;
+      break;
+    }
+  }
+
+  if (openedDirect && ideKey === 'vscode') {
+    return true;
+  }
+
+  if (openedDirect) {
+    await delay(CHAT_SUBMIT_DELAY_MS);
+    for (const commandId of submitAttemptsForIde(ideKey)) {
+      if (await tryCommand(commandId, undefined, available)) {
+        return true;
+      }
+    }
+  }
+
+  let originalClipboard = '';
+  try {
+    originalClipboard = await vscode.env.clipboard.readText();
+  } catch (_) {
+    originalClipboard = '';
+  }
+
+  try {
+    await vscode.env.clipboard.writeText(query || '');
+    for (const attempt of focusAttemptsForIde(ideKey)) {
+      if (await tryCommand(attempt.cmd, attempt.args, available)) {
+        break;
+      }
+    }
+    await delay(CHAT_OPEN_DELAY_MS);
+    for (const commandId of pasteAttemptsForIde()) {
+      if (await tryCommand(commandId, undefined, available)) {
+        break;
+      }
+    }
+    await delay(CHAT_SUBMIT_DELAY_MS);
+    for (const commandId of submitAttemptsForIde(ideKey)) {
+      if (await tryCommand(commandId, undefined, available)) {
+        return true;
+      }
+    }
+  } catch (_) {
+    // fall through to clipboard notice below
+  } finally {
+    if (originalClipboard) {
+      setTimeout(() => {
+        vscode.env.clipboard.writeText(originalClipboard).catch(() => {});
+      }, 1200);
+    }
+  }
+
+  return false;
 }
 
 function getNonce() {
@@ -271,29 +411,11 @@ class CortexChatViewProvider {
         webviewView.webview.onDidReceiveMessage(async msg => {
             if (msg.type === 'openChat') {
                 const query = msg.query || '';
-                const key = detectIdeKey();
-                const preset = IDE_PRESETS[key] || IDE_PRESETS.vscode;
-                // Cascade through IDE-specific commands; workbench.action.chat.open is the
-                // VS Code standard and works in all VS Code forks (Cursor, Antigravity, Windsurf…).
-                // Always append it as a final safety net if not already listed.
-                const attempts = (preset.attempts || []).slice();
-                const hasStandard = attempts.some(a => a.cmd === 'workbench.action.chat.open');
-                if (!hasStandard) attempts.push({ cmd: 'workbench.action.chat.open', arg: 'query' });
-
-                let sent = false;
-                for (const { cmd, arg } of attempts) {
-                    if (!cmd) continue;
-                    try {
-                        const cmdArgs = arg ? { [arg]: query } : undefined;
-                        await vscode.commands.executeCommand(cmd, cmdArgs);
-                        sent = true;
-                        break;
-                    } catch (_) { /* try next */ }
-                }
-                if (!sent) {
-                    await vscode.env.clipboard.writeText(query);
-                    this._post({ type: 'info', text: clipboardFallbackMessage() });
-                }
+            const sent = await openChatAndSubmit(query);
+            if (!sent) {
+              await vscode.env.clipboard.writeText(query);
+              this._post({ type: 'info', text: clipboardFallbackMessage() });
+            }
             } else if (msg.type === 'saveIdeSettings') {
                 await this._context.globalState.update('cortex.ideSettings', msg.settings);
                 this._post({ type: 'ideSettingsSaved' });
@@ -533,9 +655,42 @@ class CortexChatViewProvider {
             '      <p class="settings-hint">Wait longer for slower local models.</p>',
             '    </div>',
             '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-origin-language">Origin Prompt Language</label>',
+            '      <select id="s-origin-language" class="settings-select">',
+            '        <option value="auto">Auto detect from prompt</option>',
+            '        <option value="english">English</option>',
+            '        <option value="thai">Thai</option>',
+            '        <option value="japanese">Japanese</option>',
+            '        <option value="chinese">Chinese</option>',
+            '        <option value="korean">Korean</option>',
+            '        <option value="vietnamese">Vietnamese</option>',
+            '        <option value="indonesian">Indonesian</option>',
+            '        <option value="spanish">Spanish</option>',
+            '        <option value="french">French</option>',
+            '        <option value="german">German</option>',
+            '        <option value="portuguese">Portuguese</option>',
+            '        <option value="russian">Russian</option>',
+            '        <option value="arabic">Arabic</option>',
+            '        <option value="hindi">Hindi</option>',
+            '      </select>',
+            '      <p class="settings-hint">Used to translate agent answers back to the prompt language.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
             '      <label class="settings-label" for="s-norm-prompt">System Prompt (Translation)</label>',
             '      <textarea id="s-norm-prompt" class="settings-input" rows="4" placeholder="You are an expert technical translator..."></textarea>',
             '      <p class="settings-hint">Tune how aggressively text is compressed.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-answer-translate">Translate Agent Answers</label>',
+            '      <select id="s-answer-translate" class="settings-select">',
+            '        <option value="true">Enabled</option>',
+            '        <option value="false">Disabled</option>',
+            '      </select>',
+            '    </div>',
+            '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-answer-prompt">System Prompt (Answer Translation)</label>',
+            '      <textarea id="s-answer-prompt" class="settings-input" rows="4" placeholder="Translate the assistant answer into {{origin_language}}..."></textarea>',
+            '      <p class="settings-hint">Supports {{origin_language}} placeholder.</p>',
             '    </div>',
             '    <div class="settings-group">',
             '      <label class="settings-label" for="s-think-mode">Hybrid Mode (Reasoning Models)</label>',
@@ -764,14 +919,68 @@ function isLikelyEnglish(text){
   return ascii/text.length>0.85;
 }
 
-function normalizePrompt(text){
-  var mode=IDE_SETTINGS.normalizeMode||'auto';
-  if(mode==='off')return Promise.resolve(text);
-  if(mode==='auto'&&isLikelyEnglish(text))return Promise.resolve(text);
+function splitIntoChunks(text, charLimit){
+  var limit=charLimit||SMART_CHUNK_CHAR_LIMIT;
+  var source=String(text||'').trim();
+  if(!source)return [''];
+  if(source.length<=limit)return [source];
+  var chunks=[];
+  var current='';
+  var paragraphs=source.split(/\\n\\n+/);
+  paragraphs.forEach(function(para){
+    var lines=String(para||'').split('\\n');
+    lines.forEach(function(line){
+      var candidate=current?current+'\\n'+line:line;
+      if(candidate.length>limit&&current.length>0){
+        chunks.push(current.trim());
+        current=line;
+      }else{
+        current=candidate;
+      }
+    });
+    current+='\\n';
+  });
+  if(current.trim())chunks.push(current.trim());
+  return chunks.filter(function(chunk){ return !!chunk; });
+}
+
+function detectOriginLanguage(text){
+  var value=String(text||'').trim();
+  if(!value)return 'english';
+  if(/[\\u0E00-\\u0E7F]/.test(value))return 'thai';
+  if(/[\\u3040-\\u30FF]/.test(value))return 'japanese';
+  if(/[\\u4E00-\\u9FFF]/.test(value))return 'chinese';
+  if(/[\\uAC00-\\uD7AF]/.test(value))return 'korean';
+  if(/[\\u0400-\\u04FF]/.test(value))return 'russian';
+  if(/[\\u0600-\\u06FF]/.test(value))return 'arabic';
+  if(/[\\u0900-\\u097F]/.test(value))return 'hindi';
+  return isLikelyEnglish(value)?'english':'english';
+}
+
+function resolveOriginLanguage(itemOrPrompt, promptText){
+  if(typeof itemOrPrompt==='string'&&arguments.length===1){
+    var configured=IDE_SETTINGS.originLanguage||'auto';
+    return configured==='auto'?detectOriginLanguage(itemOrPrompt):configured;
+  }
+  var item=itemOrPrompt||{};
+  if(item.origin_language)return item.origin_language;
+  var configuredLanguage=IDE_SETTINGS.originLanguage||'auto';
+  if(configuredLanguage!=='auto')return configuredLanguage;
+  return detectOriginLanguage(promptText||item.intent||'');
+}
+
+function expandPromptTemplate(template, vars){
+  var value=String(template||'');
+  Object.keys(vars||{}).forEach(function(key){
+    var pattern=new RegExp('{{\\s*'+key+'\\s*}}','g');
+    value=value.replace(pattern,String(vars[key]||''));
+  });
+  return value;
+}
+
+function runTextTransform(text, systemPrompt){
   var timeoutMs=(IDE_SETTINGS.normalizeTimeout||30)*1000;
-  var promptEl=document.getElementById('s-norm-prompt');
   var thinkEl=document.getElementById('s-think-mode');
-  var sysPrompt=promptEl&&promptEl.value.trim()?promptEl.value.trim():(IDE_SETTINGS.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
   var thinkMode=thinkEl?thinkEl.value==='true':IDE_SETTINGS.thinkMode===true;
   return apiFetch('/api/chat/normalize',{
     method:'POST',
@@ -779,7 +988,7 @@ function normalizePrompt(text){
     body:JSON.stringify({
       text:text,
       timeout_seconds:(IDE_SETTINGS.normalizeTimeout||30),
-      system_prompt:sysPrompt,
+      system_prompt:systemPrompt,
       think_mode:thinkMode
     })
   },timeoutMs).then(function(r){
@@ -791,6 +1000,54 @@ function normalizePrompt(text){
     return r.json();
   }).then(function(body){
     return body && body.normalized ? body.normalized : text;
+  });
+}
+
+function normalizePromptSingle(text){
+  var promptEl=document.getElementById('s-norm-prompt');
+  var sysPrompt=promptEl&&promptEl.value.trim()?promptEl.value.trim():(IDE_SETTINGS.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
+  return runTextTransform(text, sysPrompt);
+}
+
+function normalizePrompt(text){
+  var mode=IDE_SETTINGS.normalizeMode||'auto';
+  if(mode==='off')return Promise.resolve(text);
+  if(mode==='auto'&&isLikelyEnglish(text))return Promise.resolve(text);
+  var chunks=splitIntoChunks(text, SMART_CHUNK_CHAR_LIMIT);
+  if(chunks.length===1){
+    return normalizePromptSingle(text);
+  }
+  var results=[];
+  var chain=Promise.resolve();
+  chunks.forEach(function(chunk,index){
+    chain=chain.then(function(){
+      flashStatus('Translating chunk '+(index+1)+'/'+chunks.length+'…',false,0);
+      return normalizePromptSingle(chunk).catch(function(){ return chunk; });
+    }).then(function(normalizedChunk){
+      results.push(normalizedChunk);
+    });
+  });
+  return chain.then(function(){
+    var merged=results.join(' ');
+    flashStatus('Condensing merged translation…',false,0);
+    return normalizePromptSingle(merged).catch(function(){ return merged; });
+  });
+}
+
+function maybeTranslateAgentAnswer(item, decision){
+  var translatedDecision=String(decision||'').trim();
+  if(!translatedDecision)return Promise.resolve(translatedDecision);
+  if(IDE_SETTINGS.translateAnswer!==true&&IDE_SETTINGS.translateAnswer!=='true')return Promise.resolve(translatedDecision);
+  var originLanguage=resolveOriginLanguage(item, item&&item.intent);
+  if(!originLanguage||originLanguage==='english')return Promise.resolve(translatedDecision);
+  var promptEl=document.getElementById('s-answer-prompt');
+  var template=promptEl&&promptEl.value.trim()?promptEl.value.trim():(IDE_SETTINGS.answerTranslatePrompt||DEFAULT_ANSWER_TRANSLATE_PROMPT);
+  var systemPrompt=expandPromptTemplate(template, {
+    origin_language: originLanguage,
+  });
+  var payload='Target language: '+originLanguage+'\\n\\nOriginal user prompt:\\n'+String((item&&item.intent)||'').trim()+'\\n\\nAssistant answer:\\n'+translatedDecision;
+  return runTextTransform(payload, systemPrompt).catch(function(){
+    return translatedDecision;
   });
 }
 
@@ -914,18 +1171,20 @@ function syncHistoryItem(item, decision, opts){
   var options=opts||{};
   var activeFile=options.activeFile!=null?options.activeFile:(item.active_file||item.activeFile||'');
   var languageId=options.languageId!=null?options.languageId:(item.language_id||item.languageId||'');
-  return apiFetch('/api/chat/history/'+encodeURIComponent(item.id)+'/sync',{
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({
-      decision:decision,
-      source_ide:item.source_ide||sourceIde(),
-      active_file:activeFile,
-      language_id:languageId,
-      tags:uniqueStrings((item.tags||[]).concat(languageId?[languageId]:[])),
-      files_touched:activeFile?[activeFile]:[],
-      agent_model:item.agent_model||null
-    })
+  return maybeTranslateAgentAnswer(item, decision).then(function(finalDecision){
+    return apiFetch('/api/chat/history/'+encodeURIComponent(item.id)+'/sync',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        decision:finalDecision,
+        source_ide:item.source_ide||sourceIde(),
+        active_file:activeFile,
+        language_id:languageId,
+        tags:uniqueStrings((item.tags||[]).concat(languageId?[languageId]:[]).concat(item.origin_language?['origin_language:'+item.origin_language]:[])),
+        files_touched:activeFile?[activeFile]:[],
+        agent_model:item.agent_model||null
+      })
+    });
   });
 }
 
@@ -971,14 +1230,16 @@ function buildCard(item){
   el.setAttribute('data-id',item.id);
   var af=item.active_file||item.activeFile||'';
   var lang=item.language_id||item.languageId||'';
+  var originLang=item.origin_language||'';
   var ts=item.timestamp_ms||item.timestamp||0;
   var file=baseName(af);
   var fb=file?'<span class="meta-badge" title="'+esc(af)+'">&#x1F4C4; '+esc(file)+'</span>':'';
   var lb=lang?'<span class="meta-badge">'+esc(lang)+'</span>':'';
+  var ob=originLang?'<span class="meta-badge">'+esc(originLang)+'</span>':'';
   el.innerHTML=(
     '<div class="item-header">'+
       '<div class="item-intent" title="'+esc(item.intent)+'">'+esc(item.intent)+'</div>'+
-      '<div class="item-meta">'+fb+lb+'<span class="meta-time" data-ts="'+ts+'">'+timeAgo(ts)+'</span></div>'+
+      '<div class="item-meta">'+fb+lb+ob+'<span class="meta-time" data-ts="'+ts+'">'+timeAgo(ts)+'</span></div>'+
     '</div>'+
     '<div class="item-answer">'+
       '<div class="answer-label">Agent answer</div>'+
@@ -1085,16 +1346,18 @@ function send(){
   requestEditorContext().catch(function(){
     return { activeFile:'', languageId:'' };
   }).then(function(editorContext){
+    var originLanguage=resolveOriginLanguage(t);
     var item={
       id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),
       intent:t,
       project_path:WS_PATH,
       active_file:editorContext.activeFile||'',
       language_id:editorContext.languageId||'',
+      origin_language:originLanguage,
       timestamp_ms:Date.now(),
       decision:'',
       source_ide:sourceIde(),
-      tags:integrationTags(editorContext.languageId||''),
+      tags:integrationTags(editorContext.languageId||'').concat(originLanguage&&originLanguage!=='english'?['origin_language:'+originLanguage]:[]),
       agent_model:null
     };
 
@@ -1142,6 +1405,7 @@ function saveToHistory(item, normalized){
     timestamp_ms:item.timestamp_ms||Date.now(),
     active_file:item.active_file||'',
     language_id:item.language_id||'',
+    origin_language:item.origin_language||'',
     decision:item.decision||'',
     source_ide:item.source_ide||sourceIde(),
     tags:uniqueStrings(item.tags||[]),
@@ -1206,11 +1470,13 @@ function buildHistCard(it,pendingMap){
   var ts=it.timestamp_ms||0;
   var diff=it.normalized&&it.normalized!==it.intent;
   var decision=(it.decision||'').trim();
+  var originLang=(it.origin_language||'').trim();
   el.innerHTML=(
     '<div class="hist-top">'+
       '<div class="hist-intent">'+esc(it.intent)+'</div>'+
       (isPending?'<span class="badge-pending">&#x23F3; Pending Answer</span>':(isSynced?'<span class="badge-synced">&#x2713; Synced</span>':''))+
     '</div>'+
+    (originLang?'<div class="hist-normalized">Language: '+esc(originLang)+'</div>':'')+
     (diff?'<div class="hist-normalized">→ '+esc(it.normalized)+'</div>':'')+
     (decision?'<div class="hist-normalized">'+esc(decision)+'</div>':'')+
     '<div class="hist-row">'+
@@ -1241,7 +1507,10 @@ function setVal(id,v){var el=document.getElementById(id);if(el&&v!=null)el.value
 function populateIdeFields(s){
   setVal('s-normalize',  s.normalizeMode||'auto');
   setVal('s-norm-timeout',s.normalizeTimeout||30);
+  setVal('s-origin-language', s.originLanguage||'auto');
   setVal('s-norm-prompt', s.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
+  setVal('s-answer-translate', s.translateAnswer===false?'false':'true');
+  setVal('s-answer-prompt', s.answerTranslatePrompt||DEFAULT_ANSWER_TRANSLATE_PROMPT);
   setVal('s-think-mode', s.thinkMode===true?'true':'false');
   setVal('s-benchmark-text', s.benchmarkText||'');
   IDE_SETTINGS.benchmarkModels=Array.isArray(s.benchmarkModels)?s.benchmarkModels.slice():IDE_SETTINGS.benchmarkModels;
@@ -1276,7 +1545,10 @@ if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
   var idePayload={
     normalizeMode:gv('s-normalize'),
     normalizeTimeout:parseInt(gv('s-norm-timeout'),10)||30,
+    originLanguage:gv('s-origin-language')||'auto',
     normalizePrompt:gv('s-norm-prompt').trim()||DEFAULT_NORMALIZE_PROMPT,
+    translateAnswer:gv('s-answer-translate')==='true',
+    answerTranslatePrompt:gv('s-answer-prompt').trim()||DEFAULT_ANSWER_TRANSLATE_PROMPT,
     thinkMode:gv('s-think-mode')==='true',
     benchmarkText:gv('s-benchmark-text').trim(),
     benchmarkModels:IDE_SETTINGS.benchmarkModels
