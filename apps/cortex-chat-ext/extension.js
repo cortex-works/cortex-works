@@ -163,6 +163,28 @@ async function tryTypeText(text) {
   }
 }
 
+async function pressEnterKey() {
+  if (process.platform === 'darwin') {
+    try {
+      await new Promise((resolve, reject) => {
+        childProcess.execFile(
+          'osascript',
+          ['-e', 'tell application "System Events" to key code 36'],
+          (error) => (error ? reject(error) : resolve())
+        );
+      });
+      return true;
+    } catch (_) {
+      // fall through to command-based fallback below
+    }
+  }
+
+  if (await tryCommandForced('lineBreakInsert')) return true;
+  if (await tryTypeText('\r')) return true;
+  if (await tryTypeText('\n')) return true;
+  return false;
+}
+
 // Returns { cmd, args } pairs for IDEs that support direct fill+submit via command arg.
 function openAttemptsForIde(ideKey, query) {
   const preset = IDE_PRESETS[ideKey] || IDE_PRESETS.vscode;
@@ -212,18 +234,18 @@ function submitAttemptsForIde(ideKey) {
     );
   }
   if (ideKey === 'windsurf')    attempts.push('windsurf.chat.submit', 'windsurf.chatPanel.submit');
-  if (ideKey === 'trae')        attempts.push('marscode.chat.submit', 'marscode.chatPanel.submit');
+  if (ideKey === 'trae')        attempts.push(
+    'workbench.action.chat.submit',
+    'workbench.action.chat.submitWithCodebase',
+    'workbench.action.chat.submitWithoutDispatching',
+    'icube.inlineChat.startChat',
+    'marscode.chat.submit',
+    'marscode.chatPanel.submit'
+  );
   if (ideKey === 'antigravity') attempts.push('antigravity.chat.submit', 'antigravity.submitChat');
   // VS Code standard — works in forks that kept the chat framework
   attempts.push('workbench.action.chat.acceptInput', 'workbench.action.chat.submit');
   return attempts;
-}
-
-async function newlineSubmitFallback() {
-  if (await tryTypeText('\n')) return true;
-  if (await tryTypeText('\r')) return true;
-  if (await tryTypeText('\r\n')) return true;
-  return false;
 }
 
 function pasteAttemptsForIde() {
@@ -278,10 +300,10 @@ async function openChatAndSubmit(query) {
       if (await tryCommandForced(cmd)) return true;
     }
 
-    // Final fallback for IDEs that submit on a real Enter/newline path but do
-    // not expose a stable public submit command in the command registry.
+    // Final fallback for IDEs that submit on a real Enter press but do not
+    // expose a stable public submit command in the registry.
     await delay(80);
-    if (await newlineSubmitFallback()) return true;
+    if (await pressEnterKey()) return true;
   } catch (_) {
     // fall through to clipboard notice
   } finally {
