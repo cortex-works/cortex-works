@@ -27,36 +27,37 @@ const CHAT_OPEN_DELAY_MS = 220;
 const CHAT_SUBMIT_DELAY_MS = 280;
 
 // ── IDE presets — ordered list of command attempts per IDE ──────────────────────
-// Each entry is an array of { cmd, arg } tried in order until one succeeds.
-// 'workbench.action.chat.open' with { query } is the VS Code standard (works in all
-// VS Code forks: Cursor, Windsurf, Antigravity, Trae, etc.).
+// VS Code Copilot: workbench.action.chat.open with { query } auto-fills AND submits.
+// All other IDEs: commands here are used to OPEN/FOCUS the chat only.
+//   Text is inserted via clipboard paste, then submitted via submitAttemptsForIde.
 // For IDEs not based on VS Code (Zed), the array is empty → clipboard fallback.
 const IDE_PRESETS = {
-    vscode:       { label: 'VS Code — Copilot Chat', attempts: [
+    vscode:       { label: 'VS Code — Copilot Chat', direct: true, attempts: [
                       { cmd: 'workbench.action.chat.open', arg: 'query' },
                   ] },
     cursor:       { label: 'Cursor AI', attempts: [
-                      { cmd: 'workbench.action.chat.open', arg: 'query' },
-                      { cmd: 'aichat.newchataction',       arg: '' },
+                      { cmd: 'workbench.action.chat.open'  },   // open/focus only
+                      { cmd: 'aichat.newchataction'        },
                   ] },
     windsurf:     { label: 'Windsurf (Codeium)', attempts: [
-                      { cmd: 'windsurf.openCopilotChat',       arg: 'query' },
-                      { cmd: 'workbench.action.chat.open',     arg: 'query' },
+                      { cmd: 'windsurf.openCopilotChat'    },   // open/focus only
+                      { cmd: 'workbench.action.chat.open'  },
                   ] },
     trae:         { label: 'Trae AI', attempts: [
-                      { cmd: 'marscode.chat.open',          arg: 'query' },
-                      { cmd: 'workbench.action.chat.open',  arg: 'query' },
+                      { cmd: 'marscode.chat.open'          },   // open/focus only
+                      { cmd: 'workbench.action.chat.open'  },
                   ] },
     antigravity:  { label: 'Antigravity (Google)', attempts: [
-                      { cmd: 'workbench.action.chat.open',  arg: 'query' },
+                      { cmd: 'antigravity.toggleChatFocus' },   // opens AND focuses input
+                      { cmd: 'workbench.action.chat.open'  },
                   ] },
     zed:          { label: 'Zed', attempts: [] },
-    continue_ext: { label: 'Continue extension', attempts: [
+    continue_ext: { label: 'Continue extension', direct: true, attempts: [
                       { cmd: 'continue.focusContinueInputWithoutClear', arg: 'text' },
                       { cmd: 'workbench.action.chat.open',              arg: 'query' },
                   ] },
     custom:       { label: 'Custom / Other', attempts: [
-                      { cmd: 'workbench.action.chat.open',  arg: 'query' },
+                      { cmd: 'workbench.action.chat.open'  },
                   ] },
 };
 
@@ -134,30 +135,53 @@ async function tryCommand(commandId, args, available) {
   }
 }
 
+// Like tryCommand but bypasses the available-set check.
+// Used for open/paste/submit where the command may be registered but not
+// appear in vscode.commands.getCommands() (e.g. internal or fork-specific).
+async function tryCommandForced(commandId, args) {
+  if (!commandId || !vscode || !vscode.commands) return false;
+  try {
+    await vscode.commands.executeCommand(commandId, args);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// Returns { cmd, args } pairs for IDEs that support direct fill+submit via command arg.
 function openAttemptsForIde(ideKey, query) {
   const preset = IDE_PRESETS[ideKey] || IDE_PRESETS.vscode;
-  const attempts = (preset.attempts || []).map((attempt) => ({
+  return (preset.attempts || []).map((attempt) => ({
     cmd: attempt.cmd,
     args: attempt.arg ? { [attempt.arg]: query } : undefined,
   }));
-  if (!attempts.some((attempt) => attempt.cmd === 'workbench.action.chat.open')) {
-    attempts.push({ cmd: 'workbench.action.chat.open', args: { query } });
-  }
-  return attempts;
 }
 
+// Returns commands that open/focus the chat INPUT (no query arg, just focus).
 function focusAttemptsForIde(ideKey) {
-  return openAttemptsForIde(ideKey, '').map((attempt) => ({ cmd: attempt.cmd, args: undefined }));
+  const cmds = [];
+  // IDE-specific focus commands first
+  if (ideKey === 'antigravity') cmds.push('antigravity.toggleChatFocus');
+  if (ideKey === 'windsurf')    cmds.push('windsurf.openCopilotChat');
+  if (ideKey === 'trae')        cmds.push('marscode.chat.open');
+  if (ideKey === 'cursor')      cmds.push('workbench.action.chat.open');
+  // Universal VS Code fallbacks
+  cmds.push('workbench.action.chat.open', 'workbench.panel.chat.view.copilot.focus');
+  // Deduplicate while preserving order
+  const seen = new Set();
+  return cmds.filter((c) => !seen.has(c) && seen.add(c)).map((c) => ({ cmd: c, args: undefined }));
 }
 
+// Returns submit command ids to try in order (used with tryCommandForced).
 function submitAttemptsForIde(ideKey) {
-  const attempts = [
-    'workbench.action.chat.acceptInput',
-    'workbench.action.chat.submit',
-  ];
-  if (ideKey === 'cursor') attempts.unshift('aichat.submit');
-  if (ideKey === 'windsurf') attempts.unshift('windsurf.chat.submit');
-  if (ideKey === 'trae') attempts.unshift('marscode.chat.submit');
+  const attempts = [];
+  // IDE-specific (tried first since forks may not have workbench.action.chat.*)
+  if (ideKey === 'cursor')      attempts.push('aichat.submit', 'aichat.sendMessage', 'aichat.send');
+  if (ideKey === 'windsurf')    attempts.push('windsurf.chat.submit', 'windsurf.chatPanel.submit');
+  if (ideKey === 'trae')        attempts.push('marscode.chat.submit', 'marscode.chatPanel.submit');
+  if (ideKey === 'antigravity') attempts.push('antigravity.chat.submit', 'antigravity.submitChat');
+  // VS Code standard — works in forks that kept the chat framework
+  attempts.push('workbench.action.chat.acceptInput', 'workbench.action.chat.submit');
   return attempts;
 }
 
@@ -171,62 +195,52 @@ function pasteAttemptsForIde() {
 async function openChatAndSubmit(query) {
   const ideKey = detectIdeKey();
   const available = await getAvailableCommandSet();
-  const directAttempts = openAttemptsForIde(ideKey, query);
-  let openedDirect = false;
+  const preset = IDE_PRESETS[ideKey] || IDE_PRESETS.custom;
 
-  for (const attempt of directAttempts) {
-    if (await tryCommand(attempt.cmd, attempt.args, available)) {
-      openedDirect = true;
-      break;
-    }
-  }
-
-  if (openedDirect && ideKey === 'vscode') {
-    return true;
-  }
-
-  if (openedDirect) {
-    await delay(CHAT_SUBMIT_DELAY_MS);
-    for (const commandId of submitAttemptsForIde(ideKey)) {
-      if (await tryCommand(commandId, undefined, available)) {
-        return true;
+  // ── DIRECT PATH: VS Code Copilot & Continue.dev ────────────────────────────
+  // These IDEs accept a query arg in their open command and auto-submit it.
+  if (preset.direct) {
+    const directAttempts = openAttemptsForIde(ideKey, query);
+    for (const attempt of directAttempts) {
+      if (await tryCommand(attempt.cmd, attempt.args, available)) {
+        return true; // command filled AND submitted the query
       }
     }
+    // direct failed → fall through to clipboard path below
   }
 
+  // ── CLIPBOARD PATH: all other IDEs (Cursor, Windsurf, Trae, Antigravity…) ──
+  // 1. Write query to clipboard
+  // 2. Open/focus the chat input (IDE-specific focus command)
+  // 3. Paste from clipboard into focused input
+  // 4. Submit via IDE-specific or standard command
   let originalClipboard = '';
-  try {
-    originalClipboard = await vscode.env.clipboard.readText();
-  } catch (_) {
-    originalClipboard = '';
-  }
+  try { originalClipboard = await vscode.env.clipboard.readText(); } catch (_) {}
 
   try {
     await vscode.env.clipboard.writeText(query || '');
+
+    // Step 2: open and focus the chat input
     for (const attempt of focusAttemptsForIde(ideKey)) {
-      if (await tryCommand(attempt.cmd, attempt.args, available)) {
-        break;
-      }
+      if (await tryCommandForced(attempt.cmd, attempt.args)) break;
     }
     await delay(CHAT_OPEN_DELAY_MS);
-    for (const commandId of pasteAttemptsForIde()) {
-      if (await tryCommand(commandId, undefined, available)) {
-        break;
-      }
+
+    // Step 3: paste into focused input
+    for (const cmd of pasteAttemptsForIde()) {
+      if (await tryCommandForced(cmd)) break;
     }
     await delay(CHAT_SUBMIT_DELAY_MS);
-    for (const commandId of submitAttemptsForIde(ideKey)) {
-      if (await tryCommand(commandId, undefined, available)) {
-        return true;
-      }
+
+    // Step 4: submit — tryCommandForced bypasses available-set check
+    for (const cmd of submitAttemptsForIde(ideKey)) {
+      if (await tryCommandForced(cmd)) return true;
     }
   } catch (_) {
-    // fall through to clipboard notice below
+    // fall through to clipboard notice
   } finally {
     if (originalClipboard) {
-      setTimeout(() => {
-        vscode.env.clipboard.writeText(originalClipboard).catch(() => {});
-      }, 1200);
+      setTimeout(() => vscode.env.clipboard.writeText(originalClipboard).catch(() => {}), 1200);
     }
   }
 
