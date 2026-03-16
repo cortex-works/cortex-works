@@ -1,4 +1,5 @@
 use anyhow::Result;
+use crate::act::batch_executor::DEFAULT_MAX_OUTPUT_CHARS;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -226,7 +227,7 @@ impl McpServer {
                     // ── Batch Execute (Meta-Tool) ─────────────────────────────
                     {
                         "name": "cortex_act_batch_execute",
-                        "description": "Execute an array of CortexAct operations in a single call. Each operation specifies a tool_name and its parameters. Results are collected per-operation — one failure does not abort the rest.",
+                        "description": "Execute an array of Cortex tool operations in a single call. Results include per-operation `output_chars` and `truncated` flag so agents know whether to re-call a tool individually for the full output.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -241,6 +242,14 @@ impl McpServer {
                                         },
                                         "required": ["tool_name", "parameters"]
                                     }
+                                },
+                                "fail_fast": {
+                                    "type": "boolean",
+                                    "description": "Stop after the first failure. Remaining ops appear in `skipped` count. Default: false."
+                                },
+                                "max_chars_per_op": {
+                                    "type": "integer",
+                                    "description": "Truncate each operation's output to this many characters (default: 4000). Reduce when ops return large files; set higher when you need full content."
                                 }
                             },
                             "required": ["operations"]
@@ -279,6 +288,11 @@ impl McpServer {
                 .get("fail_fast")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let max_chars = args
+                .get("max_chars_per_op")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(DEFAULT_MAX_OUTPUT_CHARS);
             let mut operations = Vec::new();
             for op in &ops_val {
                 let tool_name = op
@@ -295,7 +309,7 @@ impl McpServer {
                     parameters,
                 });
             }
-            let summary = crate::act::batch_executor::execute_batch(operations, &[], &[], fail_fast);
+            let summary = crate::act::batch_executor::execute_batch(operations, &[], &[], fail_fast, max_chars);
             return ok(serde_json::to_string(&summary).unwrap_or_default());
         }
 
