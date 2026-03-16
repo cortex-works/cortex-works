@@ -158,15 +158,13 @@ pub fn execute_single(
                 }
                 "list" => {
                     let jobs = crate::act::job_manager::list_jobs();
-                    serde_json::to_string(&jobs)
-                        .map_err(|e| format!("cortex_job_manager(list) serialization failed: {}", e))
+                    serde_json::to_string(&jobs).map_err(|e| {
+                        format!("cortex_job_manager(list) serialization failed: {}", e)
+                    })
                 }
                 "logs" => {
                     let job_id = req_str!("job_id");
-                    let tail_n = args
-                        .get("tail_n")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(50) as usize;
+                    let tail_n = args.get("tail_n").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
                     crate::act::job_manager::read_job_log(job_id, tail_n)
                         .map_err(|e| format!("cortex_job_manager(logs) failed: {}", e))
                 }
@@ -274,8 +272,10 @@ pub fn execute_single(
                 }
                 // Guard: replace/insert actions MUST supply non-empty code.
                 // Without this check a missing 'code' field silently deletes the target.
-                if matches!(action.as_str(), "replace" | "insert_before" | "insert_after")
-                    && code.is_empty()
+                if matches!(
+                    action.as_str(),
+                    "replace" | "insert_before" | "insert_after"
+                ) && code.is_empty()
                 {
                     return Err(format!(
                         "Action '{}' on target '{}' requires non-empty 'code' (replacement content). \
@@ -335,16 +335,20 @@ pub fn execute_single(
 
         // ── Synchronous Shell Exec (+ optional manifest-aware diagnostics) ───
         "cortex_act_shell_exec" => {
-            let run_diag = args.get("run_diagnostics").and_then(|v| v.as_bool()).unwrap_or(false);
-            let cwd_opt  = args.get("cwd").and_then(|v| v.as_str());
+            let run_diag = args
+                .get("run_diagnostics")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let cwd_opt = args.get("cwd").and_then(|v| v.as_str());
             let problem_matcher = args.get("problem_matcher").and_then(|v| v.as_str());
-            let resolved_cwd = cwd_opt
-                .map(|cwd| crate::act::pathing::resolve_path_string(workspace_roots, cwd));
+            let resolved_cwd =
+                cwd_opt.map(|cwd| crate::act::pathing::resolve_path_string(workspace_roots, cwd));
             let default_cwd = crate::act::pathing::primary_root(workspace_roots)
                 .to_string_lossy()
                 .into_owned();
 
-            let (command, effective_cwd, timeout_secs): (String, Option<String>, u64) = if run_diag {
+            let (command, effective_cwd, timeout_secs): (String, Option<String>, u64) = if run_diag
+            {
                 let root = resolved_cwd.as_deref().unwrap_or(default_cwd.as_str());
                 let base = std::path::Path::new(root);
                 let cmd = if base.join("Cargo.toml").exists() {
@@ -359,7 +363,9 @@ pub fn execute_single(
                     } else {
                         "mvn compile -q 2>&1".to_string()
                     }
-                } else if base.join("build.gradle").exists() || base.join("build.gradle.kts").exists() {
+                } else if base.join("build.gradle").exists()
+                    || base.join("build.gradle.kts").exists()
+                {
                     if base.join("gradlew").exists() {
                         "./gradlew assemble -q 2>&1".to_string()
                     } else {
@@ -372,13 +378,21 @@ pub fn execute_single(
                         root
                     ));
                 };
-                let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(60);
+                let timeout = args
+                    .get("timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(60);
                 (cmd, Some(root.to_string()), timeout)
             } else {
-                let cmd = args.get("command").and_then(|v| v.as_str())
+                let cmd = args
+                    .get("command")
+                    .and_then(|v| v.as_str())
                     .ok_or_else(|| "'command' required (or set run_diagnostics: true)".to_string())?
                     .to_string();
-                let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(30);
+                let timeout = args
+                    .get("timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(30);
                 (cmd, resolved_cwd, timeout)
             };
 
@@ -388,16 +402,17 @@ pub fn execute_single(
                 timeout_secs,
                 problem_matcher,
             )
-                .map_err(|e| format!("cortex_act_shell_exec failed: {}", e))
+            .map_err(|e| format!("cortex_act_shell_exec failed: {}", e))
         }
 
         // ── Unknown ───────────────────────────────────────────────────────
         "cortex_memory_retriever" => {
             let mut remapped = args.clone();
             if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
-                remapped["project_path"] = Value::String(
-                    crate::act::pathing::resolve_path_string(workspace_roots, project_path),
-                );
+                remapped["project_path"] = Value::String(crate::act::pathing::resolve_path_string(
+                    workspace_roots,
+                    project_path,
+                ));
             }
             crate::act::memory_retriever::run(&remapped)
                 .map_err(|e| format!("cortex_memory_retriever failed: {e}"))
@@ -406,9 +421,10 @@ pub fn execute_single(
         "cortex_semantic_code_search" => {
             let mut remapped = args.clone();
             if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
-                remapped["project_path"] = Value::String(
-                    crate::act::pathing::resolve_path_string(workspace_roots, project_path),
-                );
+                remapped["project_path"] = Value::String(crate::act::pathing::resolve_path_string(
+                    workspace_roots,
+                    project_path,
+                ));
             }
             crate::act::semantic_search::run(&remapped, workspace_roots)
                 .map_err(|e| format!("cortex_semantic_code_search failed: {e}"))
@@ -417,16 +433,18 @@ pub fn execute_single(
         "cortex_search_exact" => {
             let mut remapped = args.clone();
             if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
-                remapped["project_path"] = Value::String(
-                    crate::act::pathing::resolve_path_string(workspace_roots, project_path),
-                );
+                remapped["project_path"] = Value::String(crate::act::pathing::resolve_path_string(
+                    workspace_roots,
+                    project_path,
+                ));
             }
             crate::act::search_exact::run(&remapped, workspace_roots)
                 .map_err(|e| format!("cortex_search_exact failed: {e}"))
         }
 
-        "cortex_learn_rule" => crate::act::learn_rule::run(args)
-            .map_err(|e| format!("cortex_learn_rule failed: {e}")),
+        "cortex_learn_rule" => {
+            crate::act::learn_rule::run(args).map_err(|e| format!("cortex_learn_rule failed: {e}"))
+        }
 
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
             .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
@@ -438,11 +456,14 @@ pub fn execute_single(
         "cortex_test_runner" => {
             let mut remapped = args.clone();
             if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
-                remapped["cwd"] = Value::String(crate::act::pathing::resolve_path_string(workspace_roots, cwd));
+                remapped["cwd"] = Value::String(crate::act::pathing::resolve_path_string(
+                    workspace_roots,
+                    cwd,
+                ));
             }
             crate::act::test_runner::run(&remapped)
                 .map_err(|e| format!("cortex_test_runner failed: {e}"))
-        },
+        }
 
         // ── Safe FS operations ─────────────────────────────────
         "cortex_fs_manage" => crate::act::fs_manage::run(args, workspace_roots)
@@ -459,34 +480,43 @@ pub fn execute_single(
             remapped["action"] = serde_json::Value::String("write".to_string());
             crate::act::fs_manage::run(&remapped, workspace_roots)
                 .map_err(|e| format!("cortex_write_file (shim) failed: {e}"))
-        },
+        }
 
         // ── LSP type-inference bridge ─────────────────────────────────────
         "cortex_lsp_hover" => {
             let mut remapped = args.clone();
             let file = req_str!("file");
-            remapped["file"] = Value::String(crate::act::pathing::resolve_path_string(workspace_roots, file));
+            remapped["file"] = Value::String(crate::act::pathing::resolve_path_string(
+                workspace_roots,
+                file,
+            ));
             crate::act::lsp_client::run_hover(&remapped)
                 .map_err(|e| format!("cortex_lsp_hover failed: {e}"))
-        },
+        }
 
         "cortex_lsp_goto_def" => {
             let mut remapped = args.clone();
             let file = req_str!("file");
-            remapped["file"] = Value::String(crate::act::pathing::resolve_path_string(workspace_roots, file));
+            remapped["file"] = Value::String(crate::act::pathing::resolve_path_string(
+                workspace_roots,
+                file,
+            ));
             crate::act::lsp_client::run_goto_def(&remapped)
                 .map_err(|e| format!("cortex_lsp_goto_def failed: {e}"))
-        },
+        }
 
         // ── Self-review diff (structured, token-efficient) ────────────────
         "cortex_review_diff" => {
             let mut remapped = args.clone();
             if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
-                remapped["cwd"] = Value::String(crate::act::pathing::resolve_path_string(workspace_roots, cwd));
+                remapped["cwd"] = Value::String(crate::act::pathing::resolve_path_string(
+                    workspace_roots,
+                    cwd,
+                ));
             }
             crate::act::review_diff::run(&remapped)
                 .map_err(|e| format!("cortex_review_diff failed: {e}"))
-        },
+        }
 
         // ── Second Brain — vector checkpoint system ───────────────────────
         "cortex_save_checkpoint" => crate::act::checkpoint::run_save(args)
@@ -494,6 +524,18 @@ pub fn execute_single(
 
         "cortex_search_checkpoint" => crate::act::checkpoint::run_search(args)
             .map_err(|e| format!("cortex_search_checkpoint failed: {e}")),
+
+        // ── Computer Use — vision ─────────────────────────────────────────
+        "cortex_act_take_screenshot" => crate::act::computer::take_screenshot(args),
+
+        "cortex_act_capture_sequence" => crate::act::computer::capture_sequence(args),
+
+        // ── Computer Use — input injection ────────────────────────────────
+        "cortex_act_click_mouse" => crate::act::computer::click_mouse(args),
+
+        "cortex_act_type_keyboard" => crate::act::computer::type_keyboard(args),
+
+        "cortex_act_press_key" => crate::act::computer::press_key(args),
 
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_fs_manage, \
@@ -503,7 +545,9 @@ pub fn execute_single(
              cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
              cortex_learn_rule, cortex_mcp_hot_reload, \
              cortex_lsp_hover, cortex_lsp_goto_def, \
-             cortex_save_checkpoint, cortex_search_checkpoint",
+             cortex_save_checkpoint, cortex_search_checkpoint, \
+             cortex_act_take_screenshot, cortex_act_capture_sequence, \
+             cortex_act_click_mouse, cortex_act_type_keyboard, cortex_act_press_key",
             other
         )),
     }

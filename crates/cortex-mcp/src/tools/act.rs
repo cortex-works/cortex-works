@@ -4,8 +4,8 @@
 //! `TOOL_NAMES` const array.  `cortex-mcp` remains the single source of
 //! truth for the public MCP tool surface.
 
-use serde_json::{Value, json};
 use super::registry::{CortexTool, ToolHandler};
+use serde_json::{Value, json};
 
 /// Synchronous handler shared by all cortex-act tools.
 fn act_handler(
@@ -30,6 +30,12 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_fs_manage",
         "cortex_act_shell_exec",
         "cortex_job_manager",
+        // Computer Use
+        "cortex_act_take_screenshot",
+        "cortex_act_capture_sequence",
+        "cortex_act_click_mouse",
+        "cortex_act_type_keyboard",
+        "cortex_act_press_key",
     ];
 
     act_schemas()
@@ -170,7 +176,6 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["file", "edits"]
             }
         }),
-
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
@@ -403,6 +408,102 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["user_prompt"]
             }
         }),
+        // ── Computer Use — Vision ─────────────────────────────────────────────────
+        json!({
+            "name": "cortex_act_take_screenshot",
+            "description": "Capture a local display and return a Base64-encoded PNG plus a scaling hint. Always read the scaling hint before calling cortex_act_click_mouse.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "monitor_index": {
+                        "type": "integer",
+                        "description": "Zero-based index of the monitor to capture. Default: 0 (primary)."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "cortex_act_capture_sequence",
+            "description": "Capture a sequence of screenshots over a time window and stitch them into a single storyboard JPEG. This gives one image token with temporal UI context.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "duration_secs": {
+                        "type": "integer",
+                        "description": "Total recording duration in seconds (1–5).",
+                        "default": 3,
+                        "minimum": 1,
+                        "maximum": 5
+                    },
+                    "interval_ms": {
+                        "type": "integer",
+                        "description": "Milliseconds between frames (minimum 200).",
+                        "default": 1000,
+                        "minimum": 200
+                    },
+                    "monitor_index": {
+                        "type": "integer",
+                        "description": "Zero-based monitor index (default 0).",
+                        "default": 0
+                    }
+                }
+            }
+        }),
+        // ── Computer Use — Input ──────────────────────────────────────────────────
+        json!({
+            "name": "cortex_act_click_mouse",
+            "description": "Move the mouse to LOGICAL screen coordinates (x, y) and click. Always use the logical dimensions from take_screenshot's scaling hint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Logical screen X coordinate." },
+                    "y": { "type": "integer", "description": "Logical screen Y coordinate." },
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle"],
+                        "description": "Mouse button to click. Default: left."
+                    }
+                },
+                "required": ["x", "y"]
+            }
+        }),
+        json!({
+            "name": "cortex_act_type_keyboard",
+            "description": "Type a Unicode text string on the local host using the system keyboard.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "The text to type."
+                    },
+                    "press_enter": {
+                        "type": "boolean",
+                        "description": "If true, simulate pressing the Return key after typing. Default: false."
+                    }
+                },
+                "required": ["text"]
+            }
+        }),
+        json!({
+            "name": "cortex_act_press_key",
+            "description": "Send a special key (with optional modifier keys) on the local host. Use this for shortcuts like Ctrl+C, Cmd+S, arrow keys, Escape, Tab, etc.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "The key to press. Supported values: Return, Backspace, Tab, Escape, Space, Delete, Home, End, PageUp, PageDown, UpArrow, DownArrow, LeftArrow, RightArrow, F1–F12, a–z, A–Z, 0–9."
+                    },
+                    "modifiers": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional modifier keys to hold while pressing the key. Values: Control, Shift, Alt, Meta (Cmd on macOS / Win key on Windows)."
+                    }
+                },
+                "required": ["key"]
+            }
+        }),
         // ── Headless Output Router ────────────────────────────────────────────────
         json!({
             "name": "cortex_respond",
@@ -418,8 +519,5 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["robot_payload"]
             }
         }),
-
     ]
 }
-
-

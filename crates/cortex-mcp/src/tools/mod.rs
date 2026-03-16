@@ -207,13 +207,37 @@ fn ast_execute(ast_state: &mut ServerState, name: &str, args: &Value) -> Result<
 }
 
 /// Wrap a `Result<String, String>` into a JSON-RPC 2.0 response object.
+///
+/// If `t` is a JSON array whose first element has a `"type"` field of `"image"`,
+/// `"text"`, or `"resource"`, it is forwarded as-is as the content array (used
+/// by computer-use screenshot tools that return multi-content responses).
 #[inline]
 fn make_rpc(id: Value, result: Result<String, String>) -> Value {
     match result {
-        Ok(t) => json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": { "content": [{ "type":"text","text": t }], "isError": false }
-        }),
+        Ok(t) => {
+            // Multi-content response (e.g. screenshot: image + text).
+            let content = if t.starts_with('[') {
+                match serde_json::from_str::<Vec<Value>>(&t) {
+                    Ok(items)
+                        if items
+                            .first()
+                            .and_then(|v| v.get("type"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| matches!(s, "text" | "image" | "resource"))
+                            .unwrap_or(false) =>
+                    {
+                        items
+                    }
+                    _ => vec![json!({ "type": "text", "text": t })],
+                }
+            } else {
+                vec![json!({ "type": "text", "text": t })]
+            };
+            json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": { "content": content, "isError": false }
+            })
+        }
         Err(e) => json!({
             "jsonrpc": "2.0", "id": id,
             "result": { "content": [{ "type":"text","text": e }], "isError": true }

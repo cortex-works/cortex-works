@@ -51,6 +51,14 @@ cortex-db  = { path = "../cortex-db" }
 cortexast  = { path = "../cortex-ast" }
 ignore.workspace = true
 
+# Computer Use — screen capture
+xcap    = "0.3"
+image   = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64  = "0.22"
+
+# Computer Use — mouse / keyboard injection
+enigo   = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
 
