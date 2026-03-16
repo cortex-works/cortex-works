@@ -43,6 +43,7 @@ pub fn fleet_handler(
         "cortex_fleet_list_nodes" => list_nodes(),
         "cortex_fleet_execute" => fleet_execute(args),
         "cortex_fleet_batch_execute" => fleet_batch_execute(args),
+        "cortex_fleet_broadcast" => fleet_broadcast(args),
         "cortex_fleet_link_mirror" => link_mirror_tool(args),
         "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
         _ => Err(format!("unknown fleet tool: {name}")),
@@ -125,6 +126,99 @@ fn fleet_execute(args: &Value) -> Result<String, String> {
     }
 }
 
+// ── Shared concurrent fan-out helper ─────────────────────────────────────────
+
+/// A fully-resolved, ready-to-dispatch operation.
+struct DispatchSpec {
+    idx: usize,
+    target: String,
+    tool_name: String,
+    request_id: String,
+    payload_str: String,
+}
+
+/// Dispatch a list of pre-validated specs concurrently (one thread per entry),
+/// merge with any pre-validation errors, sort by `idx`, and return the ordered
+/// result `Value` array.
+///
+/// This is the shared core of both `fleet_batch_execute` and `fleet_broadcast`.
+fn fan_out(pre_errors: Vec<(usize, Value)>, specs: Vec<DispatchSpec>) -> Vec<Value> {
+    let mut results: Vec<(usize, Value)> = pre_errors;
+    let mut handles: Vec<(usize, std::thread::JoinHandle<Value>)> =
+        Vec::with_capacity(specs.len());
+
+    for spec in specs {
+        let idx = spec.idx;
+        let target = spec.target.clone();
+        let tool_name = spec.tool_name.clone();
+        let request_id = spec.request_id.clone();
+        let payload_str = spec.payload_str.clone();
+
+        let handle = std::thread::spawn(move || {
+            match fleet::send_to_node(&target, &request_id, &payload_str) {
+                Err(e) => json!({
+                    "index":       idx,
+                    "target_node": target,
+                    "tool_name":   tool_name,
+                    "ok":          false,
+                    "error":       e,
+                }),
+                Ok(rx) => {
+                    tracing::debug!(
+                        target_node = %target,
+                        tool = %tool_name,
+                        request_id = %request_id,
+                        "fleet fan_out: awaiting op[{idx}]"
+                    );
+                    match rx.recv_timeout(EXECUTE_TIMEOUT) {
+                        Ok(response) => json!({
+                            "index":       idx,
+                            "target_node": target,
+                            "tool_name":   tool_name,
+                            "ok":          true,
+                            "response":    response,
+                        }),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            fleet::PENDING_REQUESTS.remove(&request_id);
+                            json!({
+                                "index":       idx,
+                                "target_node": target,
+                                "tool_name":   tool_name,
+                                "ok":          false,
+                                "error":       format!("timeout after {}s", EXECUTE_TIMEOUT.as_secs()),
+                            })
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            fleet::PENDING_REQUESTS.remove(&request_id);
+                            json!({
+                                "index":       idx,
+                                "target_node": target,
+                                "tool_name":   tool_name,
+                                "ok":          false,
+                                "error":       "node disconnected before responding",
+                            })
+                        }
+                    }
+                }
+            }
+        });
+        handles.push((idx, handle));
+    }
+
+    for (idx, handle) in handles {
+        let op_result = match handle.join() {
+            Ok(v) => v,
+            Err(_) => json!({
+                "index": idx, "ok": false, "error": "operation thread panicked",
+            }),
+        };
+        results.push((idx, op_result));
+    }
+
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, v)| v).collect()
+}
+
 // ── cortex_fleet_batch_execute ────────────────────────────────────────────────
 
 fn fleet_batch_execute(args: &Value) -> Result<String, String> {
@@ -136,30 +230,27 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
         .clone();
 
     let total = operations.len();
+    let mut pre_errors: Vec<(usize, Value)> = Vec::new();
+    let mut specs: Vec<DispatchSpec> = Vec::with_capacity(total);
 
-    // Pre-build (index, target, tool_name, payload_str) for every op before
-    // spawning threads so we can return errors for malformed ops immediately.
-    struct OpSpec {
-        idx: usize,
-        target: String,
-        tool_name: String,
-        request_id: String,
-        payload_str: String,
-    }
-
-    let mut specs: Vec<Result<OpSpec, String>> = Vec::with_capacity(total);
     for (idx, op) in operations.iter().enumerate() {
         let target = match op["target_node"].as_str().filter(|s| !s.is_empty()) {
             Some(t) => t.to_string(),
             None => {
-                specs.push(Err(format!("operations[{idx}]: 'target_node' is required")));
+                pre_errors.push((idx, json!({
+                    "index": idx, "ok": false,
+                    "error": format!("operations[{idx}]: 'target_node' is required"),
+                })));
                 continue;
             }
         };
         let tool_name = match op["tool_name"].as_str().filter(|s| !s.is_empty()) {
             Some(n) => n.to_string(),
             None => {
-                specs.push(Err(format!("operations[{idx}]: 'tool_name' is required")));
+                pre_errors.push((idx, json!({
+                    "index": idx, "ok": false,
+                    "error": format!("operations[{idx}]: 'tool_name' is required"),
+                })));
                 continue;
             }
         };
@@ -169,123 +260,100 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
             "jsonrpc": "2.0",
             "id":      request_id,
             "method":  "tools/call",
-            "params": { "name": tool_name, "arguments": parameters }
+            "params":  { "name": tool_name, "arguments": parameters }
         });
         match serde_json::to_string(&payload) {
-            Ok(s) => specs.push(Ok(OpSpec {
-                idx,
-                target,
-                tool_name,
-                request_id,
-                payload_str: s,
-            })),
-            Err(e) => specs.push(Err(format!("operations[{idx}]: serialisation error: {e}"))),
-        }
-    }
-
-    // Spawn one blocking thread per valid op so all operations run concurrently.
-    // Each call to `send_to_node` blocks the calling thread for up to EXECUTE_TIMEOUT.
-    let mut handles: Vec<(usize, std::thread::JoinHandle<Value>)> = Vec::with_capacity(total);
-
-    // Collect any pre-validation errors as indexed results.
-    let mut results: Vec<(usize, Value)> = Vec::new();
-
-    for spec_result in specs {
-        match spec_result {
-            Err(err_msg) => {
-                // Extract idx from the error message prefix — stored as positional.
-                // We use a sentinel index derived from results.len() to avoid
-                // needing a separate counter.
-                let idx = results.len();
-                results.push((
-                    idx,
-                    json!({
-                        "index": idx, "ok": false, "error": err_msg
-                    }),
-                ));
-            }
-            Ok(spec) => {
-                let idx = spec.idx;
-                let target = spec.target.clone();
-                let tool_name = spec.tool_name.clone();
-                let request_id = spec.request_id.clone();
-                let payload_str = spec.payload_str.clone();
-
-                let handle = std::thread::spawn(move || {
-                    match fleet::send_to_node(&target, &request_id, &payload_str) {
-                        Err(e) => json!({
-                            "index":       idx,
-                            "target_node": target,
-                            "tool_name":   tool_name,
-                            "ok":          false,
-                            "error":       e,
-                        }),
-                        Ok(rx) => {
-                            tracing::debug!(
-                                target_node = %target,
-                                tool = %tool_name,
-                                request_id = %request_id,
-                                "fleet_batch_execute: awaiting op[{idx}]"
-                            );
-                            match rx.recv_timeout(EXECUTE_TIMEOUT) {
-                                Ok(response) => json!({
-                                    "index":       idx,
-                                    "target_node": target,
-                                    "tool_name":   tool_name,
-                                    "ok":          true,
-                                    "response":    response,
-                                }),
-                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    fleet::PENDING_REQUESTS.remove(&request_id);
-                                    json!({
-                                        "index":       idx,
-                                        "target_node": target,
-                                        "tool_name":   tool_name,
-                                        "ok":          false,
-                                        "error":       format!("timeout after {}s", EXECUTE_TIMEOUT.as_secs()),
-                                    })
-                                }
-                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                    fleet::PENDING_REQUESTS.remove(&request_id);
-                                    json!({
-                                        "index":       idx,
-                                        "target_node": target,
-                                        "tool_name":   tool_name,
-                                        "ok":          false,
-                                        "error":       "node disconnected before responding",
-                                    })
-                                }
-                            }
-                        }
-                    }
-                });
-
-                handles.push((idx, handle));
-            }
-        }
-    }
-
-    // Join all threads, preserving original order in the output array.
-    for (idx, handle) in handles {
-        let op_result = match handle.join() {
-            Ok(v) => v,
-            Err(_) => json!({
-                "index": idx, "ok": false,
-                "error": "operation thread panicked",
+            Ok(payload_str) => specs.push(DispatchSpec {
+                idx, target, tool_name, request_id, payload_str,
             }),
-        };
-        results.push((idx, op_result));
+            Err(e) => pre_errors.push((idx, json!({
+                "index": idx, "ok": false,
+                "error": format!("operations[{idx}]: serialisation error: {e}"),
+            }))),
+        }
     }
 
-    // Sort by original index so output order matches input order.
-    results.sort_by_key(|(idx, _)| *idx);
-    let ordered: Vec<Value> = results.into_iter().map(|(_, v)| v).collect();
+    let ordered = fan_out(pre_errors, specs);
+    serde_json::to_string_pretty(&json!({ "total": total, "results": ordered }))
+        .map_err(|e| e.to_string())
+}
 
-    serde_json::to_string_pretty(&json!({
-        "total":   total,
-        "results": ordered,
-    }))
-    .map_err(|e| e.to_string())
+// ── cortex_fleet_broadcast ────────────────────────────────────────────────────
+
+fn fleet_broadcast(args: &Value) -> Result<String, String> {
+    let tool_name = args["tool_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'tool_name' is required")?;
+
+    let base_params = args
+        .get("base_parameters")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let node_overrides = args
+        .get("node_overrides")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    // Snapshot node registry — DashMap iteration is safe but we want a stable
+    // list to assign deterministic indices regardless of registry changes mid-call.
+    let hostnames: Vec<String> = fleet::NODE_REGISTRY
+        .iter()
+        .map(|e| e.key().clone())
+        .collect();
+
+    if hostnames.is_empty() {
+        return serde_json::to_string_pretty(&json!({
+            "total": 0,
+            "results": [],
+            "message": "No nodes currently connected. Use cortex_fleet_list_nodes to check fleet status."
+        }))
+        .map_err(|e| e.to_string());
+    }
+
+    let total = hostnames.len();
+    let mut pre_errors: Vec<(usize, Value)> = Vec::new();
+    let mut specs: Vec<DispatchSpec> = Vec::with_capacity(total);
+
+    for (idx, hostname) in hostnames.into_iter().enumerate() {
+        // Merge: start with base_params, layer per-node overrides on top.
+        let mut merged = base_params.clone();
+        if let Some(ov_obj) = node_overrides.get(&hostname).and_then(|v| v.as_object()) {
+            if let Some(base_obj) = merged.as_object_mut() {
+                for (k, v) in ov_obj {
+                    base_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id":      request_id,
+            "method":  "tools/call",
+            "params":  { "name": tool_name, "arguments": merged }
+        });
+        match serde_json::to_string(&payload) {
+            Ok(payload_str) => specs.push(DispatchSpec {
+                idx,
+                target: hostname,
+                tool_name: tool_name.to_string(),
+                request_id,
+                payload_str,
+            }),
+            Err(e) => pre_errors.push((idx, json!({
+                "index":       idx,
+                "target_node": hostname,
+                "tool_name":   tool_name,
+                "ok":          false,
+                "error":       format!("serialisation error: {e}"),
+            }))),
+        }
+    }
+
+    let ordered = fan_out(pre_errors, specs);
+    serde_json::to_string_pretty(&json!({ "total": total, "results": ordered }))
+        .map_err(|e| e.to_string())
 }
 
 // ── Schemas ───────────────────────────────────────────────────────────────────
@@ -408,6 +476,45 @@ pub fn register_tools() -> Vec<CortexTool> {
                         }
                     },
                     "required": ["operations"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
+        },
+        // ── cortex_fleet_broadcast ────────────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_broadcast".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_broadcast",
+                "description": "Broadcast a single tool call to ALL currently connected remote nodes simultaneously \
+(map-reduce style). Results from every node are collected concurrently and returned as a unified array. \
+Performance: all nodes execute in parallel — total latency equals the slowest node, not the sum. \
+Ideal for: fleet-wide diagnostics, distributed semantic code search, sweeping config changes, \
+or running the same command on macOS/Linux/Windows nodes at once. \
+Use node_overrides to provide per-OS parameter variants (e.g. different shell command syntax).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tool_name": {
+                            "type": "string",
+                            "description": "The remote tool to invoke on every node, e.g. 'cortex_act_shell_exec', \
+'cortex_semantic_code_search', 'cortex_remote_take_screenshot'."
+                        },
+                        "base_parameters": {
+                            "type": "object",
+                            "description": "Default arguments sent to all nodes. Per-node overrides are merged on top of this.",
+                            "default": {}
+                        },
+                        "node_overrides": {
+                            "type": "object",
+                            "description": "Optional dictionary keyed by exact node hostname (from cortex_fleet_list_nodes). \
+Each value is a partial parameter object whose keys override the corresponding keys in base_parameters \
+for that node only. Example: {\"win-node\": {\"command\": \"dir\"}} while base has {\"command\": \"ls -la\"}.",
+                            "default": {}
+                        }
+                    },
+                    "required": ["tool_name"]
                 }
             }),
             handler: ToolHandler::Sync(fleet_handler),
