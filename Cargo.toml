@@ -17,6 +17,8 @@ members = [
     "crates/cortex-mcp",          # 🚀 Gateway — unified single-binary MCP server
     # ── Web Research & Scraping ────────────────────────────────────────────
     "crates/cortex-scout",         # 🌐 Scout  — web fetch / search / deep-research
+    # ── Remote Agent ──────────────────────────────────────────────────────
+    "crates/cortex-remote",        # 🤝 Remote — MCP HTTP/SSE agent for target machines
     # Tauri daemon manager — controls cortex-sync from the system tray
     "apps/cortex-daemon",
     # Cortex-Studio desktop dashboard (Tauri v2 + React)

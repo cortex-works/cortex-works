@@ -2053,6 +2053,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortex-remote"
+version = "0.2.0-alpha"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cortex-scout"
 version = "0.2.0-alpha"
 dependencies = [
