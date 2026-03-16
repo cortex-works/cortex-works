@@ -2,17 +2,25 @@
 //!
 //! Lightweight, cross-platform "Remote Hands" agent.
 //!
-//! Starts an MCP-compatible HTTP/SSE server on `0.0.0.0:47475` and accepts
-//! tool calls from any connected IDE or Proxy instance.
+//! ## Modes
+//!
+//! | Flag                            | Behaviour                                                          |
+//! |---------------------------------|--------------------------------------------------------------------|
+//! | `--listen <ADDR>`               | **Passive** — runs the MCP HTTP/SSE server (default).              |
+//! | `--connect <URL>`               | **Active** — dials out to a Fleet Commander.                       |
+//! | `--inject <CONTAINER> --connect <URL>` | **Inception** — copies binary into container and starts it. |
 //!
 //! ## Usage
 //!
 //! ```bash
-//! # Start the agent (default port 47475)
+//! # Passive mode on default port
 //! cargo run -p cortex-remote
 //!
-//! # Override port via environment variable
-//! CORTEX_REMOTE_PORT=9090 cargo run -p cortex-remote
+//! # Passive mode on a custom address
+//! cargo run -p cortex-remote -- --listen 0.0.0.0:9090
+//!
+//! # Reverse-tunnel mode (Phase 5 placeholder)
+//! cargo run -p cortex-remote -- --connect wss://sync.example.com/node/register
 //! ```
 //!
 //! ## Modules
@@ -20,14 +28,47 @@
 //! | Module      | Responsibility                                            |
 //! |-------------|-----------------------------------------------------------|
 //! | `server`    | Axum router, SSE transport, MCP JSON-RPC dispatch.        |
-//! | `tools`     | Tool registry and execution logic (`execute_command` …).  |
+//! | `tools`     | Tool registry and execution logic.                        |
 
+mod client;
 mod server;
 mod tools;
 
+use clap::Parser;
+
+// ── CLI definition ────────────────────────────────────────────────────────────
+
+/// cortex-remote — lightweight cross-platform Remote Hands agent.
+#[derive(Parser, Debug)]
+#[command(
+    name    = "cortex-remote",
+    version = env!("CARGO_PKG_VERSION"),
+    about   = "MCP-compatible Remote Hands agent. Runs in passive SSE mode by default."
+)]
+struct Args {
+    /// Address to listen on in passive SSE mode.
+    /// Ignored when --connect is supplied.
+    #[arg(long, default_value = "0.0.0.0:47475", value_name = "ADDR")]
+    listen: String,
+
+    /// WebSocket URL of the Fleet Commander (cortex-sync) to reverse-connect to.
+    /// When provided, the agent skips the passive server and dials outward instead.
+    #[arg(long, value_name = "URL")]
+    connect: Option<String>,
+
+    /// Docker Inception mode: copy the current binary into a running container
+    /// and start it in reverse-tunnel mode pointing at the --connect URL.
+    /// Requires --connect to also be set.
+    /// Example: cortex-remote --inject my_container --connect wss://fleet.example.com/node/register
+    #[arg(long, value_name = "CONTAINER")]
+    inject: Option<String>,
+}
+
+// ── Entry point ───────────────────────────────────────────────────────────────
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // ── Tracing setup (stderr only — stdout is reserved for future stdio mode)
+    // ── Tracing (stderr only — stdout is reserved for future stdio mode)
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -37,12 +78,100 @@ async fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let args = Args::parse();
+
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        os = std::env::consts::OS,
-        arch = std::env::consts::ARCH,
+        os      = std::env::consts::OS,
+        arch    = std::env::consts::ARCH,
         "cortex-remote starting"
     );
 
-    server::run().await
+    if let Some(ref container) = args.inject {
+        let url = args.connect.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("--inject requires --connect <URL> so the injected binary knows where to dial")
+        })?;
+        return inject_into_container(container, url);
+    }
+
+    if let Some(ref url) = args.connect {
+        run_reverse_client(url).await
+    } else {
+        run_passive_server(&args.listen).await
+    }
+}
+
+// ── Mode runners ──────────────────────────────────────────────────────────────
+
+/// Passive listen mode: start the MCP HTTP/SSE server on `addr`.
+async fn run_passive_server(addr: &str) -> anyhow::Result<()> {
+    server::run_passive_server(addr).await
+}
+
+/// Reverse-tunnel (dial-out) mode — dials `url`, receives JSON-RPC requests
+/// from the Fleet Commander over the WebSocket, and dispatches them through
+/// the shared MCP handler.  Reconnects automatically on any failure.
+async fn run_reverse_client(url: &str) -> anyhow::Result<()> {
+    client::run(url).await
+}
+
+/// Docker Inception mode.
+///
+/// Copies the current executable into `container` at `/tmp/cortex-remote` then
+/// starts it in the background with `--connect <url>`.  The freshly-injected
+/// binary will dial out to the Fleet Commander and register as a new node.
+///
+/// This function is **synchronous** (non-async) — it exits after the two
+/// `docker` commands complete successfully, so the host process terminates
+/// immediately rather than hanging.
+fn inject_into_container(container: &str, url: &str) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()
+        .map_err(|e| anyhow::anyhow!("Cannot locate current executable: {e}"))?;
+
+    let exe_str = exe
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("Executable path is not valid UTF-8"))?;
+
+    let dest = format!("{container}:/tmp/cortex-remote");
+
+    // ── Step 1: docker cp <exe> <container>:/tmp/cortex-remote ────────────
+    tracing::info!(exe = exe_str, container, "injecting binary via docker cp");
+    let cp_status = std::process::Command::new("docker")
+        .args(["cp", exe_str, &dest])
+        .status()
+        .map_err(|e| anyhow::anyhow!("Failed to run 'docker cp': {e}"))?;
+
+    if !cp_status.success() {
+        anyhow::bail!(
+            "docker cp exited with status {}: could not copy binary into '{container}'",
+            cp_status
+        );
+    }
+
+    // ── Step 2: docker exec -d <container> /tmp/cortex-remote --connect <url>
+    tracing::info!(container, url, "starting injected binary inside container");
+    let exec_status = std::process::Command::new("docker")
+        .args([
+            "exec",
+            "-d",
+            container,
+            "/tmp/cortex-remote",
+            "--connect",
+            url,
+        ])
+        .status()
+        .map_err(|e| anyhow::anyhow!("Failed to run 'docker exec': {e}"))?;
+
+    if !exec_status.success() {
+        anyhow::bail!(
+            "docker exec exited with status {}: could not start injected binary in '{container}'",
+            exec_status
+        );
+    }
+
+    println!(
+        "✓ cortex-remote injected into container '{container}' and started with --connect {url}"
+    );
+    println!("  The container node will appear in cortex_fleet_list_nodes once it connects.");
+    Ok(())
 }

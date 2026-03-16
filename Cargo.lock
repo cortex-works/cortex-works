@@ -2111,6 +2111,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "cortex-act",
+ "cortex-db",
  "cortexast",
  "dashmap",
  "enigo",

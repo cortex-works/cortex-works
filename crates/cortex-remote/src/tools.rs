@@ -27,6 +27,15 @@
 //! | `cortex_remote_fs_write`          | File Transfer  | Write base64 → file (max 5 MB, binary-safe)   |
 //! | `cortex_remote_capture_sequence`  | Vision         | Capture N frames over time → JPEG strip        |
 //! | `cortex_remote_get_profile`       | Identity       | Return OS/arch/hostname/capabilities           |
+//! | `cortex_code_explorer`            | AST / Read     | Workspace topology, map overview, deep slice   |
+//! | `cortex_symbol_analyzer`          | AST / Read     | Symbol read, usages, blast radius              |
+//! | `cortex_act_edit_ast`             | ACT / Write    | Symbol-level code edits (Rust/TS/Python)       |
+//! | `cortex_act_edit_data_graph`      | ACT / Write    | JSONPath JSON/YAML structural edits            |
+//! | `cortex_act_edit_markup`          | ACT / Write    | Markdown/HTML/XML structural edits             |
+//! | `cortex_act_shell_exec`           | ACT / Write    | Bounded shell + compiler diagnostics           |
+//! | `cortex_fs_manage`                | ACT / Write    | write/patch/mkdir/delete/rename/move/copy      |
+//! | `cortex_semantic_code_search`     | DB / Search    | Concept-based semantic search (vector index)   |
+//! | `cortex_search_exact`             | DB / Search    | Regex/ripgrep-style exact search               |
 
 use std::{
     sync::{Arc, LazyLock, Mutex},
@@ -444,6 +453,37 @@ pub fn list() -> Vec<Value> {
                 "required": ["action"]
             }
         }),
+        // ── Code Intelligence: Database-backed search tools ─────────────────
+        json!({
+            "name": "cortex_semantic_code_search",
+            "description": "Concept-based code search over the local semantic index on the remote machine. Use when you know the intent but not exact filenames or symbols. If the index is missing or stale, prefer cortex_search_exact or cortex_code_explorer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query":          { "type": "string",  "description": "Natural-language description of the code you are looking for." },
+                    "project_path":   { "type": "string",  "description": "Absolute path to the workspace root on the remote machine. Omit to search all indexed projects." },
+                    "limit":          { "type": "integer", "description": "Max number of symbols to return. Default 5.", "default": 5 },
+                    "extract_code":   { "type": "boolean", "description": "When true, inject exact code bodies — eliminates a follow-up cortex_code_explorer call. Default false.", "default": false },
+                    "min_similarity": { "type": "number",  "description": "Minimum cosine similarity threshold [0.0-1.0]. Default 0.0.", "default": 0.0 }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "cortex_search_exact",
+            "description": "Regex search over source files on the remote machine (ripgrep-style, ignore-aware). Returns file paths and 1-based line numbers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "regex_pattern":   { "type": "string",  "description": "Regex pattern to search for (Rust `regex` crate syntax)." },
+                    "project_path":    { "type": "string",  "description": "Absolute path to the workspace root on the remote machine. Omit to use cwd." },
+                    "file_extension":  { "type": "string",  "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'." },
+                    "include_pattern": { "type": "string",  "description": "Glob pattern to restrict which file paths are searched." },
+                    "max_results":     { "type": "integer", "description": "Max matched lines (default 50, hard cap 500).", "default": 50 }
+                },
+                "required": ["regex_pattern"]
+            }
+        }),
     ]
 }
 
@@ -471,7 +511,9 @@ pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
         | "cortex_act_edit_data_graph"
         | "cortex_act_edit_markup"
         | "cortex_act_shell_exec"
-        | "cortex_fs_manage" => act_tool_call(name, arguments).await,
+        | "cortex_fs_manage"
+        | "cortex_semantic_code_search"
+        | "cortex_search_exact" => act_tool_call(name, arguments).await,
         other => bail!("Unknown tool: {other}"),
     }
 }
