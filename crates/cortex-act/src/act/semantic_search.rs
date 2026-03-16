@@ -308,6 +308,8 @@ fn ensure_project_symbol_index(project_root: &Path, db: &LanceDb) -> Result<Inde
             "out".to_string(),
             ".cortexast".to_string(),
         ],
+        workspace_roots: Vec::new(),
+        extra_glob_excludes: Vec::new(),
     };
 
     let entries = scan_workspace(&scan_opts)

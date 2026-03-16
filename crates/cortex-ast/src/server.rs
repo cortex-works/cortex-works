@@ -17,14 +17,17 @@ use rayon::prelude::*;
 
 #[derive(Default)]
 pub struct ServerState {
-    /// Canonical workspace root. Populated from (highest priority first):
-    ///   1. `repoPath` field in a tool call — per-call override.
-    ///   2. MCP `initialize` params (`rootUri` / `rootPath` / `workspaceFolders`).
-    ///   3. CLI `--root` / `CORTEXAST_ROOT` env var — startup bootstrap.
-    ///   4. IDE-specific env vars (VSCODE_WORKSPACE_FOLDER, IDEA_INITIAL_DIRECTORY, …).
-    ///   5. Find-up heuristic on tool args (`path` / `target_dir` / `target`).
-    ///   6. `cwd` — last resort; refused if it equals $HOME or OS root.
-    repo_root: Option<PathBuf>,
+    /// All workspace roots, populated from (highest priority first):
+    ///   1. MCP `initialize` params — all `workspaceFolders` entries, or `rootUri` / `rootPath`.
+    ///   2. CLI `--root` / `CORTEXAST_ROOT` env var — startup bootstrap.
+    ///   3. IDE-specific env vars (VSCODE_WORKSPACE_FOLDER, IDEA_INITIAL_DIRECTORY, …).
+    ///   4. Find-up heuristic on tool args (`path` / `target_dir` / `target`).
+    ///   5. `cwd` — last resort; refused if it equals $HOME or OS root.
+    ///
+    /// `workspace_roots[0]` is the "primary" root used as fallback for single-root tools.
+    /// Multi-root workspaces (VS Code `.code-workspace`, Zed multi-project, JetBrains
+    /// polyrepo) populate multiple entries; single-root editors produce exactly one entry.
+    workspace_roots: Vec<PathBuf>,
 }
 
 /// Returns `true` for "useless" roots that indicate the server started with the
@@ -91,36 +94,51 @@ fn extract_path_from_uri(uri: &str) -> Option<PathBuf> {
 }
 
 impl ServerState {
-    /// Called once when the MCP `initialize` request is received.
-    /// Extracts the workspace root from standard LSP/MCP protocol fields and
-    /// writes it directly into `self.repo_root` — making the protocol signal
-    /// the definitive canonical root. This is the only approach that works
-    /// reliably across VS Code, Cursor, JetBrains, Zed, Neovim, and any other
-    /// editor that correctly implements the MCP/LSP initialize spec.
+    /// Returns the primary workspace root (first in `workspace_roots`).
+    #[allow(dead_code)]
+    pub(crate) fn primary_root(&self) -> Option<&PathBuf> {
+        self.workspace_roots.first()
+    }
+
+    /// Parses the MCP `initialize` request parameters and stores all workspace roots.
+    ///
+    /// Priority: `workspaceFolders` (all entries) → `rootUri` → `rootPath`.
+    /// When `workspaceFolders` contains multiple entries (VS Code multi-root workspace,
+    /// Zed multi-project, JetBrains polyrepo) every folder is captured so that scanning,
+    /// path relativisation, and cache-dir hashing all see the complete set.
     pub fn capture_init_root(&mut self, params: &serde_json::Value) {
-        // Priority: workspaceFolders[0].uri → rootUri → rootPath
-        // All three are standard MCP/LSP fields; strip file:// prefix and trailing slash.
-        let raw_uri = params
+        // Collect every workspaceFolders entry (multi-root path).
+        let mut roots: Vec<PathBuf> = params
             .get("workspaceFolders")
             .and_then(|f| f.as_array())
-            .and_then(|a| a.first())
-            .and_then(|f| f.get("uri").or_else(|| f.get("path")))
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                params
-                    .get("rootUri")
-                    .or_else(|| params.get("rootPath"))
-                    .and_then(|v| v.as_str())
-            });
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|folder| {
+                        folder
+                            .get("uri")
+                            .or_else(|| folder.get("path"))
+                            .and_then(|v| v.as_str())
+                            .and_then(extract_path_from_uri)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        // Use the cross-platform URI parser so Windows `file:///C:/...` URIs
-        // are decoded correctly (simple trim_start_matches leaves `/C:/...`).
-        let root = raw_uri.and_then(extract_path_from_uri);
+        // Fallback to rootUri / rootPath when workspaceFolders is absent or empty.
+        if roots.is_empty() {
+            let raw_uri = params
+                .get("rootUri")
+                .or_else(|| params.get("rootPath"))
+                .and_then(|v| v.as_str());
+            if let Some(r) = raw_uri.and_then(extract_path_from_uri) {
+                roots.push(r);
+            }
+        }
 
         // The protocol root is authoritative — overwrite any earlier bootstrap
         // value (env vars / --root) so the editor's own answer always wins.
-        if let Some(r) = root {
-            self.repo_root = Some(r);
+        if !roots.is_empty() {
+            self.workspace_roots = roots;
         }
     }
 
@@ -128,19 +146,19 @@ impl ServerState {
         // ── Step 1: Explicit parameter (highest priority) ─────────────────────
         if let Some(path) = params.get("repoPath").and_then(|v| v.as_str()) {
             let pb = PathBuf::from(path);
-            self.repo_root = Some(pb.clone());
+            self.workspace_roots = vec![pb.clone()];
             return Ok(pb);
         }
 
         // ── Step 2: Cached root (from MCP `initialize` or prior successful call)
         // This covers: --root CLI flag, CORTEXAST_ROOT, any IDE env var captured
         // at startup, and the MCP initialize protocol root (authoritative).
-        if let Some(root) = &self.repo_root {
+        if let Some(root) = self.workspace_roots.first() {
             return Ok(root.clone());
         }
 
         // ── Step 3: Cross-IDE environment variable cascade ────────────────────
-        // Reached only when self.repo_root wasn't set at startup (e.g. the IDE
+        // Reached only when workspace_roots wasn't populated at startup (e.g. the IDE
         // didn't export env vars into the MCP subprocess, AND no initialize was
         // received yet). Belt-and-suspenders: check the vars directly here too.
         let home = std::env::var("HOME")
@@ -166,7 +184,7 @@ impl ServerState {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         if let Some(pb) = env_root {
-            self.repo_root = Some(pb.clone());
+            self.workspace_roots = vec![pb.clone()];
             return Ok(pb);
         }
 
@@ -196,7 +214,7 @@ impl ServerState {
                     || parent.join("package.json").exists()
                 {
                     let found = parent.to_path_buf();
-                    self.repo_root = Some(found.clone());
+                    self.workspace_roots = vec![found.clone()];
                     return Ok(found);
                 }
                 current = parent.to_path_buf();
@@ -215,7 +233,7 @@ impl ServerState {
             ));
         }
 
-        self.repo_root = Some(fallback.clone());
+        self.workspace_roots = vec![fallback.clone()];
         Ok(fallback)
     }
 
@@ -300,29 +318,31 @@ impl ServerState {
                 "tools": [
                     {
                         "name": "cortex_code_explorer",
-                        "description": "Map an unfamiliar repo, deep-slice relevant files, or emit a signatures-only skeleton. Start with map_overview for orientation; use deep_slice when you need bodies and context.",
+                        "description": "Map an unfamiliar repo, inspect workspace topology, deep-slice relevant files, or emit a signatures-only skeleton. Start with workspace_topology or map_overview for orientation; use deep_slice when you need bodies and context. You can operate on multiple workspace roots simultaneously. Provide arrays of target directories (e.g. target_dirs=['[ProjectA]','[ProjectB]']) to analyze or edit cross-repo features.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "action": {
                                     "type": "string",
-                                    "enum": ["map_overview", "deep_slice", "skeleton"],
-                                    "description": "map_overview: bird's-eye symbol map of a dir (requires target_dir='.'). deep_slice: token-budgeted XML with bodies (requires target file/dir; use single_file=true for a specific file, query for semantic ranking). skeleton: project-wide YAML signatures-only constitution."
+                                    "enum": ["workspace_topology", "map_overview", "deep_slice", "skeleton"],
+                                    "description": "workspace_topology: ultra-low-token workspace summary listing only discovered projects, manifests, and language hints. map_overview: bird's-eye symbol map of one or more dirs; in multi-root mode prefer target_dirs=['[Host]','[Daemon]'] instead of '.'. deep_slice: token-budgeted XML with bodies (requires target file/dir; use single_file=true for a specific file, query for semantic ranking). skeleton: project-wide YAML signatures-only constitution for one or more explicit target dirs."
                                 },
-                                "repoPath": { "type": "string", "description": "Abs path to repo root. Default: cwd." },
+                                "repoPath": { "type": "string", "description": "Abs path to the primary repo root. Omit when using [FolderName]/ prefixed paths (multi-root workspace)." },
                                 "target_project": { "type": "string", "description": "Cross-project: ID or abs path from network map. Overrides repoPath." },
-                                "target_dir": { "type": "string", "description": "(map_overview) Dir to map. Use '.' for repo root." },
+                                "target_dirs": { "type": "array", "items": { "type": "string" }, "description": "(map_overview, skeleton) One or more dirs to analyze. In multi-root workspaces, prefer explicit prefixes such as ['[Host]','[Daemon]'] or ['[Host]/src','[Daemon]/src'] to conserve tokens and analyze cross-repo features simultaneously." },
+                                "target_dir": { "type": "string", "description": "Deprecated singular form of target_dirs. Kept for compatibility; prefer target_dirs=[...] moving forward." },
                                 "search_filter": { "type": "string", "description": "(map_overview) Case-insensitive substring filter. OR via 'foo|bar'." },
                                 "max_chars": { "type": "integer", "description": "Max output chars. Default 8000." },
                                 "ignore_gitignore": { "type": "boolean", "description": "(map_overview) Include git-ignored files." },
                                 "exclude": { "type": "array", "items": { "type": "string" }, "description": "Dir names to skip (e.g. ['node_modules','build'])." },
-                                "target": { "type": "string", "description": "(deep_slice) Relative path to file or dir." },
+                                "target": { "type": "string", "description": "(deep_slice) Relative path to file or dir. In multi-root workspaces prefix with [FolderName]/, e.g. '[AnvilSynth]/src/main.rs'." },
                                 "budget_tokens": { "type": "integer", "exclusiveMinimum": 0, "description": "(deep_slice) Token budget. Default 32000." },
                                 "skeleton_only": { "type": "boolean", "description": "(deep_slice) Strip function bodies, return signatures only." },
                                 "query": { "type": "string", "description": "(deep_slice) Semantic query for vector-ranked file selection." },
                                 "query_limit": { "type": "integer", "description": "(deep_slice) Max files returned in query mode." },
                                 "single_file": { "type": "boolean", "description": "(deep_slice) Skip vector search; return only the exact target file." },
-                                "only_dir": { "type": "string", "description": "(deep_slice) Restrict semantic search to this subdir only." },
+                                "only_dirs": { "type": "array", "items": { "type": "string" }, "description": "(deep_slice) Restrict semantic search to one or more dirs, e.g. ['[Backend]','[Frontend]']. You can operate on multiple workspace roots simultaneously; use arrays to scope cross-repo feature work without indexing the whole workspace." },
+                                "only_dir": { "type": "string", "description": "Deprecated singular form of only_dirs. Kept for compatibility; prefer only_dirs=[...] moving forward." },
                                 "max_files": { "type": "integer", "description": "(skeleton) Max source files to include (default 200, hard cap 500)." },
                                 "extensions": { "type": "array", "items": { "type": "string" }, "description": "(skeleton) Optional list of file extensions to include (e.g. ['rs','ts']). Omit for all supported languages." }
                             },
@@ -340,15 +360,15 @@ impl ServerState {
                                     "enum": ["read_source", "find_usages", "find_implementations", "blast_radius", "propagation_checklist"],
                                     "description": "read_source (needs path+symbol_name). find_usages (needs symbol_name+target_dir). find_implementations. blast_radius (run before rename/delete). propagation_checklist (shared type update checklist)."
                                 },
-                                "repoPath": { "type": "string", "description": "Abs path to repo root." },
+                                "repoPath": { "type": "string", "description": "Abs path to the primary repo root. Omit when using [FolderName]/ prefixed paths (multi-root workspace)." },
                                 "target_project": { "type": "string", "description": "Cross-project: ID or abs path. Overrides repoPath." },
                                 "symbol_name": { "type": "string", "description": "Target symbol name (exact, no regex)." },
-                                "target_dir": { "type": "string", "description": "Scope dir ('.' = whole repo). Required for find_usages/blast_radius." },
+                                "target_dir": { "type": "string", "description": "Scope dir ('.' = whole repo). In multi-root workspaces prefix with [FolderName]/ to target a specific root, e.g. '[Host]/src'. Required for find_usages/blast_radius." },
                                 "ignore_gitignore": { "type": "boolean", "description": "(propagation_checklist) Include git-ignored files." },
                                 "max_chars": { "type": "integer", "description": "Max output chars. Default 8000." },
-                                "only_dir": { "type": "string", "description": "(propagation_checklist) Restrict scan to this subdir." },
+                                "only_dir": { "type": "string", "description": "(propagation_checklist) Restrict scan to this subdir. Accepts [FolderName]/ prefix for multi-root." },
                                 "aliases": { "type": "array", "items": { "type": "string" }, "description": "(propagation_checklist) Alternative names across language boundaries." },
-                                "path": { "type": "string", "description": "(read_source) Source file. Required." },
+                                "path": { "type": "string", "description": "(read_source) Source file. Accepts [FolderName]/path/to/file for multi-root workspaces. Required." },
                                 "symbol_names": { "type": "array", "items": { "type": "string" }, "description": "(read_source) Batch: extract multiple symbols from path." },
                                 "skeleton_only": { "type": "boolean", "description": "(read_source) Return signatures only, strip bodies." },
                                 "instance_index": { "type": "integer", "description": "(read_source) 0-based index when symbol has multiple definitions in the file." },
@@ -369,10 +389,10 @@ impl ServerState {
                                     "enum": ["save_checkpoint", "list_checkpoints", "compare_checkpoint", "delete_checkpoint"],
                                     "description": "save_checkpoint: snapshot symbol before edit (needs path+symbol_name+tag). list_checkpoints: list all saved tags. compare_checkpoint: AST diff between two tags (needs symbol_name+tag_a+tag_b; tag_b='__live__' for on-disk state). delete_checkpoint: remove by namespace/symbol/tag."
                                 },
-                                "repoPath": { "type": "string", "description": "Abs path to repo root." },
+                                "repoPath": { "type": "string", "description": "Abs path to the primary repo root. Omit when using [FolderName]/ prefixed paths (multi-root workspace)." },
                                 "namespace": { "type": "string", "description": "Checkpoint group (default 'default'). delete_checkpoint with namespace only purges the whole group." },
                                 "max_chars": { "type": "integer", "description": "Max output chars. Default 8000." },
-                                "path": { "type": "string", "description": "Source file (required for save; optional for compare)." },
+                                "path": { "type": "string", "description": "Source file. Accepts [FolderName]/path/to/file for multi-root workspaces. Required for save; optional for compare." },
                                 "symbol_name": { "type": "string", "description": "Target symbol name." },
                                 "semantic_tag": { "type": "string", "description": "Tag name (e.g. 'pre-refactor')." },
                                 "tag": { "type": "string", "description": "Alias for semantic_tag." },
@@ -503,8 +523,9 @@ impl ServerState {
                             let repo_root = self
                                 .resolve_target_project(&args)
                                 .unwrap_or_else(|_| std::env::current_dir().unwrap());
-                            let cortex_dir = repo_root.join(".cortexast");
-                            let db_dir = cortex_dir.join("db");
+                            let db_dir = crate::config::central_cache_dir(&self.workspace_roots)
+                                .unwrap_or_else(|| repo_root.join(".cortexast"))
+                                .join("db");
                             if db_dir.exists() {
                                 if let Ok(mut index) = crate::vector_store::CodebaseIndex::open(
                                     &repo_root,
@@ -538,18 +559,36 @@ impl ServerState {
                     .unwrap_or("")
                     .trim();
                 match action {
+                    "workspace_topology" => {
+                        let repo_root = match self.resolve_target_project(&args) {
+                            Ok(r) => r,
+                            Err(e) => return err(e),
+                        };
+                        let cfg = load_config(&repo_root);
+                        let discovery_opts = crate::workspace::WorkspaceDiscoveryOptions {
+                            max_depth: cfg.huge_codebase.member_scan_depth,
+                            include_patterns: cfg.huge_codebase.include_members.clone(),
+                            exclude_patterns: cfg.huge_codebase.exclude_members.clone(),
+                        };
+                        let topology_roots = effective_workspace_roots(&repo_root, &self.workspace_roots, &args);
+                        match crate::workspace::render_workspace_topology(&topology_roots, &discovery_opts) {
+                            Ok(s) => ok(s),
+                            Err(e) => err(format!("workspace_topology failed: {e}")),
+                        }
+                    }
                     "map_overview" => {
                         let repo_root = match self.resolve_target_project(&args) {
                             Ok(r) => r,
                             Err(e) => return err(e),
                         };
-                        let Some(target_str) = args.get("target_dir").and_then(|v| v.as_str())
-                        else {
+                        let target_strs = parse_string_array_arg(&args, "target_dirs", "target_dir");
+                        if target_strs.is_empty() {
                             return err(
-                                "Error: action 'map_overview' requires the 'target_dir' parameter (e.g. '.' for the whole repo). \
-                                Please call cortex_code_explorer again with action='map_overview' and target_dir='.'.".to_string()
+                                "Error: action 'map_overview' requires 'target_dirs' (array of directories). \
+                                In multi-root workspaces, prefer explicit prefixes such as target_dirs=['[Host]','[Daemon]'] instead of '.'. \
+                                You can operate on multiple workspace roots simultaneously. Provide arrays of target directories to analyze cross-repo features.".to_string()
                             );
-                        };
+                        }
                         let search_filter = args
                             .get("search_filter")
                             .and_then(|v| v.as_str())
@@ -569,36 +608,42 @@ impl ServerState {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let target_dir = resolve_path(&repo_root, target_str);
+                        let target_dirs: Vec<PathBuf> = target_strs
+                            .iter()
+                            .map(|target_str| resolve_path(&repo_root, &self.workspace_roots, target_str))
+                            .collect();
 
                         // Proactive guardrail: agents often hallucinate paths.
-                        if !target_dir.exists() {
-                            let mut entries: Vec<String> = Vec::new();
-                            if let Ok(rd) = std::fs::read_dir(&repo_root) {
-                                for e in rd.flatten() {
-                                    if let Some(name) = e.file_name().to_str() {
-                                        entries.push(name.to_string());
+                        for (target_str, target_dir) in target_strs.iter().zip(target_dirs.iter()) {
+                            if !target_dir.exists() {
+                                let mut entries: Vec<String> = Vec::new();
+                                if let Ok(rd) = std::fs::read_dir(&repo_root) {
+                                    for e in rd.flatten() {
+                                        if let Some(name) = e.file_name().to_str() {
+                                            entries.push(name.to_string());
+                                        }
                                     }
                                 }
-                            }
-                            entries.sort();
-                            let shown: Vec<String> = entries.into_iter().take(30).collect();
-                            return err(format!(
-                                "Error: Path '{}' does not exist in repo root '{}'.\n\
+                                entries.sort();
+                                let shown: Vec<String> = entries.into_iter().take(30).collect();
+                                return err(format!(
+                                    "Error: Path '{}' does not exist in repo root '{}'.\n\
 Available top-level entries in this repo: [{}].\n\
-Please correct your target_dir (or pass repoPath explicitly).",
-                                target_str,
-                                repo_root.display(),
-                                shown
-                                    .into_iter()
-                                    .map(|s| format!("'{}'", s))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ));
+Please correct your target_dirs array (or pass repoPath explicitly).\n\
+You can operate on multiple workspace roots simultaneously. Provide arrays of target directories (e.g. target_dirs=['[ProjectA]','[ProjectB]']) to analyze cross-repo features.",
+                                    target_str,
+                                    repo_root.display(),
+                                    shown
+                                        .into_iter()
+                                        .map(|s| format!("'{}'", s))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ));
+                            }
                         }
 
                         match repo_map_with_filter(
-                            &target_dir,
+                            &target_dirs,
                             search_filter,
                             max_chars,
                             ignore_gitignore,
@@ -613,7 +658,21 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             Ok(r) => r,
                             Err(e) => return err(e),
                         };
-                        match crate::skeleton::render_project_skeleton(&repo_root, &args) {
+                        let target_strs = parse_string_array_arg(&args, "target_dirs", "target_dir");
+                        let target_dirs: Vec<PathBuf> = if target_strs.is_empty() {
+                            effective_workspace_roots(&repo_root, &self.workspace_roots, &args)
+                        } else {
+                            target_strs
+                                .iter()
+                                .map(|target_str| resolve_path(&repo_root, &self.workspace_roots, target_str))
+                                .collect()
+                        };
+                        match crate::skeleton::render_project_skeleton(
+                            &repo_root,
+                            &self.workspace_roots,
+                            &target_dirs,
+                            &args,
+                        ) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("skeleton failed: {e}")),
                         }
@@ -630,16 +689,12 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 Please call cortex_code_explorer again with action='deep_slice' and target='<path>'.".to_string()
                             );
                         };
-                        let target = PathBuf::from(target_str);
+                        let target = resolve_path(&repo_root, &self.workspace_roots, target_str);
 
                         // Proactive path guard: give a "did you mean?" hint when the target
                         // doesn't exist (e.g. agent passes "orchestrator" instead of "orchestrator.rs").
                         {
-                            let target_abs = if target.is_absolute() {
-                                target.clone()
-                            } else {
-                                repo_root.join(&target)
-                            };
+                            let target_abs = target.clone();
                             if !target_abs.exists() {
                                 let stem = target_abs
                                     .file_stem()
@@ -677,7 +732,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 };
                                 return err(format!(
                                     "Error: Target '{}' does not exist in repo root '{}'.{hint}\n\
-                                    Tip: Use cortex_code_explorer(action='map_overview', target_dir='.') \
+                                    Tip: Use cortex_code_explorer(action='workspace_topology') first, then cortex_code_explorer(action='map_overview', target_dirs=['[ProjectA]']) \
                                     to browse the repo structure first.",
                                     target_str,
                                     repo_root.display(),
@@ -711,13 +766,13 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
 
-                        // `only_dir` scopes vector-search candidates to a subdirectory (poly-repo
-                        // support). When combined with `query=`, prevents cross-module spill.
-                        let only_dir_path: Option<PathBuf> = args
-                            .get("only_dir")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(|s| resolve_path(&repo_root, s));
+                        // `only_dirs` scopes vector-search candidates to one or more subdirectories
+                        // (poly-repo support). When combined with `query=`, prevents cross-module spill.
+                        let only_dirs = parse_string_array_arg(&args, "only_dirs", "only_dir");
+                        let only_dir_prefixes: Vec<String> = only_dirs
+                            .iter()
+                            .filter_map(|s| normalize_scope_prefix(&repo_root, &self.workspace_roots, s))
+                            .collect();
 
                         // Optional vector search query (skipped when single_file=true).
                         if !single_file {
@@ -733,7 +788,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 match self.run_query_slice(
                                     &repo_root,
                                     &target,
-                                    only_dir_path.as_deref(),
+                                    &only_dir_prefixes,
                                     q,
                                     query_limit,
                                     budget_tokens,
@@ -746,7 +801,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             }
                         }
 
-                        match slice_to_xml(&repo_root, &target, budget_tokens, &cfg, skeleton_only)
+                        match slice_to_xml(&repo_root, &self.workspace_roots, &target, budget_tokens, &cfg, skeleton_only)
                         {
                             Ok((xml, _meta)) => ok(xml),
                             Err(e) => err(format!("slice failed: {e}")),
@@ -754,8 +809,8 @@ Please correct your target_dir (or pass repoPath explicitly).",
                     }
                     _ => err(format!(
                         "Error: Invalid or missing 'action' for cortex_code_explorer: received '{action}'. \
-                        Choose one of: 'map_overview' (repo structure map), 'deep_slice' (token-budgeted content slice), or 'skeleton' (project-wide YAML signatures). \
-                        Example: cortex_code_explorer with action='map_overview' and target_dir='.'"
+                        Choose one of: 'workspace_topology' (project-only workspace summary), 'map_overview' (repo structure map), 'deep_slice' (token-budgeted content slice), or 'skeleton' (project-wide YAML signatures). \
+                        You can operate on multiple workspace roots simultaneously. Provide arrays of target directories, e.g. target_dirs=['[ProjectA]','[ProjectB]']."
                     )),
                 }
             }
@@ -779,7 +834,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 Tip: use cortex_code_explorer(action=map_overview) first if you are unsure of the file path.".to_string()
                             );
                         };
-                        let abs = resolve_path(&repo_root, p);
+                        let abs = resolve_path(&repo_root, &self.workspace_roots, p);
                         let skeleton_only = args
                             .get("skeleton_only")
                             .and_then(|v| v.as_bool())
@@ -844,7 +899,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 Please call cortex_symbol_analyzer again with action='find_usages', symbol_name='<name>', and target_dir='.'.".to_string()
                             );
                         };
-                        let target_dir = resolve_path(&repo_root, target_str);
+                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
                         match find_usages(&target_dir, sym) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("find_usages failed: {e}")),
@@ -869,7 +924,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 Please call cortex_symbol_analyzer again with action='find_implementations', symbol_name='<name>', and target_dir='.'.".to_string()
                             );
                         };
-                        let target_dir = resolve_path(&repo_root, target_str);
+                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
                         match find_implementations(&target_dir, sym) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("find_implementations failed: {e}")),
@@ -894,7 +949,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                                 Please call cortex_symbol_analyzer again with action='blast_radius', symbol_name='<name>', and target_dir='.'.".to_string()
                             );
                         };
-                        let target_dir = resolve_path(&repo_root, target_str);
+                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
                         match call_hierarchy(&target_dir, sym) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("call_hierarchy failed: {e}")),
@@ -912,7 +967,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             .map(|s| s.trim())
                             .filter(|s| !s.is_empty())
                         {
-                            let abs = resolve_path(&repo_root, changed_path);
+                            let abs = resolve_path(&repo_root, &self.workspace_roots, changed_path);
                             let max_symbols =
                                 args.get("max_symbols")
                                     .and_then(|v| v.as_u64())
@@ -976,7 +1031,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             .get("target_dir")
                             .and_then(|v| v.as_str())
                             .unwrap_or(".");
-                        let target_dir = resolve_path(&repo_root, target_str);
+                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
                         let ignore_gitignore = args
                             .get("ignore_gitignore")
                             .and_then(|v| v.as_bool())
@@ -989,7 +1044,7 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             .and_then(|v| v.as_str())
                             .filter(|s| !s.is_empty())
                         {
-                            resolve_path(&repo_root, od)
+                            resolve_path(&repo_root, &self.workspace_roots, od)
                         } else {
                             target_dir
                         };
@@ -1055,7 +1110,15 @@ Please correct your target_dir (or pass repoPath explicitly).",
                             .or_else(|| args.get("tag").and_then(|v| v.as_str()))
                             .unwrap_or("");
                         let namespace = args.get("namespace").and_then(|v| v.as_str());
-                        match checkpoint_symbol(&repo_root, &cfg, p, sym, tag, namespace) {
+                        match checkpoint_symbol(
+                            &repo_root,
+                            &self.workspace_roots,
+                            &cfg,
+                            p,
+                            sym,
+                            tag,
+                            namespace,
+                        ) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("checkpoint_symbol failed: {e}")),
                         }
@@ -1112,7 +1175,16 @@ Please correct your target_dir (or pass repoPath explicitly).",
 Please call cortex_chronos again with action='compare_checkpoint', symbol_name='<name>', tag_a='<snapshot-tag>', tag_b='__live__', and path='<file>'.".to_string()
                             );
                         }
-                        match compare_symbol(&repo_root, &cfg, sym, tag_a, tag_b, path, namespace) {
+                        match compare_symbol(
+                            &repo_root,
+                            &self.workspace_roots,
+                            &cfg,
+                            sym,
+                            tag_a,
+                            tag_b,
+                            path,
+                            namespace,
+                        ) {
                             Ok(s) => ok(s),
                             Err(e) => {
                                 let msg = e.to_string();
@@ -1170,6 +1242,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
 
                         match crate::chronos::delete_checkpoints(
                             &repo_root,
+                            &self.workspace_roots,
                             &cfg,
                             symbol_name,
                             semantic_tag,
@@ -1303,7 +1376,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 let Some(p) = args.get("path").and_then(|v| v.as_str()) else {
                     return err("Missing path".to_string());
                 };
-                let abs = resolve_path(&repo_root, p);
+                let abs = resolve_path(&repo_root, &self.workspace_roots, p);
                 match render_skeleton(&abs) {
                     Ok(s) => ok(s),
                     Err(e) => err(format!("skeleton failed: {e}")),
@@ -1320,7 +1393,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
         &mut self,
         repo_root: &std::path::Path,
         target: &std::path::Path,
-        only_dir: Option<&std::path::Path>,
+        only_dirs: &[String],
         query: &str,
         query_limit: Option<usize>,
         budget_tokens: usize,
@@ -1338,13 +1411,37 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
 
         let opts = ScanOptions {
             repo_root: repo_root.to_path_buf(),
+            workspace_roots: self.workspace_roots.clone(),
             target: target.to_path_buf(),
             max_file_bytes: cfg.token_estimator.max_file_bytes,
             exclude_dir_names,
+            extra_glob_excludes: Vec::new(),
         };
         let entries = scan_workspace(&opts)?;
 
-        let db_dir = repo_root.join(&cfg.output_dir).join("db");
+        let auto_scope_prefixes = if only_dirs.is_empty() {
+            auto_scope_prefixes(repo_root, &self.workspace_roots, target)
+        } else {
+            only_dirs.to_vec()
+        };
+
+        let candidate_entries: Vec<&crate::scanner::FileEntry> = if auto_scope_prefixes.is_empty() {
+            entries.iter().collect()
+        } else {
+            entries
+                .iter()
+                .filter(|e| {
+                    let rel = e.rel_path.to_string_lossy().replace('\\', "/");
+                    auto_scope_prefixes
+                        .iter()
+                        .any(|prefix| rel == *prefix || rel.starts_with(&format!("{prefix}/")))
+                })
+                .collect()
+        };
+
+        let db_dir = crate::config::central_cache_dir(&self.workspace_roots)
+            .unwrap_or_else(|| repo_root.join(&cfg.output_dir))
+            .join("db");
         let model_id = cfg.vector_search.model.as_str();
         let chunk_lines = cfg.vector_search.chunk_lines;
         let mut index = CodebaseIndex::open(repo_root, &db_dir, model_id, chunk_lines)?;
@@ -1362,7 +1459,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
             .filter(|s| s.len() >= 2)
             .collect();
 
-        let mut scored: Vec<(i32, usize)> = entries
+        let mut scored: Vec<(i32, usize)> = candidate_entries
             .iter()
             .enumerate()
             .map(|(i, e)| {
@@ -1372,12 +1469,12 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
             .collect();
         scored.sort_by(|(sa, ia), (sb, ib)| {
             sb.cmp(sa)
-                .then_with(|| entries[*ia].bytes.cmp(&entries[*ib].bytes))
+                .then_with(|| candidate_entries[*ia].bytes.cmp(&candidate_entries[*ib].bytes))
         });
 
         let mut to_index: Vec<(String, PathBuf)> = Vec::new();
         for (_score, idx) in scored.iter().take(max_candidates) {
-            let e = &entries[*idx];
+            let e = candidate_entries[*idx];
             let rel = e.rel_path.to_string_lossy().replace('\\', "/");
             if matches!(index.needs_reindex_path(&rel, &e.abs_path), Ok(true)) {
                 to_index.push((rel, e.abs_path.clone()));
@@ -1405,50 +1502,173 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
             index.search(&q_owned, limit).await.unwrap_or_default()
         });
 
-        // Scope results to `only_dir` when provided, or auto-scope to the target's
-        // directory when target is a file — prevents cross-module semantic spill in
-        // poly-repo / microservice codebases ("goes wide" issue).
-        let scope_prefix: Option<String> = only_dir
-            .map(|p| {
-                let rel = p.strip_prefix(repo_root).unwrap_or(p);
-                let s = rel.to_string_lossy().replace('\\', "/");
-                if s.is_empty() { None } else { Some(s) }
-            })
-            .unwrap_or_else(|| {
-                // Auto-scope to target directory when target is a specific file.
-                if target.is_file() {
-                    let parent = target.parent().unwrap_or(target);
-                    let rel = parent.strip_prefix(repo_root).unwrap_or(parent);
-                    let s = rel.to_string_lossy().replace('\\', "/");
-                    if s.is_empty() { None } else { Some(s) }
-                } else {
-                    let rel = target.strip_prefix(repo_root).unwrap_or(target);
-                    let s = rel.to_string_lossy().replace('\\', "/");
-                    if s.is_empty() { None } else { Some(s) }
-                }
+        if !auto_scope_prefixes.is_empty() {
+            rel_paths.retain(|p| {
+                auto_scope_prefixes
+                    .iter()
+                    .any(|prefix| p == prefix || p.starts_with(&format!("{prefix}/")))
             });
-
-        if let Some(ref prefix) = scope_prefix {
-            rel_paths.retain(|p| p.starts_with(prefix.as_str()));
         }
 
         let (xml, _meta) = if rel_paths.is_empty() {
-            slice_to_xml(repo_root, target, budget_tokens, cfg, skeleton_only)?
+            slice_to_xml(repo_root, &self.workspace_roots, target, budget_tokens, cfg, skeleton_only)?
         } else {
-            slice_paths_to_xml(repo_root, &rel_paths, budget_tokens, cfg, skeleton_only)?
+            slice_paths_to_xml(
+                repo_root,
+                &self.workspace_roots,
+                &rel_paths,
+                Some(&auto_scope_prefixes),
+                budget_tokens,
+                cfg,
+                skeleton_only,
+            )?
         };
         Ok(xml)
     }
 }
 
-/// Resolve a path parameter: if absolute, use as-is; otherwise join to repo_root.
-fn resolve_path(repo_root: &std::path::Path, p: &str) -> PathBuf {
+fn parse_string_array_arg(
+    args: &serde_json::Value,
+    plural_key: &str,
+    singular_key: &str,
+) -> Vec<String> {
+    if let Some(arr) = args.get(plural_key).and_then(|v| v.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+
+    args.get(singular_key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![s])
+        .unwrap_or_default()
+}
+
+fn effective_workspace_roots(
+    repo_root: &std::path::Path,
+    workspace_roots: &[PathBuf],
+    args: &serde_json::Value,
+) -> Vec<PathBuf> {
+    if args.get("repoPath").and_then(|v| v.as_str()).is_some() {
+        return vec![repo_root.to_path_buf()];
+    }
+    if workspace_roots.is_empty() {
+        vec![repo_root.to_path_buf()]
+    } else {
+        workspace_roots.to_vec()
+    }
+}
+
+fn normalize_scope_prefix(
+    repo_root: &std::path::Path,
+    workspace_roots: &[PathBuf],
+    raw: &str,
+) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with('[') {
+        return Some(raw.trim_end_matches('/').replace('\\', "/"));
+    }
+
+    let pb = PathBuf::from(raw);
+    if pb.is_absolute() {
+        return rel_prefix_for_path(repo_root, workspace_roots, &pb);
+    }
+
+    Some(raw.trim_end_matches('/').replace('\\', "/"))
+}
+
+fn rel_prefix_for_path(
+    repo_root: &std::path::Path,
+    workspace_roots: &[PathBuf],
+    path: &std::path::Path,
+) -> Option<String> {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    for root in workspace_roots {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if let Ok(rel) = path.strip_prefix(&root) {
+            let root_name = root.file_name().map(|s| s.to_string_lossy()).unwrap_or_default();
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            return Some(if rel.is_empty() {
+                format!("[{root_name}]")
+            } else {
+                format!("[{root_name}]/{rel}")
+            });
+        }
+    }
+
+    path.strip_prefix(repo_root)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+}
+
+fn auto_scope_prefixes(
+    repo_root: &std::path::Path,
+    workspace_roots: &[PathBuf],
+    target: &std::path::Path,
+) -> Vec<String> {
+    let scope_path = if target.is_file() {
+        target.parent().unwrap_or(target)
+    } else {
+        target
+    };
+    rel_prefix_for_path(repo_root, workspace_roots, scope_path)
+        .map(|s| vec![s])
+        .unwrap_or_default()
+}
+
+/// Resolve a path parameter to an absolute `PathBuf`, understanding the
+/// `[FolderName]/path/to/file` convention used by multi-root workspaces.
+///
+/// Resolution priority:
+/// 1. Absolute paths — returned as-is.
+/// 2. `[FolderName]/rest` — the `FolderName` is matched (case-sensitive) against
+///    the directory names of `workspace_roots`. The remainder of the path is then
+///    joined against the matching root. This is the "reverse routing" step that
+///    lets the LLM target files in any workspace folder unambiguously.
+/// 3. Bare relative paths — joined against `repo_root` (the primary root).
+fn resolve_path(repo_root: &std::path::Path, workspace_roots: &[PathBuf], p: &str) -> PathBuf {
     let pb = PathBuf::from(p);
     if pb.is_absolute() {
-        pb
-    } else {
-        repo_root.join(p)
+        return pb;
     }
+
+    // Decode `[FolderName]/rest` prefix produced by the multi-root scanner.
+    if let Some(inner) = p.strip_prefix('[') {
+        if let Some(bracket_end) = inner.find(']') {
+            let folder_name = &inner[..bracket_end];
+            // `]/` is 2 chars; bare `[Name]` with nothing after is fine (root itself).
+            let subpath = inner
+                .get(bracket_end + 2..)
+                .unwrap_or("")
+                .trim_start_matches('/');
+
+            for root in workspace_roots {
+                let root_name = root
+                    .file_name()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
+                if root_name == folder_name {
+                    return if subpath.is_empty() {
+                        root.clone()
+                    } else {
+                        root.join(subpath)
+                    };
+                }
+            }
+            // No matching root found — fall through to standard join.
+        }
+    }
+
+    repo_root.join(p)
 }
 
 fn score_path(rel_path: &str, terms: &[String]) -> i32 {
@@ -1505,7 +1725,7 @@ pub fn run_stdio_server(startup_root: Option<PathBuf>) -> Result<()> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     if let Some(r) = startup_root.or(env_root) {
-        state.repo_root = Some(r);
+        state.workspace_roots = vec![r];
     }
 
     for line in stdin.lock().lines() {

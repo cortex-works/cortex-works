@@ -16,6 +16,25 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceTopologyEntry {
+    pub prefix: String,
+    pub name: String,
+    pub manifest_kind: ManifestKind,
+    pub languages: Vec<String>,
+    pub kind: String,
+}
+
+fn languages_for_manifest_kind(kind: &ManifestKind) -> Vec<String> {
+    match kind {
+        ManifestKind::Cargo => vec!["rust".to_string()],
+        ManifestKind::Npm => vec!["typescript".to_string(), "javascript".to_string()],
+        ManifestKind::Python => vec!["python".to_string()],
+        ManifestKind::Go => vec!["go".to_string()],
+        ManifestKind::Unknown => vec![],
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceMember {
     /// Display name of the member (crate name, npm package name, dir name).
     pub name: String,
@@ -414,4 +433,125 @@ pub fn find_containing_member<'a>(
         .iter()
         .filter(|m| target.starts_with(&m.abs_path))
         .max_by_key(|m| m.abs_path.components().count())
+}
+
+/// Multi-root variant of [`discover_workspace_members`].
+///
+/// When `roots` has a single entry this is identical to calling
+/// `discover_workspace_members(roots[0], opts)`.
+///
+/// When `roots` has 2+ entries (VS Code `.code-workspace`, Zed multi-project,
+/// JetBrains polyrepo) each root is discovered independently:
+/// - Members from root `N` have their `rel_path` prefixed with `[FolderName]/`
+///   (matching the convention used by `scan_workspace` in the scanner).
+/// - `abs_path` is unchanged — it always points to the real on-disk location.
+pub fn discover_workspace_members_multi(
+    roots: &[PathBuf],
+    opts: &WorkspaceDiscoveryOptions,
+) -> Result<Vec<WorkspaceMember>> {
+    if roots.len() <= 1 {
+        let root = match roots.first() {
+            Some(r) => r.as_path(),
+            None => return Ok(vec![]),
+        };
+        return discover_workspace_members(root, opts);
+    }
+
+    let mut all: Vec<WorkspaceMember> = Vec::new();
+    for root in roots {
+        let folder_name = root
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "root".to_string());
+
+        let mut members = discover_workspace_members(root.as_path(), opts)?;
+        for m in &mut members {
+            // Prefix rel_path: `crates/foo` → `[cortex-works]/crates/foo`
+            m.rel_path = format!("[{folder_name}]/{}", m.rel_path);
+        }
+        all.extend(members);
+    }
+
+    // Re-sort by depth (now computed from the prefixed rel_path) then alphabetically.
+    all.sort_by(|a, b| {
+        a.depth
+            .cmp(&b.depth)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+
+    Ok(all)
+}
+
+/// Render a compact workspace-wide topology summary with only project-level entries.
+///
+/// Output is intentionally low-token: it lists workspace roots and discovered member
+/// projects with manifest/language hints, but never enumerates source files.
+pub fn render_workspace_topology(
+    roots: &[PathBuf],
+    opts: &WorkspaceDiscoveryOptions,
+) -> Result<String> {
+    if roots.is_empty() {
+        return Ok("# WORKSPACE_TOPOLOGY\n*(no workspace roots detected)*".to_string());
+    }
+
+    let multi_root = roots.len() > 1;
+    let mut entries: Vec<WorkspaceTopologyEntry> = Vec::new();
+
+    for root in roots {
+        let root_name = root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("root")
+            .to_string();
+        let prefix = if multi_root {
+            format!("[{root_name}]")
+        } else {
+            ".".to_string()
+        };
+
+        let root_kind = detect_manifest_kind(root);
+        entries.push(WorkspaceTopologyEntry {
+            prefix: prefix.clone(),
+            name: member_name(root),
+            manifest_kind: root_kind.clone(),
+            languages: languages_for_manifest_kind(&root_kind),
+            kind: "root".to_string(),
+        });
+
+        for member in discover_workspace_members(root, opts)? {
+            let member_prefix = if multi_root {
+                format!("[{root_name}]/{}", member.rel_path)
+            } else {
+                member.rel_path.clone()
+            };
+            entries.push(WorkspaceTopologyEntry {
+                prefix: member_prefix,
+                name: member.name,
+                manifest_kind: member.manifest_kind.clone(),
+                languages: languages_for_manifest_kind(&member.manifest_kind),
+                kind: "member".to_string(),
+            });
+        }
+    }
+
+    entries.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+
+    let mut out = String::new();
+    out.push_str("# WORKSPACE_TOPOLOGY\n");
+    for entry in entries {
+        let langs = if entry.languages.is_empty() {
+            "-".to_string()
+        } else {
+            entry.languages.join(",")
+        };
+        out.push_str(&format!(
+            "- {} kind={} name={} manifest={} languages={}\n",
+            entry.prefix, entry.kind, entry.name, entry.manifest_kind, langs
+        ));
+    }
+    out.push_str(
+        "\nHint: You can operate on multiple workspace roots simultaneously. Provide arrays of target directories (e.g. target_dirs=[\"[ProjectA]\", \"[ProjectB]\"]) to analyze or edit cross-repo features.",
+    );
+
+    Ok(out)
 }

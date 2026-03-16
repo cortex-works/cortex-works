@@ -3,6 +3,13 @@
 Minimal-branch developer workflow for building, validating, and releasing
 `cortex-mcp`.
 
+Recent workspace-aware AST behavior to preserve:
+
+- `cortex_code_explorer(action=workspace_topology)` is the lowest-token orientation step.
+- `map_overview` and `skeleton` prefer `target_dirs=[...]` in multi-root sessions.
+- `deep_slice` can scope semantic ranking with `only_dirs=[...]`.
+- Cross-root file references use the `[FolderName]/path/to/file` convention.
+
 ## Build Targets
 
 Fast local compile:
@@ -48,6 +55,8 @@ The smoke harness validates:
 
 - the active 14-tool MCP surface from `tools/list`
 - AST tool calls through the real MCP transport
+- multi-root `initialize.workspaceFolders` handling plus `workspace_topology`
+- array-based `target_dirs` / `only_dirs` flows for workspace-aware AST calls
 - ACT tool calls through the real MCP transport
 - semantic search with seeded local index data
 - filesystem patch semantics including `patch_action`

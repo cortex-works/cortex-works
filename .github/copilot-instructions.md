@@ -23,7 +23,8 @@ This branch is intentionally minimal.
 
 | Task | Preferred Tool |
 |------|----------------|
-| First look at a repo | `cortex_code_explorer(action=map_overview)` |
+| First look at a workspace | `cortex_code_explorer(action=workspace_topology)` |
+| Inspect one or more concrete roots | `cortex_code_explorer(action=map_overview, target_dirs=[...])` |
 | Read exact source before editing | `cortex_symbol_analyzer(action=read_source)` |
 | Find callers / references | `cortex_symbol_analyzer(action=find_usages)` |
 | Check rename/delete impact | `cortex_symbol_analyzer(action=blast_radius)` |
@@ -43,6 +44,12 @@ This branch is intentionally minimal.
 ## Tool Selection Priority
 
 - In this workspace, prefer the `cortex-works` MCP tools over generic built-in read/search/edit tools whenever a matching Cortex tool exists.
+- In multi-root sessions, start with `cortex_code_explorer(action=workspace_topology)` before any broad map or slice call.
+- After topology, prefer explicit `target_dirs=[...]` arrays for `map_overview` and `skeleton` instead of a global `.` scan.
+- Use `[FolderName]/path/to/file` when referencing files across workspace roots.
+- Once `initialize.workspaceFolders` is present, omit `repoPath` for workspace-wide discovery; pass `repoPath` only when you intentionally want to pin work to one root.
+- Treat singular `target_dir` / `only_dir` fields as compatibility shims only; prefer `target_dirs` / `only_dirs` moving forward.
+- When a semantic query can be bounded, pass `only_dirs=[...]` to `deep_slice` so ranking and XML output stay token-efficient.
 - Start repo exploration with #tool:cortex_code_explorer or #tool:cortex_symbol_analyzer before falling back to plain text search.
 - Use #tool:cortex_search_exact for literal strings, regexes, path hunts, and symbol names you already know.
 - Use #tool:cortex_semantic_code_search only for concept lookup. If it returns no results, immediately retry with #tool:cortex_search_exact or #tool:cortex_code_explorer instead of assuming the code does not exist.
@@ -51,16 +58,20 @@ This branch is intentionally minimal.
 ## Best-Practice Workflow
 
 ```
-1. cortex_code_explorer(action=map_overview)    # orient in the repo
-2. cortex_symbol_analyzer(action=read_source)   # inspect exact code before changing it
-3. cortex_chronos(action=save_checkpoint)       # before risky refactors
-4. use the narrowest edit tool that matches the file type
-5. cortex_act_shell_exec(run_diagnostics=true)  # verify after edits
+1. cortex_code_explorer(action=workspace_topology)                    # discover workspace roots with minimal tokens
+2. cortex_code_explorer(action=map_overview, target_dirs=[...])       # inspect one or more specific roots
+3. cortex_symbol_analyzer(action=read_source)                         # inspect exact code before changing it
+4. cortex_chronos(action=save_checkpoint)                             # before risky refactors
+5. use the narrowest edit tool that matches the file type
+6. cortex_act_shell_exec(run_diagnostics=true)                        # verify after edits
 ```
 
 ## Behavioral Rules
 
 - Prefer `cortex_code_explorer` and `cortex_symbol_analyzer` over blind grep-style exploration.
+- In multi-root workspaces, avoid `target_dir='.'` unless you intentionally want the primary root only.
+- Prefer `cortex_code_explorer(action=workspace_topology)` for initial orientation because it lists roots, manifests, and language hints without expanding file trees.
+- For cross-repo work, pass arrays such as `target_dirs=["[cortex-ast]", "[cortex-db]"]` or `only_dirs=["[cortex-db]"]` rather than issuing repeated single-root calls.
 - Use `cortex_search_exact` only when the search term is literal or regex-shaped.
 - Use `cortex_semantic_code_search` only when you need concept-based lookup and a local semantic index exists.
 - Use `cortex_act_edit_ast` only for Rust, TypeScript, and Python source edits by symbol.
@@ -95,5 +106,8 @@ cargo run --release -p cortex-mcp
 ## Notes For Agents
 
 - The public surface is the 14 active tools only.
+- `cortex_code_explorer(action=workspace_topology)` is the preferred low-token entry point for workspace-aware agents.
+- `map_overview` and `skeleton` accept `target_dirs=[...]`; `deep_slice` accepts `only_dirs=[...]`. Use the array forms first.
+- Prefixed paths such as `[cortex-db]/src/lib.rs` are the canonical cross-root file identifiers.
 - If semantic search returns no results, assume the local vector index is missing or stale, then retry with `project_path` or fall back to exact/code-structure tools.
 - If a non-core language parser is missing, call `cortex_manage_ast_languages` instead of guessing parser support.

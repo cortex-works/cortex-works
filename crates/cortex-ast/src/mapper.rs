@@ -635,13 +635,19 @@ fn find_owner_module(
 
 /// High-level architecture graph: nodes are module roots; edges are weighted imports between modules.
 pub fn build_module_graph(repo_root: &Path, root: &Path) -> Result<ModuleGraph> {
-    let root_abs = if root.is_absolute() {
-        root.to_path_buf()
-    } else {
-        repo_root.join(root)
-    }
-    .canonicalize()
-    .unwrap_or_else(|_| repo_root.join(root));
+    build_module_graph_with_roots(repo_root, &[], root)
+}
+
+pub fn build_module_graph_with_roots(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    root: &Path,
+) -> Result<ModuleGraph> {
+    // TODO: Cross-root module edges that rely on TS path aliases, Cargo workspace metadata,
+    // or other non-relative imports may need AST-level alias resolution beyond simple path routing.
+    let root_abs = resolve_scoped_path(repo_root, workspace_roots, root)
+        .canonicalize()
+        .unwrap_or_else(|_| resolve_scoped_path(repo_root, workspace_roots, root));
 
     if !root_abs.exists() {
         anyhow::bail!("Graph root not found: {}", root_abs.display());
@@ -742,10 +748,7 @@ pub fn build_module_graph(repo_root: &Path, root: &Path) -> Result<ModuleGraph> 
     let mut module_id_by_abs: BTreeMap<PathBuf, String> = BTreeMap::new();
 
     for (abs, acc) in &modules {
-        let rel = abs
-            .strip_prefix(repo_root)
-            .ok()
-            .map(|r| r.to_string_lossy().replace('\\', "/"));
+        let rel = rel_for_workspace(repo_root, workspace_roots, abs);
         let id = normalize_module_id(rel.as_deref().unwrap_or("."));
         module_id_by_abs.insert(abs.clone(), id.clone());
         nodes.push(ModuleNode {
@@ -815,6 +818,51 @@ fn normalize_slash(p: &Path) -> String {
 
 fn rel_str(repo_root: &Path, p: &Path) -> Option<String> {
     p.strip_prefix(repo_root).ok().map(normalize_slash)
+}
+
+fn rel_for_workspace(repo_root: &Path, workspace_roots: &[PathBuf], p: &Path) -> Option<String> {
+    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    for root in workspace_roots {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if let Ok(rel) = p.strip_prefix(&root) {
+            let rel = normalize_slash(rel);
+            if workspace_roots.len() > 1 {
+                let folder = root.file_name().and_then(|s| s.to_str()).unwrap_or("root");
+                return Some(if rel.is_empty() {
+                    format!("[{folder}]")
+                } else {
+                    format!("[{folder}]/{rel}")
+                });
+            }
+            return Some(rel);
+        }
+    }
+    rel_str(repo_root, &p)
+}
+
+fn resolve_scoped_path(repo_root: &Path, workspace_roots: &[PathBuf], scope: &Path) -> PathBuf {
+    if scope.is_absolute() {
+        return scope.to_path_buf();
+    }
+
+    let scope_str = normalize_slash(scope);
+    if let Some(rest) = scope_str.strip_prefix('[') {
+        if let Some((folder, tail)) = rest.split_once(']') {
+            let tail = tail.trim_start_matches('/');
+            if let Some(root) = workspace_roots
+                .iter()
+                .find(|root| root.file_name().and_then(|s| s.to_str()) == Some(folder))
+            {
+                return if tail.is_empty() {
+                    root.clone()
+                } else {
+                    root.join(tail)
+                };
+            }
+        }
+    }
+
+    repo_root.join(scope)
 }
 
 fn normalize_module_id(rel: &str) -> String {
@@ -904,7 +952,7 @@ fn is_allowed_source_ext(path: &Path) -> bool {
 }
 
 pub fn build_repo_map(repo_root: &Path) -> Result<RepoMap> {
-    build_repo_map_scoped(repo_root, repo_root)
+    build_repo_map_scoped(repo_root, &[], repo_root)
 }
 
 /// Build a scoped repo map for a specific subdirectory.
@@ -914,12 +962,12 @@ pub fn build_repo_map(repo_root: &Path) -> Result<RepoMap> {
 /// - Hard-excludes forbidden folders (node_modules, .git, target, dist, build, etc).
 /// - File nodes are only included for allowlisted text/source extensions.
 /// - Edges connect `parent_id -> child_id`.
-pub fn build_repo_map_scoped(repo_root: &Path, scope: &Path) -> Result<RepoMap> {
-    let scope_abs = if scope.is_absolute() {
-        scope.to_path_buf()
-    } else {
-        repo_root.join(scope)
-    };
+pub fn build_repo_map_scoped(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    scope: &Path,
+) -> Result<RepoMap> {
+    let scope_abs = resolve_scoped_path(repo_root, workspace_roots, scope);
 
     let scope_abs = scope_abs.canonicalize().unwrap_or(scope_abs);
 
@@ -931,8 +979,8 @@ pub fn build_repo_map_scoped(repo_root: &Path, scope: &Path) -> Result<RepoMap> 
     }
 
     // Parent id is the repo-relative directory path.
-    let parent_rel =
-        rel_str(repo_root, &scope_abs).unwrap_or_else(|| scope.to_string_lossy().to_string());
+    let parent_rel = rel_for_workspace(repo_root, workspace_roots, &scope_abs)
+        .unwrap_or_else(|| scope.to_string_lossy().to_string());
     let parent_id = normalize_module_id(&parent_rel);
 
     // Include the container node itself so the frontend can treat it as a stable "card".
@@ -986,7 +1034,8 @@ pub fn build_repo_map_scoped(repo_root: &Path, scope: &Path) -> Result<RepoMap> 
 
         if ft.is_dir() {
             // Include folder nodes.
-            let rel = rel_str(repo_root, &path).unwrap_or_else(|| name.clone());
+            let rel = rel_for_workspace(repo_root, workspace_roots, &path)
+                .unwrap_or_else(|| name.clone());
             let id = normalize_module_id(&rel);
             let label = clamp_label(&name);
 
@@ -1015,7 +1064,8 @@ pub fn build_repo_map_scoped(repo_root: &Path, scope: &Path) -> Result<RepoMap> 
                 continue;
             }
 
-            let rel = rel_str(repo_root, &path).unwrap_or_else(|| name.clone());
+            let rel = rel_for_workspace(repo_root, workspace_roots, &path)
+                .unwrap_or_else(|| name.clone());
             let id = normalize_module_id(&rel);
             let label = clamp_label(&name);
             let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -1057,7 +1107,7 @@ pub fn build_repo_map_scoped(repo_root: &Path, scope: &Path) -> Result<RepoMap> 
     // Attempt to resolve relative imports within the repo.
     let exts = ["ts", "tsx", "js", "jsx", "json", "md"];
     for src_id in &file_ids {
-        let src_abs = repo_root.join(src_id);
+        let src_abs = resolve_scoped_path(repo_root, workspace_roots, Path::new(src_id));
         let analyzed = match analyze_file(&src_abs) {
             Ok(v) => v,
             Err(_) => continue,
@@ -1088,8 +1138,7 @@ pub fn build_repo_map_scoped(repo_root: &Path, scope: &Path) -> Result<RepoMap> 
                     continue;
                 }
                 let cand_abs = cand.canonicalize().unwrap_or(cand);
-                if let Ok(rel) = cand_abs.strip_prefix(repo_root) {
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if let Some(rel_str) = rel_for_workspace(repo_root, workspace_roots, &cand_abs) {
                     let id = normalize_module_id(&rel_str);
                     if id_set.contains(&id) {
                         resolved = Some(id);

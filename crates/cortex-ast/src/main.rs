@@ -10,7 +10,7 @@ use cortexast::scanner::{ScanOptions, scan_workspace};
 use cortexast::server::run_stdio_server;
 use cortexast::slicer::{slice_paths_to_xml, slice_to_xml};
 use cortexast::vector_store::CodebaseIndex;
-use cortexast::workspace::{WorkspaceDiscoveryOptions, discover_workspace_members};
+use cortexast::workspace::{WorkspaceDiscoveryOptions, discover_workspace_members_multi};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde_json::json;
 use std::path::PathBuf;
@@ -166,7 +166,7 @@ fn main() -> Result<()> {
 
     if cli.map {
         let map = if let Some(scope) = cli.map_target.as_ref() {
-            build_repo_map_scoped(&repo_root, scope)?
+            build_repo_map_scoped(&repo_root, &[], scope)?
         } else {
             build_repo_map(&repo_root)?
         };
@@ -189,7 +189,7 @@ fn main() -> Result<()> {
             include_patterns: cfg.huge_codebase.include_members.clone(),
             exclude_patterns: cfg.huge_codebase.exclude_members.clone(),
         };
-        let members = discover_workspace_members(&repo_root, &disc_opts)?;
+        let members = discover_workspace_members_multi(&[repo_root.clone()], &disc_opts)?;
         let json_out = serde_json::to_string_pretty(&members)?;
         println!("{}", json_out);
         return Ok(());
@@ -208,9 +208,11 @@ fn main() -> Result<()> {
         exclude_dir_names.extend(cfg.scan.exclude_dir_names.iter().cloned());
         let opts = ScanOptions {
             repo_root: repo_root.clone(),
+            workspace_roots: Vec::new(),
             target: index_target.clone(),
             max_file_bytes: cfg.token_estimator.max_file_bytes,
             exclude_dir_names,
+            extra_glob_excludes: Vec::new(),
         };
 
         let scan_spinner = ProgressBar::new_spinner();
@@ -279,9 +281,9 @@ fn main() -> Result<()> {
             rt.block_on(async move { (index.search(&q_owned, limit).await).unwrap_or_default() });
 
         let (xml, _meta) = if rel_paths.is_empty() {
-            slice_to_xml(&repo_root, &index_target, cli.budget_tokens, &cfg, false)?
+            slice_to_xml(&repo_root, &[], &index_target, cli.budget_tokens, &cfg, false)?
         } else {
-            slice_paths_to_xml(&repo_root, &rel_paths, cli.budget_tokens, &cfg, false)?
+            slice_paths_to_xml(&repo_root, &[], &rel_paths, None, cli.budget_tokens, &cfg, false)?
         };
         (xml, format!("query:{}", q))
     } else {
@@ -289,7 +291,7 @@ fn main() -> Result<()> {
             .target
             .clone()
             .context("Missing --target (or provide --query)")?;
-        let (xml, _meta) = slice_to_xml(&repo_root, &target, cli.budget_tokens, &cfg, false)?;
+        let (xml, _meta) = slice_to_xml(&repo_root, &[], &target, cli.budget_tokens, &cfg, false)?;
         (xml, target.to_string_lossy().to_string())
     };
 

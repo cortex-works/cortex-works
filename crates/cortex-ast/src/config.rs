@@ -151,3 +151,44 @@ pub fn load_config(repo_root: &Path) -> Config {
 
     serde_json::from_str::<Config>(&text).unwrap_or_else(|_| Config::default())
 }
+
+/// Compute the OS-appropriate central cache directory for a set of workspace roots.
+///
+/// The directory is keyed on a stable hash of the sorted root paths so that the same
+/// set of roots always maps to the same on-disk location, regardless of which IDE
+/// opened them or in which order.  This prevents issues where disparate external
+/// folders (e.g. `../anvilsynth-host`) lack a shared parent to host the LanceDB index.
+///
+/// Returns `None` only in completely stripped environments where neither
+/// `dirs::cache_dir()` nor `$HOME`/`%USERPROFILE%` are available.
+///
+/// Example paths:
+/// - macOS  : `~/Library/Caches/cortexast/<16-hex-hash>/`
+/// - Linux  : `~/.cache/cortexast/<16-hex-hash>/`
+/// - Windows: `%LOCALAPPDATA%\cortexast\<16-hex-hash>\`
+pub fn central_cache_dir(workspace_roots: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut sorted = workspace_roots.to_vec();
+    sorted.sort();
+
+    let mut hasher = DefaultHasher::new();
+    for root in &sorted {
+        root.hash(&mut hasher);
+    }
+    let hash = hasher.finish();
+
+    let base = dirs::cache_dir()
+        .or_else(|| {
+            std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok()
+                .map(std::path::PathBuf::from)
+                .map(|h| h.join(".cache"))
+        })?
+        .join("cortexast")
+        .join(format!("{hash:016x}"));
+
+    Some(base)
+}

@@ -61,7 +61,7 @@ Fallback priority when `--root` / `CORTEXAST_ROOT` are omitted:
 4. `VSCODE_CWD` — VS Code secondary
 5. `IDEA_INITIAL_DIRECTORY` — JetBrains (IntelliJ, GoLand, WebStorm, …)
 6. `PWD` / `INIT_CWD` — POSIX shell / Zed / Neovim (skipped if equal to `$HOME`)
-7. **Find-up heuristic** — if a tool call includes `path` / `target_dir` / `target`, CortexAST walks ancestor directories looking for a project root marker (`.git`, `Cargo.toml`, `package.json`)
+7. **Find-up heuristic** — if a tool call includes `path` / `target` / `target_dir` / `target_dirs` / `only_dir` / `only_dirs`, CortexAST walks ancestor directories looking for a project root marker (`.git`, `Cargo.toml`, `package.json`)
 8. `cwd` (usually `$HOME` in some IDEs). If `cwd` resolves to `$HOME` or OS root, CortexAST returns a **CRITICAL** error and refuses to proceed.
 
 Restart your MCP client after editing the config.
@@ -81,9 +81,11 @@ Legacy tool names are accepted as compatibility shims but are deprecated.
 Megatools (preferred):
 
 ├─ cortex_code_explorer(action, ...)
-│  ├─ action=map_overview(target_dir, search_filter?, max_chars?, ignore_gitignore?, repoPath?)
-│  └─ action=deep_slice(target, budget_tokens?, query?, query_limit?, skeleton_only?, max_chars?, repoPath?)
-│     └─ Returns: token-budget-aware XML slice (optionally skeleton-only)
+│  ├─ action=workspace_topology(max_chars?, repoPath?)
+│  ├─ action=map_overview(target_dirs? | target_dir?, search_filter?, max_chars?, ignore_gitignore?, repoPath?)
+│  ├─ action=deep_slice(target, budget_tokens?, query?, query_limit?, only_dirs? | only_dir?, skeleton_only?, max_chars?, repoPath?)
+│  │  └─ Returns: token-budget-aware XML slice (optionally skeleton-only)
+│  └─ action=skeleton(target_dirs? | target_dir?, max_chars?, ignore_gitignore?, repoPath?)
 
 ├─ cortex_symbol_analyzer(action, ...)
 │  ├─ action=read_source(path, symbol_name? | symbol_names?, skeleton_only?, max_chars?, repoPath?)
@@ -106,6 +108,14 @@ Megatools (preferred):
 Output safety:
 - All tools support `max_chars` (default **8000**). The server truncates at this limit and appends a `✂️ [TRUNCATED]` marker. VS Code Copilot spills responses larger than ~8 KB to workspace storage, so keep `max_chars` ≤ 8000 for Copilot sessions.
 - **Chronos namespaces:** All Chronos actions accept an optional `namespace` parameter (default: `"default"`). Use distinct names like `"qa-run-1"` per session, then purge all checkpoints at once with `action=delete_checkpoint, namespace="qa-run-1"` (omit `symbol_name` and `semantic_tag`).
+
+Multi-root conventions:
+
+- Start with `cortex_code_explorer(action="workspace_topology")` to list roots, manifest kinds, and language hints.
+- Use `[FolderName]/path/to/file` for cross-root paths.
+- In multi-root MCP sessions, let `initialize.workspaceFolders` drive workspace discovery. Pass `repoPath` only when you intentionally want to pin a call to one root.
+- Prefer `target_dirs=["[Backend]", "[Frontend]"]` over a single `target_dir="."` when multiple roots are present.
+- Prefer `only_dirs=["[Backend]"]` to keep `deep_slice` semantic ranking scoped and token-efficient.
 
 ## 4) Optional Repo Config
 

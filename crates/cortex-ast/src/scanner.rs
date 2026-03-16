@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 
 use crate::config::ABSOLUTE_MAX_FILE_BYTES;
 
-fn repomix_default_overrides(repo_root: &Path, exclude_dir_names: &[String]) -> Result<Override> {
+fn repomix_default_overrides(
+    repo_root: &Path,
+    exclude_dir_names: &[String],
+    extra_glob_excludes: &[String],
+) -> Result<Override> {
     let mut ob = OverrideBuilder::new(repo_root);
 
     // Repomix-style optimization list (common high-noise artifacts).
@@ -117,6 +121,14 @@ fn repomix_default_overrides(repo_root: &Path, exclude_dir_names: &[String]) -> 
         ob.add(&format!("!**/{d}/**"))?;
     }
 
+    // Extra glob excludes from .code-workspace settings or caller overrides.
+    for pattern in extra_glob_excludes {
+        let p = pattern.trim();
+        if !p.is_empty() {
+            ob.add(p)?;
+        }
+    }
+
     Ok(ob.build()?)
 }
 
@@ -133,6 +145,14 @@ pub struct ScanOptions {
     pub target: PathBuf,
     pub max_file_bytes: u64,
     pub exclude_dir_names: Vec<String>,
+    /// Additional workspace roots for multi-root workspaces (VS Code `.code-workspace`,
+    /// Zed multi-project, JetBrains polyrepo). When non-empty, `scan_workspace` iterates
+    /// every root independently and prefixes relative paths with `[FolderName]/` to avoid
+    /// cross-root path collisions. When empty, `repo_root` + `target` are used (single-root).
+    pub workspace_roots: Vec<PathBuf>,
+    /// Extra glob-style exclusion patterns injected from `.code-workspace` settings or the
+    /// caller. Each entry must carry the `!` prefix, e.g. `!**/out/**`.
+    pub extra_glob_excludes: Vec<String>,
 }
 
 impl ScanOptions {
@@ -146,6 +166,39 @@ impl ScanOptions {
 }
 
 pub fn scan_workspace(opts: &ScanOptions) -> Result<Vec<FileEntry>> {
+    // ── Multi-root dispatch ──────────────────────────────────────────────────────
+    // When `workspace_roots` has 2+ entries (VS Code multi-root workspace, Zed
+    // multi-project, JetBrains polyrepo), scan each root independently with its own
+    // per-root .gitignore / override stack, then merge results prefixed with
+    // `[FolderName]/` so paths are unambiguous across roots.
+    if opts.workspace_roots.len() > 1 {
+        let mut all_entries: Vec<FileEntry> = Vec::new();
+        for root in &opts.workspace_roots {
+            let root_name = root
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "root".to_string());
+            // Recursive call with a single-root ScanOptions (workspace_roots empty →
+            // avoids infinite recursion).
+            let sub_opts = ScanOptions {
+                repo_root: root.clone(),
+                workspace_roots: Vec::new(),
+                target: PathBuf::from("."),
+                max_file_bytes: opts.max_file_bytes,
+                exclude_dir_names: opts.exclude_dir_names.clone(),
+                extra_glob_excludes: opts.extra_glob_excludes.clone(),
+            };
+            let entries = scan_workspace(&sub_opts)?;
+            for mut e in entries {
+                // Prefix rel_path with [FolderName]/ to avoid cross-root collisions.
+                e.rel_path = PathBuf::from(format!("[{root_name}]")).join(&e.rel_path);
+                all_entries.push(e);
+            }
+        }
+        all_entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        return Ok(all_entries);
+    }
+
     let target_root = opts.target_root();
 
     let meta = std::fs::metadata(&target_root)
@@ -157,7 +210,19 @@ pub fn scan_workspace(opts: &ScanOptions) -> Result<Vec<FileEntry>> {
     }
 
     let mut entries = Vec::new();
-    let overrides = repomix_default_overrides(&opts.repo_root, &opts.exclude_dir_names)?;
+
+    // Merge ScanOptions.extra_glob_excludes with any patterns found in a
+    // .code-workspace file at the repo root (opportunistic, non-fatal).
+    let mut effective_glob_excludes = opts.extra_glob_excludes.clone();
+    if let Some(ws_file) = find_code_workspace_file(&opts.repo_root) {
+        effective_glob_excludes.extend(parse_code_workspace_excludes(&ws_file));
+    }
+
+    let overrides = repomix_default_overrides(
+        &opts.repo_root,
+        &opts.exclude_dir_names,
+        &effective_glob_excludes,
+    )?;
 
     // Hard exclude by directory component name. This is intentionally redundant with overrides,
     // because overrides alone are easy to misconfigure and we must never descend into heavy dirs
@@ -248,7 +313,7 @@ fn scan_single_file(
     max_file_bytes: u64,
 ) -> Result<Vec<FileEntry>> {
     // Apply the same default overrides for consistency.
-    let ov = repomix_default_overrides(repo_root, &[])?;
+    let ov = repomix_default_overrides(repo_root, &[], &[])?;
 
     let rel_path = path_relative_to(abs_path, repo_root)?;
     if ov.matched(&rel_path, /* is_dir */ false).is_ignore() {
@@ -280,4 +345,107 @@ fn path_relative_to(path: &Path, base: &Path) -> Result<PathBuf> {
         .strip_prefix(base)
         .with_context(|| format!("{} is not under {}", path.display(), base.display()))?;
     Ok(rel.to_path_buf())
+}
+
+// ───────────────────────────────────────────────────────────────────────────────
+// .code-workspace helpers
+// ───────────────────────────────────────────────────────────────────────────────
+
+/// Scan `dir` (non-recursively) for the first `*.code-workspace` file.
+/// Returns `None` when no such file exists (silently ignored).
+pub fn find_code_workspace_file(dir: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.ends_with(".code-workspace") && entry.path().is_file() {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+/// Parse `settings.files.exclude` and `settings.search.exclude` from a
+/// `.code-workspace` file and return exclusion glob patterns prefixed with `!`
+/// suitable for direct injection into an `ignore::overrides::OverrideBuilder`.
+///
+/// The function is fault-tolerant: any parse error yields an empty vec.
+pub fn parse_code_workspace_excludes(workspace_file: &Path) -> Vec<String> {
+    let text = match std::fs::read_to_string(workspace_file) {
+        Ok(t) => t,
+        Err(_) => return vec![],
+    };
+    // .code-workspace files are JSONC — strip single-line `//` comments before parsing.
+    let clean = strip_jsonc_comments(&text);
+    let v: serde_json::Value = match serde_json::from_str(&clean) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+
+    let mut patterns: Vec<String> = Vec::new();
+    let settings = match v.get("settings") {
+        Some(s) => s,
+        None => return patterns,
+    };
+
+    for key in &["files.exclude", "search.exclude"] {
+        if let Some(obj) = settings.get(key).and_then(|v| v.as_object()) {
+            for (glob, val) in obj {
+                let enabled = match val {
+                    // Simple `true` — always excluded.
+                    serde_json::Value::Bool(b) => *b,
+                    // Object form `{ "when": "...", ... }` — treat as disabled
+                    // (conditional exclusions depend on IDE context we don't have).
+                    serde_json::Value::Object(_) => false,
+                    _ => false,
+                };
+                if enabled {
+                    // VS Code globs look like `**/node_modules`; prepend `!` for ignore crate.
+                    patterns.push(format!("!{glob}"));
+                }
+            }
+        }
+    }
+    patterns
+}
+
+/// Minimal JSONC comment stripper — removes `// ...` line comments while preserving
+/// the string literal content (handles escaped quotes inside strings).
+fn strip_jsonc_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_string = false;
+    let mut escape_next = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if escape_next {
+            escape_next = false;
+            out.push(c);
+            continue;
+        }
+        match c {
+            '\\' if in_string => {
+                escape_next = true;
+                out.push(c);
+            }
+            '"' => {
+                in_string = !in_string;
+                out.push(c);
+            }
+            '/' if !in_string => {
+                if chars.peek() == Some(&'/') {
+                    // Consume the rest of the line (comment).
+                    for ch in chars.by_ref() {
+                        if ch == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
