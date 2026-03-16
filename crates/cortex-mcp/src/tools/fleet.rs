@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::fleet;
 use super::registry::{CortexTool, ToolHandler};
+use crate::fleet;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -40,10 +40,12 @@ pub fn fleet_handler(
     _workspace_names: &[String],
 ) -> Result<String, String> {
     match name {
-        "cortex_fleet_list_nodes"    => list_nodes(),
-        "cortex_fleet_execute"       => fleet_execute(args),
+        "cortex_fleet_list_nodes" => list_nodes(),
+        "cortex_fleet_execute" => fleet_execute(args),
         "cortex_fleet_batch_execute" => fleet_batch_execute(args),
-        _                            => Err(format!("unknown fleet tool: {name}")),
+        "cortex_fleet_link_mirror" => link_mirror_tool(args),
+        "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
+        _ => Err(format!("unknown fleet tool: {name}")),
     }
 }
 
@@ -77,10 +79,7 @@ fn fleet_execute(args: &Value) -> Result<String, String> {
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("'tool_name' is required")?;
-    let parameters = args
-        .get("parameters")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let parameters = args.get("parameters").cloned().unwrap_or_else(|| json!({}));
 
     let request_id = uuid::Uuid::new_v4().to_string();
 
@@ -97,8 +96,7 @@ fn fleet_execute(args: &Value) -> Result<String, String> {
     let payload_str =
         serde_json::to_string(&payload).map_err(|e| format!("serialisation error: {e}"))?;
 
-    let rx = fleet::send_to_node(target, &request_id, &payload_str)
-        .map_err(|e| e)?;
+    let rx = fleet::send_to_node(target, &request_id, &payload_str).map_err(|e| e)?;
 
     tracing::debug!(
         target_node = target,
@@ -142,8 +140,8 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
     // Pre-build (index, target, tool_name, payload_str) for every op before
     // spawning threads so we can return errors for malformed ops immediately.
     struct OpSpec {
-        idx:       usize,
-        target:    String,
+        idx: usize,
+        target: String,
         tool_name: String,
         request_id: String,
         payload_str: String,
@@ -166,7 +164,7 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
             }
         };
         let parameters = op.get("parameters").cloned().unwrap_or_else(|| json!({}));
-        let request_id  = uuid::Uuid::new_v4().to_string();
+        let request_id = uuid::Uuid::new_v4().to_string();
         let payload = json!({
             "jsonrpc": "2.0",
             "id":      request_id,
@@ -174,7 +172,13 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
             "params": { "name": tool_name, "arguments": parameters }
         });
         match serde_json::to_string(&payload) {
-            Ok(s)  => specs.push(Ok(OpSpec { idx, target, tool_name, request_id, payload_str: s })),
+            Ok(s) => specs.push(Ok(OpSpec {
+                idx,
+                target,
+                tool_name,
+                request_id,
+                payload_str: s,
+            })),
             Err(e) => specs.push(Err(format!("operations[{idx}]: serialisation error: {e}"))),
         }
     }
@@ -193,14 +197,17 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
                 // We use a sentinel index derived from results.len() to avoid
                 // needing a separate counter.
                 let idx = results.len();
-                results.push((idx, json!({
-                    "index": idx, "ok": false, "error": err_msg
-                })));
+                results.push((
+                    idx,
+                    json!({
+                        "index": idx, "ok": false, "error": err_msg
+                    }),
+                ));
             }
             Ok(spec) => {
-                let idx        = spec.idx;
-                let target     = spec.target.clone();
-                let tool_name  = spec.tool_name.clone();
+                let idx = spec.idx;
+                let target = spec.target.clone();
+                let tool_name = spec.tool_name.clone();
                 let request_id = spec.request_id.clone();
                 let payload_str = spec.payload_str.clone();
 
@@ -261,7 +268,7 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
     // Join all threads, preserving original order in the output array.
     for (idx, handle) in handles {
         let op_result = match handle.join() {
-            Ok(v)  => v,
+            Ok(v) => v,
             Err(_) => json!({
                 "index": idx, "ok": false,
                 "error": "operation thread panicked",
@@ -283,6 +290,40 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
 
 // ── Schemas ───────────────────────────────────────────────────────────────────
 
+// ── cortex_fleet_link_mirror ─────────────────────────────────────────────────
+
+fn link_mirror_tool(args: &Value) -> Result<String, String> {
+    let local_path = args["local_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'local_path' is required")?;
+    let remote_node = args["remote_node"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'remote_node' is required")?;
+    let remote_path = args
+        .get("remote_path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    // Validate that the remote node is currently connected.
+    if !fleet::NODE_REGISTRY.contains_key(remote_node) {
+        return Err(format!(
+            "node '{remote_node}' is not currently connected — run cortex_fleet_list_nodes to see available nodes"
+        ));
+    }
+
+    Ok(fleet::link_mirror(local_path, remote_node, remote_path))
+}
+
+fn unlink_mirror_tool(args: &Value) -> Result<String, String> {
+    let local_path = args["local_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'local_path' is required")?;
+    Ok(fleet::unlink_mirror(local_path))
+}
+
 /// All fleet tool schemas, returned by `tools/list`.
 pub fn register_tools() -> Vec<CortexTool> {
     vec![
@@ -298,11 +339,10 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": []
                 }
             }),
-            handler:        ToolHandler::Sync(fleet_handler),
+            handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
-            is_mutation:     false,
+            is_mutation: false,
         },
-
         // ── cortex_fleet_execute ─────────────────────────────────────────
         CortexTool {
             name: "cortex_fleet_execute".to_string(),
@@ -329,11 +369,10 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": ["target_node", "tool_name"]
                 }
             }),
-            handler:        ToolHandler::Sync(fleet_handler),
+            handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
-            is_mutation:     true,
+            is_mutation: true,
         },
-
         // ── cortex_fleet_batch_execute ───────────────────────────────────
         CortexTool {
             name: "cortex_fleet_batch_execute".to_string(),
@@ -371,9 +410,68 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": ["operations"]
                 }
             }),
-            handler:        ToolHandler::Sync(fleet_handler),
+            handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
-            is_mutation:     true,
+            is_mutation: true,
+        },
+        // ── cortex_fleet_link_mirror ─────────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_link_mirror".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_link_mirror",
+                "description": "Register a Mirror Mesh link that automatically broadcasts AST-mutation edits \
+(cortex_act_edit_ast, cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, cortex_fs_manage) \
+to a remote fleet node whenever a local file falls under the registered workspace path. \
+The local edit is never blocked — the remote broadcast is fire-and-forget. \
+Use cortex_fleet_list_nodes to discover available remote_node hostnames.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "local_path": {
+                            "type": "string",
+                            "description": "Absolute local workspace root to watch, e.g. '/Users/hero/cortex-works'. \
+Any mutation tool call targeting a file under this path will be mirrored."
+                        },
+                        "remote_node": {
+                            "type": "string",
+                            "description": "Hostname of the connected fleet node that will receive mirrored edits \
+(from cortex_fleet_list_nodes)."
+                        },
+                        "remote_path": {
+                            "type": "string",
+                            "description": "Optional: absolute workspace root on the remote node. \
+When provided, the local_path prefix in file arguments is rewritten to this value before forwarding. \
+Omit if the remote uses the same absolute paths or workspace-prefixed paths."
+                        }
+                    },
+                    "required": ["local_path", "remote_node"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: false,
+        },
+        // ── cortex_fleet_unlink_mirror ───────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_unlink_mirror".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_unlink_mirror",
+                "description": "Remove a previously registered Mirror Mesh link. \
+After this call, mutation tools targeting files under local_path will no longer be broadcast to the remote node.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "local_path": {
+                            "type": "string",
+                            "description": "The local workspace root that was passed to cortex_fleet_link_mirror."
+                        }
+                    },
+                    "required": ["local_path"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: false,
         },
     ]
 }

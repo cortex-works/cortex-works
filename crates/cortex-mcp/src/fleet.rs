@@ -76,8 +76,7 @@ pub struct RemoteNode {
 ///
 /// Last-writer-wins for duplicate hostnames (e.g. rapid reconnects) — the old
 /// connection's socket loop will notice the channel is closed and exit cleanly.
-pub static NODE_REGISTRY: LazyLock<DashMap<String, RemoteNode>> =
-    LazyLock::new(DashMap::new);
+pub static NODE_REGISTRY: LazyLock<DashMap<String, RemoteNode>> = LazyLock::new(DashMap::new);
 
 /// In-flight requests waiting for a response from a remote node.
 ///
@@ -87,6 +86,126 @@ pub static NODE_REGISTRY: LazyLock<DashMap<String, RemoteNode>> =
 /// before forwarding the request and then blocks on the receiver.
 pub static PENDING_REQUESTS: LazyLock<DashMap<String, std::sync::mpsc::Sender<String>>> =
     LazyLock::new(DashMap::new);
+
+// ── Mirror Mesh registry ──────────────────────────────────────────────────────
+
+/// A mirror link: maps a local workspace root to a remote fleet node.
+pub struct MirrorLink {
+    /// Hostname of the target node (key in `NODE_REGISTRY`).
+    pub remote_node: String,
+    /// Optional path prefix on the remote node.
+    ///
+    /// When set, the local workspace root prefix in `file` / `paths` arguments
+    /// is replaced with this value before the call is forwarded.  When `None`
+    /// the arguments are forwarded unchanged.
+    pub remote_path: Option<String>,
+}
+
+/// Registry of active mirror links, keyed by the **local** workspace root.
+///
+/// Example entry: `"/Users/hero/cortex-works"  →  MirrorLink { remote_node: "ubuntu-gpu-rig", … }`
+///
+/// Populated by `cortex_fleet_link_mirror`.  Consulted by `find_mirror` after
+/// every successful mutation-tool call so the same edit is broadcast to the
+/// remote node in the background without blocking the caller.
+pub static MIRROR_LINKS: LazyLock<DashMap<String, MirrorLink>> = LazyLock::new(DashMap::new);
+
+/// Register (or replace) a mirror link.
+///
+/// Returns a human-readable confirmation string suitable for MCP tool output.
+pub fn link_mirror(local_path: &str, remote_node: &str, remote_path: Option<&str>) -> String {
+    let key = local_path.trim_end_matches('/').to_string();
+    let link = MirrorLink {
+        remote_node: remote_node.to_string(),
+        remote_path: remote_path.map(|s| s.trim_end_matches('/').to_string()),
+    };
+    MIRROR_LINKS.insert(key.clone(), link);
+    tracing::info!(
+        target: "cortex_fleet",
+        local = %key,
+        remote_node = %remote_node,
+        remote_path = remote_path.unwrap_or("<unchanged>"),
+        "Mirror Mesh link registered"
+    );
+    format!(
+        "Mirror active: '{}' → node '{}' (remote prefix: {})",
+        key,
+        remote_node,
+        remote_path.unwrap_or("<unchanged>"),
+    )
+}
+
+/// Remove a mirror link by local path, if present.  Returns a confirmation string.
+pub fn unlink_mirror(local_path: &str) -> String {
+    let key = local_path.trim_end_matches('/');
+    if MIRROR_LINKS.remove(key).is_some() {
+        format!("Mirror removed for '{key}'")
+    } else {
+        format!("No mirror was registered for '{key}'")
+    }
+}
+
+/// Check whether `file_path` falls under any mirrored workspace root.
+///
+/// Returns `Some((remote_node, translated_args))` if a match is found.
+/// Path translation: if the `MirrorLink` has a `remote_path`, the local
+/// workspace root prefix in `file` / `paths` fields of `args` is replaced
+/// with that value; otherwise `args` is returned as-is.
+pub fn find_mirror(
+    file_path: &str,
+    args: &serde_json::Value,
+) -> Option<(String, serde_json::Value)> {
+    for entry in MIRROR_LINKS.iter() {
+        let local_root = entry.key().as_str();
+        // Accept both exact match and prefix-with-separator to avoid
+        // false-positives (e.g. "/foo/bar" should not match "/foo/barbaz").
+        let is_under = file_path == local_root
+            || file_path.starts_with(&format!("{local_root}/"));
+        if !is_under {
+            continue;
+        }
+        let remote_node = entry.remote_node.clone();
+        let translated = match &entry.remote_path {
+            Some(rroot) => translate_paths(args, local_root, rroot),
+            None => args.clone(),
+        };
+        return Some((remote_node, translated));
+    }
+    None
+}
+
+/// Replace the `local_root` prefix with `remote_root` inside `file` and
+/// `paths` fields of the argument JSON object.
+fn translate_paths(
+    args: &serde_json::Value,
+    local_root: &str,
+    remote_root: &str,
+) -> serde_json::Value {
+    let mut out = args.clone();
+    if let Some(obj) = out.as_object_mut() {
+        // Single "file" key
+        if let Some(v) = obj.get_mut("file") {
+            if let Some(s) = v.as_str() {
+                if let Some(rel) = s.strip_prefix(local_root) {
+                    *v = serde_json::Value::String(format!("{remote_root}{rel}"));
+                }
+            }
+        }
+        // "paths" array (used by cortex_fs_manage)
+        if let Some(v) = obj.get_mut("paths") {
+            if let Some(arr) = v.as_array_mut() {
+                for item in arr.iter_mut() {
+                    if let Some(s) = item.as_str() {
+                        if let Some(rel) = s.strip_prefix(local_root) {
+                            *item = serde_json::Value::String(format!("{remote_root}{rel}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 // ── Token resolution ──────────────────────────────────────────────────────────
 
@@ -132,7 +251,9 @@ struct FleetState {
 /// Designed to be called inside a dedicated thread with its own tokio runtime.
 pub async fn run_fleet_server() -> Result<()> {
     let addr = format!("0.0.0.0:{FLEET_PORT}");
-    let state = FleetState { token: resolve_fleet_token() };
+    let state = FleetState {
+        token: resolve_fleet_token(),
+    };
 
     let app = Router::new()
         .route("/node/register", get(register_handler))
@@ -180,8 +301,8 @@ async fn register_handler(
 
     // ── Identity ──────────────────────────────────────────────────────────
     let hostname = header_str(&headers, "x-node-hostname").unwrap_or_else(|| "unknown".into());
-    let os       = header_str(&headers, "x-node-os").unwrap_or_else(|| "unknown".into());
-    let arch     = header_str(&headers, "x-node-arch").unwrap_or_else(|| "unknown".into());
+    let os = header_str(&headers, "x-node-os").unwrap_or_else(|| "unknown".into());
+    let arch = header_str(&headers, "x-node-arch").unwrap_or_else(|| "unknown".into());
 
     ws.on_upgrade(move |socket| handle_node(socket, hostname, os, arch))
 }
@@ -316,12 +437,11 @@ pub fn send_to_node(
     let (resp_tx, resp_rx) = std::sync::mpsc::channel::<String>();
     PENDING_REQUESTS.insert(request_id.to_string(), resp_tx);
 
-    tx.blocking_send(payload.to_string())
-        .map_err(|_| {
-            // Clean up the pending entry we just inserted.
-            PENDING_REQUESTS.remove(request_id);
-            format!("node '{hostname}' outbound channel closed")
-        })?;
+    tx.blocking_send(payload.to_string()).map_err(|_| {
+        // Clean up the pending entry we just inserted.
+        PENDING_REQUESTS.remove(request_id);
+        format!("node '{hostname}' outbound channel closed")
+    })?;
 
     Ok(resp_rx)
 }
@@ -342,5 +462,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }

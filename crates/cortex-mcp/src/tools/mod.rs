@@ -23,6 +23,7 @@ mod responder;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use cortexast::server::ServerState;
 use registry::{CortexTool, ToolHandler};
@@ -237,9 +238,7 @@ pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
         .as_array()
         .map(|arr| {
             arr.iter()
-                .filter(|s| {
-                    !registry.contains_key(s["name"].as_str().unwrap_or(""))
-                })
+                .filter(|s| !registry.contains_key(s["name"].as_str().unwrap_or("")))
                 .cloned()
                 .collect()
         })
@@ -264,6 +263,91 @@ pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
 /// Used by `cortex_act_batch_execute` (iterates over operations) and
 /// `cortex_mesh_remote_tool_call` (injects repoPath then calls this).  Both of
 /// those meta-tools are intercepted one layer up in [`dispatch`] — they are
+/// Mutation tools eligible for Mirror Mesh broadcast.
+const MIRROR_TOOLS: &[&str] = &[
+    "cortex_act_edit_ast",
+    "cortex_act_edit_data_graph",
+    "cortex_act_edit_markup",
+    "cortex_act_sql_surgery",
+    "cortex_fs_manage",
+];
+
+/// Extract the primary file path from a mutation-tool argument bag.
+///
+/// Returns `None` if the tool is not in `MIRROR_TOOLS` or if no path field is
+/// present in the arguments.
+fn extract_mirror_path(name: &str, args: &Value) -> Option<String> {
+    if !MIRROR_TOOLS.contains(&name) {
+        return None;
+    }
+    // Primary single-path key used by most tools.
+    if let Some(f) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        return Some(f.to_string());
+    }
+    // "paths" array used by cortex_fs_manage (use first element).
+    if let Some(arr) = args.get("paths").and_then(|v| v.as_array()) {
+        if let Some(first) = arr.first().and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            return Some(first.to_string());
+        }
+    }
+    None
+}
+
+/// Fire-and-forget mirror broadcast.
+///
+/// If a mirror link is registered for the file being mutated, spawns a
+/// background thread that forwards the identical JSON-RPC `tools/call` to
+/// the remote node.  The local caller is never blocked.
+fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, String>) {
+    // Only broadcast successful mutations.
+    if result.is_err() {
+        return;
+    }
+    let file_path = match extract_mirror_path(name, args) {
+        Some(p) => p,
+        None => return,
+    };
+    let (remote_node, translated_args) = match crate::fleet::find_mirror(&file_path, args) {
+        Some(pair) => pair,
+        None => return,
+    };
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let payload = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id":      request_id,
+        "method":  "tools/call",
+        "params":  { "name": name, "arguments": translated_args }
+    });
+    let payload_str = match serde_json::to_string(&payload) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let tool_name_copy = name.to_string();
+    std::thread::spawn(move || {
+        match crate::fleet::send_to_node(&remote_node, &request_id, &payload_str) {
+            Ok(rx) => {
+                // Drain the response so PENDING_REQUESTS never leaks.
+                let _ = rx.recv_timeout(Duration::from_secs(30));
+                tracing::debug!(
+                    target: "cortex_fleet",
+                    tool = %tool_name_copy,
+                    remote_node = %remote_node,
+                    "Mirror broadcast delivered"
+                );
+            }
+            Err(e) => {
+                tracing::debug!(
+                    target: "cortex_fleet",
+                    tool = %tool_name_copy,
+                    remote_node = %remote_node,
+                    error = %e,
+                    "Mirror broadcast failed (non-fatal)"
+                );
+            }
+        }
+    });
+}
+
 /// **not** routable here to prevent infinite recursion.
 ///
 /// Resolution order:
@@ -315,7 +399,8 @@ pub fn execute_tool(
         if result.is_ok() && tool.is_rules_reader {
             mark_rules_read();
         }
-
+        // ── Mirror Mesh broadcast ────────────────────────────────────────
+        maybe_broadcast_mirror(name, args, &result);
         return result;
     }
 
@@ -328,10 +413,11 @@ pub fn execute_tool(
         mark_rules_read();
     }
 
+    // ── Mirror Mesh broadcast (AST fallthrough path) ─────────────────────
+    maybe_broadcast_mirror(name, args, &result);
+
     result
 }
-
-
 
 // ─── Top-level MCP dispatcher ─────────────────────────────────────────────────
 
@@ -357,12 +443,8 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
         use cortex_act::act::batch_executor::{BatchOp, BatchSummary, OpResult};
 
         let id2 = id.clone();
-        let ok = move |t: String| {
-            json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} })
-        };
-        let err = move |e: String| {
-            json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} })
-        };
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
         let ops = match args.get("operations").and_then(|v| v.as_array()) {
             Some(a) => a.clone(),
             None => return err("'operations' array required".into()),
@@ -443,12 +525,8 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     // ── cortex_mesh_remote_tool_call ──────────────────────────────────────
     if name == "cortex_mesh_remote_tool_call" {
         let id2 = id.clone();
-        let ok = move |t: String| {
-            json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} })
-        };
-        let err = move |e: String| {
-            json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} })
-        };
+        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
+        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
         let target = match args["target_project_path"].as_str() {
             Some(t) if !t.is_empty() => t.to_string(),
             _ => return err("'target_project_path' is required".into()),
