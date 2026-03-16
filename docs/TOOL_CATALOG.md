@@ -2,6 +2,10 @@
 
 This catalog is derived from the current source registry, not from historical README text.
 
+Scope note:
+- This document covers the `cortex-mcp` gateway tool registry only.
+- Fleet-managed remote nodes expose an additional `cortex-remote` tool surface for screenshots, storyboard capture, chunked file transfer, scout-backed intranet access, project discovery, and remote index building.
+
 Source of truth:
 - `crates/cortex-mcp/src/tools/mod.rs`
 - `crates/cortex-mcp/src/tools/act.rs`

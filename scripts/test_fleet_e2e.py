@@ -24,6 +24,7 @@ import os
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import threading
 from pathlib import Path
@@ -92,10 +93,40 @@ def read_response(proc: subprocess.Popen, timeout: float = 20.0) -> dict:
         buf += byte
         if byte == b"\n":
             try:
-                return json.loads(buf.decode())
+                msg = json.loads(buf.decode())
+                if "id" not in msg and "method" in msg:
+                    buf = b""
+                    continue
+                return msg
             except json.JSONDecodeError:
                 buf = b""
     fail(f"Timed out waiting for a JSON-RPC response from cortex-mcp (waited {timeout:.0f}s)")
+
+
+def extract_text_content(payload) -> str:
+    """Unwrap nested JSON-RPC and MCP content arrays down to the first text item."""
+    current = payload
+    if isinstance(current, str):
+        try:
+            current = json.loads(current)
+        except json.JSONDecodeError:
+            return current
+
+    if isinstance(current, dict) and "result" in current:
+        current = current["result"]
+    if isinstance(current, dict) and "content" in current:
+        current = current["content"]
+    if isinstance(current, list):
+        for item in current:
+            if isinstance(item, dict) and item.get("type") == "text":
+                return item.get("text", "")
+        return str(current)
+    return str(current)
+
+
+def extract_json_content(payload):
+    text = extract_text_content(payload)
+    return json.loads(text)
 
 
 # ── Drain stderr in background so the pipe never blocks ──────────────────────
@@ -123,10 +154,9 @@ def run_tests(args):
         fail(f"cortex-remote binary not found at {REMOTE_BIN}. Run without --skip-build.")
 
     # 1. Generate shared secrets --------------------------------------------
-    fleet_token  = secrets.token_hex(24)
-    remote_token = secrets.token_hex(24)
-    info(f"Fleet token  : {fleet_token[:8]}…")
-    info(f"Remote token : {remote_token[:8]}…")
+    fleet_token = secrets.token_hex(24)
+    remote_token = fleet_token
+    info(f"Shared fleet/remote token : {fleet_token[:8]}…")
 
     shared_env = {
         **os.environ,
@@ -136,6 +166,18 @@ def run_tests(args):
     }
 
     procs: list[subprocess.Popen] = []
+    index_fixture = tempfile.TemporaryDirectory(prefix="cortex-fleet-index-")
+    fixture_root = Path(index_fixture.name)
+
+    (fixture_root / "src").mkdir(parents=True, exist_ok=True)
+    (fixture_root / "Cargo.toml").write_text(
+        "[package]\nname = \"fleet-index-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        encoding="utf-8",
+    )
+    (fixture_root / "src" / "lib.rs").write_text(
+        "pub fn hello_from_fixture() -> &'static str { \"hello\" }\n",
+        encoding="utf-8",
+    )
 
     try:
         # 2. Start cortex-mcp (stdio MCP + Fleet Commander) -----------------
@@ -229,8 +271,8 @@ def run_tests(args):
         target_node = nodes[0]["hostname"]
         info(f"Targeting node: {target_node}")
 
-        # 7. batch_execute: discover_projects + echo "Hello from Fleet!" ----
-        info("Calling cortex_fleet_batch_execute (discover + echo)…")
+        # 7. batch_execute: discover_projects + build_index + echo ----------
+        info("Calling cortex_fleet_batch_execute (discover + index + echo)…")
         mcp_proc.stdin.write(rpc_request("tools/call", {
             "name": "cortex_fleet_batch_execute",
             "arguments": {
@@ -242,8 +284,13 @@ def run_tests(args):
                     },
                     {
                         "target_node": target_node,
-                        "tool_name":   "execute_command",
-                        "parameters":  {"command": "echo 'Hello from Fleet!'"},
+                        "tool_name":   "cortex_remote_build_index",
+                        "parameters":  {"project_path": str(fixture_root)},
+                    },
+                    {
+                        "target_node": target_node,
+                        "tool_name":   "cortex_act_shell_exec",
+                        "parameters":  {"command": "printf 'Hello from Fleet!\n'"},
                     },
                 ]
             },
@@ -261,8 +308,8 @@ def run_tests(args):
             fail(f"batch_execute response is not valid JSON:\n{batch_text[:600]}")
 
         results = batch_data.get("results", [])
-        if len(results) != 2:
-            fail(f"Expected 2 results, got {len(results)}:\n{batch_text[:600]}")
+        if len(results) != 3:
+            fail(f"Expected 3 results, got {len(results)}:\n{batch_text[:600]}")
 
         ok(f"cortex_fleet_batch_execute: received {len(results)} results")
 
@@ -273,48 +320,48 @@ def run_tests(args):
 
         raw0 = op0.get("response", "")
         try:
-            discover_payload = json.loads(raw0) if isinstance(raw0, str) else raw0
-            # The response may be a nested MCP content array or a direct JSON
-            if isinstance(discover_payload, list):
-                # Content items — dig for the text
-                discover_text = next(
-                    (item["text"] for item in discover_payload if item.get("type") == "text"),
-                    str(discover_payload),
-                )
-                discover_data = json.loads(discover_text)
-            else:
-                discover_data = discover_payload
-
+            discover_data = extract_json_content(raw0)
             proj_count = discover_data.get("count", -1)
             ok(f"discover_projects: found {proj_count} project(s) on {target_node}")
         except Exception as exc:
             warn(f"discover_projects: could not parse response payload ({exc}), raw:\n{str(raw0)[:300]}")
             ok("discover_projects succeeded (non-zero response received)")
 
-        # ── Assert op[1]: execute_command echo ──────────────────────────────
+        # ── Assert op[1]: build_index ───────────────────────────────────────
         op1 = results[1]
         if not op1.get("ok"):
-            fail(f"execute_command failed: {op1.get('error', '?')}")
+            fail(f"build_index failed: {op1.get('error', '?')}")
 
         raw1 = op1.get("response", "")
-        echo_output = ""
         try:
-            resp1 = json.loads(raw1) if isinstance(raw1, str) else raw1
-            if isinstance(resp1, list):
-                echo_output = next(
-                    (item["text"] for item in resp1 if item.get("type") == "text"), ""
-                )
-            else:
-                echo_output = str(resp1)
+            index_data = extract_json_content(raw1)
+            if int(index_data.get("files_indexed", 0)) < 1:
+                fail(f"build_index indexed zero files: {index_data}")
+            ok(
+                "build_index: "
+                f"files_indexed={index_data.get('files_indexed')} "
+                f"symbols_indexed={index_data.get('symbols_indexed')}"
+            )
+        except Exception as exc:
+            fail(f"build_index response could not be parsed ({exc}):\n{str(raw1)[:400]}")
+
+        # ── Assert op[2]: shell_exec echo ───────────────────────────────────
+        op2 = results[2]
+        if not op2.get("ok"):
+            fail(f"shell_exec failed: {op2.get('error', '?')}")
+
+        raw1 = op2.get("response", "")
+        try:
+            echo_output = extract_text_content(raw1)
         except Exception:
             echo_output = str(raw1)
 
         if "Hello from Fleet" not in echo_output:
             fail(
-                f"execute_command echo did not contain expected text.\n"
+                f"shell_exec did not contain expected text.\n"
                 f"  Got: {echo_output[:200]}"
             )
-        ok(f"execute_command echo: '{echo_output.strip()}'")
+        ok(f"shell_exec echo: '{echo_output.strip()}'")
 
         # ── All assertions passed ────────────────────────────────────────────
         print()
@@ -332,6 +379,7 @@ def run_tests(args):
                 p.wait(timeout=3)
             except Exception:
                 p.kill()
+        index_fixture.cleanup()
         ok("All processes terminated")
 
 

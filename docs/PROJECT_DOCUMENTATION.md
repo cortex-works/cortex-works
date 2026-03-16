@@ -4,7 +4,7 @@ This document describes the current source-backed architecture and operational m
 
 ## Overview
 
-`cortex-works` ships one MCP gateway, a shared persistence layer, a memory daemon, desktop operators, IDE extensions, and a registry-driven tool surface for code work and research.
+`cortex-works` ships one MCP gateway, a remote node agent, a shared persistence layer, a memory daemon, desktop operators, IDE extensions, and a registry-driven tool surface for code work and research.
 
 The current coordinated release line is `0.2.0-alpha`.
 
@@ -20,10 +20,15 @@ The current coordinated release line is `0.2.0-alpha`.
    │cortex-  │        │cortex-  │      │cortex-  │
    │  ast    │        │  act    │      │  mesh   │
    └────┬────┘        └────┬────┘      └─────────┘
-        │                  │
-   ┌────▼──────────────────▼────┐
+           │                  │                 │
+           │             ┌────▼────┐            │
+           │             │cortex-  │            │
+           │             │ remote  │            │
+           │             └────┬────┘            │
+           │                  │                 │
+   ┌────▼──────────────────▼─────────────────▼────┐
    │         cortex-db          │
-   │      SQLite + LanceDB      │
+   │        Unified LanceDB     │
    └──────────────┬─────────────┘
                   │
           ┌───────▼────────┐
@@ -56,9 +61,12 @@ That gives 37 live tools on the current branch. Older docs that mention 36 are s
 
 See [TOOL_CATALOG.md](TOOL_CATALOG.md) for the grouped catalog.
 
+Remote execution is handled separately by `crates/cortex-remote`. It is not part of the gateway `tools/list` count above. The remote node currently exposes shell execution, background jobs, screenshots, storyboard-based visual sequence capture, whole-file and chunked file transfer, mesh project discovery, the embedded scout surface, and remote LanceDB index building.
+
 ## Current runtime behavior
 
 - `cortex-mcp` remains the single public MCP entrypoint.
+- `cortex-remote` can run in passive SSE mode or reverse-tunnel mode, letting fleet-managed nodes execute tools from inside private networks or container-only environments.
 - The old runtime mutation gate is no longer enforced. `cortex_memory_retriever` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
 - LLM provider settings are stored via `cortex-sync` and consumed by the chat extension plus MCP prompt-compression/response tools.
 - Installing `apps/cortex-chat-ext` removes the legacy `Hero.cortex-antigravity-bridge` extension from that IDE so chat capture stays single-source.

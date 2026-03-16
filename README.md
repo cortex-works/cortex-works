@@ -4,7 +4,7 @@
 
 **Cortex-Works** is not just another coding copilot. It is a full-stack, OS-level workspace designed to give AI Agents (like VS Code Copilot, Cline, or Roo Code) **god-tier capabilities** while keeping latency low and token costs minimal.
 
-Powered by a single unified **MCP Gateway (`cortex-mcp`)** written in Rust, it exposes 37 hyper-specialized tools for AST-aware code editing, multi-repo routing, local memory, and web research. Local inference settings are managed centrally through `cortex-sync` and reused by extensions and MCP tools.
+Powered by a single unified **MCP Gateway (`cortex-mcp`)** written in Rust, it exposes 37 hyper-specialized tools for AST-aware code editing, multi-repo routing, local memory, and web research. Local inference settings are managed centrally through `cortex-sync` and reused by extensions and MCP tools. For fleet execution, **`cortex-remote`** extends that surface onto other hosts with screenshots, storyboard capture, chunked file transfer, scout-backed intranet access, and remote semantic index building.
 
 ---
 
@@ -25,6 +25,7 @@ Cortex-Works is composed of ultra-fast Rust backend crates and native desktop/ID
 | Component | What it does |
 |---|---|
 | 🚪 **`cortex-mcp`** | The unified MCP gateway. Exposes all 37 tools to the Agent through a single `stdio` process. |
+| 🛰️ **`cortex-remote`** | Remote node agent for fleet-managed hosts. Executes tools inside private networks and supports storyboard capture, chunked transfers, scout browsing, and remote indexing. |
 | 🧬 **`cortex-ast`** | Codebase explorer and symbol analyzer. Creates snapshots (`cortex_chronos`) for safe refactoring. |
 | 🛠️ **`cortex-act`** | The execution engine. Mutates files, runs shell commands, surgical AST edits, and background jobs. |
 | 🕸️ **`cortex-mesh`** | Cross-project discovery and remote tool execution routing. |

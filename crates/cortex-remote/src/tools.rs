@@ -25,7 +25,9 @@
 //! | `cortex_remote_click_mouse`       | Input          | Click at logical screen coordinates            |
 //! | `cortex_remote_fs_read`           | File Transfer  | Read a file → base64 (max 5 MB)               |
 //! | `cortex_remote_fs_write`          | File Transfer  | Write base64 → file (max 5 MB, binary-safe)   |
-//! | `cortex_remote_capture_sequence`  | Vision         | Capture N frames over time → JPEG strip        |
+//! | `cortex_remote_fs_read_chunk`     | File Transfer  | Read a file chunk → base64 + eof flag         |
+//! | `cortex_remote_fs_write_chunk`    | File Transfer  | Stream a file chunk-by-chunk to disk          |
+//! | `cortex_remote_capture_sequence`  | Vision         | Capture a UI sequence → single storyboard JPEG |
 //! | `cortex_remote_get_profile`       | Identity       | Return OS/arch/hostname/capabilities           |
 //! | `cortex_code_explorer`            | AST / Read     | Workspace topology, map overview, deep slice   |
 //! | `cortex_symbol_analyzer`          | AST / Read     | Symbol read, usages, blast radius              |
@@ -271,10 +273,58 @@ pub fn list() -> Vec<Value> {
                 "required": ["path", "content_base64"]
             }
         }),
+        json!({
+            "name": "cortex_remote_fs_read_chunk",
+            "description": "Read a chunk of a file on the remote machine without loading the entire file into memory. Returns Base64 content plus an eof flag. Maximum chunk_size is 1 MB.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute or relative path to the file to read."
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "Byte offset to start reading from.",
+                        "minimum": 0
+                    },
+                    "chunk_size": {
+                        "type": "integer",
+                        "description": "Number of bytes to read (max 1048576).",
+                        "minimum": 1,
+                        "maximum": 1048576
+                    }
+                },
+                "required": ["path", "offset", "chunk_size"]
+            }
+        }),
+        json!({
+            "name": "cortex_remote_fs_write_chunk",
+            "description": "Write one Base64-decoded chunk to a file on the remote machine. When append=false, the file is truncated/created; when append=true, the chunk is appended. Use this to stream large binaries without RAM spikes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute or relative path to write."
+                    },
+                    "content_base64": {
+                        "type": "string",
+                        "description": "Base64-encoded chunk contents."
+                    },
+                    "append": {
+                        "type": "boolean",
+                        "description": "Append this chunk instead of truncating/creating the file.",
+                        "default": false
+                    }
+                },
+                "required": ["path", "content_base64"]
+            }
+        }),
         // ── Visual sequence capture ─────────────────────────────────────────
         json!({
             "name": "cortex_remote_capture_sequence",
-            "description": "Capture a sequence of JPEG screenshots over a time window. Useful for watching UI changes, animations, or progress. Returns one image content item per frame plus a timing summary text item.",
+            "description": "Capture a sequence of screenshots over a time window and stitch them into a single storyboard JPEG. This gives one image token payload with temporal UI context.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -679,6 +729,8 @@ pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
         "cortex_remote_click_mouse" => click_mouse(arguments).await,
         "cortex_remote_fs_read" => fs_read(arguments).await,
         "cortex_remote_fs_write" => fs_write(arguments).await,
+        "cortex_remote_fs_read_chunk" => fs_read_chunk(arguments).await,
+        "cortex_remote_fs_write_chunk" => fs_write_chunk(arguments).await,
         "cortex_remote_capture_sequence" => capture_sequence(arguments).await,
         "cortex_remote_get_profile" => get_profile(arguments).await,
         "cortex_remote_discover_projects" => discover_projects(arguments).await,
@@ -712,6 +764,10 @@ pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
 /// Wraps a plain text result into the MCP content item format.
 fn text_item(s: impl Into<String>) -> Vec<Value> {
     vec![json!({ "type": "text", "text": s.into() })]
+}
+
+fn json_text_item(value: Value) -> Result<Vec<Value>> {
+    Ok(text_item(serde_json::to_string_pretty(&value)?))
 }
 
 // ── Shell command builder ─────────────────────────────────────────────────────
@@ -1092,12 +1148,13 @@ async fn take_screenshot(arguments: &Value) -> Result<Vec<Value>> {
     ])
 }
 
-// ── Max dimensions for sequence frames (720p equivalent) ─────────────────────
-const SEQ_MAX_W: u32 = 1280;
-const SEQ_MAX_H: u32 = 720;
+// ── Storyboard sizing for temporal vision capture ────────────────────────────
+const STORYBOARD_CELL_W: u32 = 640;
+const STORYBOARD_CELL_H: u32 = 360;
+const STORYBOARD_MAX_FRAMES: usize = 6;
 
-/// Captures a time-lapse sequence of JPEG frames and returns them as MCP image
-/// content items.  Frames are downscaled to ≤720p to limit token bandwidth.
+/// Captures a time-lapse sequence and returns one storyboard JPEG instead of
+/// multiple frame images. This keeps temporal context in a single vision token.
 async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
     let duration_secs = arguments
         .get("duration_secs")
@@ -1117,27 +1174,32 @@ async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
 
-    // Calculate how many frames we will capture.
     let total_duration_ms = (duration_secs * 1000) as u64;
     let interval_u64 = interval_ms as u64;
-    let frame_count = (total_duration_ms / interval_u64 + 1) as usize;
+    let requested_frame_count = (total_duration_ms / interval_u64 + 1) as usize;
+    let storyboard_frames = requested_frame_count.min(STORYBOARD_MAX_FRAMES).max(1);
+
+    let schedule_ms: Vec<u64> = if storyboard_frames == 1 {
+        vec![0]
+    } else {
+        (0..storyboard_frames)
+            .map(|idx| (idx as u64 * total_duration_ms) / (storyboard_frames as u64 - 1))
+            .collect()
+    };
 
     tracing::info!(
-        frames = frame_count,
+        requested_frames = requested_frame_count,
+        storyboard_frames,
         interval = interval_ms,
         duration = duration_secs,
         "capture_sequence starting"
     );
 
-    let mut content: Vec<Value> = Vec::with_capacity(frame_count + 1);
-    let mut captured: usize = 0;
+    let mut frames: Vec<(image::RgbaImage, f32)> = Vec::with_capacity(schedule_ms.len());
 
     let start = std::time::Instant::now();
 
-    for frame_idx in 0..frame_count {
-        let offset_ms = frame_idx as u64 * interval_u64;
-
-        // Sleep until this frame's scheduled time (skip for the first frame).
+    for (frame_idx, offset_ms) in schedule_ms.iter().copied().enumerate() {
         if frame_idx > 0 {
             let elapsed = start.elapsed().as_millis() as u64;
             if elapsed < offset_ms {
@@ -1145,47 +1207,31 @@ async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
             }
         }
 
-        let jpeg_result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
-            let monitors =
-                xcap::Monitor::all().map_err(|e| anyhow::anyhow!("Monitor enumeration: {e}"))?;
-            let monitor = monitors
-                .into_iter()
-                .nth(monitor_index)
-                .ok_or_else(|| anyhow::anyhow!("Monitor {monitor_index} not found"))?;
+        let frame_result =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<image::RgbaImage> {
+                let monitors = xcap::Monitor::all()
+                    .map_err(|e| anyhow::anyhow!("Monitor enumeration: {e}"))?;
+                let monitor = monitors
+                    .into_iter()
+                    .nth(monitor_index)
+                    .ok_or_else(|| anyhow::anyhow!("Monitor {monitor_index} not found"))?;
 
-            let rgba = monitor
-                .capture_image()
-                .map_err(|e| anyhow::anyhow!("Screen capture: {e}"))?;
+                let rgba = monitor
+                    .capture_image()
+                    .map_err(|e| anyhow::anyhow!("Screen capture: {e}"))?;
 
-            let dyn_img = image::DynamicImage::from(rgba);
+                let dyn_img = image::DynamicImage::from(rgba);
 
-            // Downscale to ≤720p using thumbnail (preserves aspect ratio).
-            let thumb = dyn_img.thumbnail(SEQ_MAX_W, SEQ_MAX_H);
+                Ok(dyn_img
+                    .thumbnail(STORYBOARD_CELL_W, STORYBOARD_CELL_H)
+                    .to_rgba8())
+            })
+            .await;
 
-            let mut buf = Vec::new();
-            thumb
-                .write_to(
-                    &mut std::io::Cursor::new(&mut buf),
-                    image::ImageFormat::Jpeg,
-                )
-                .map_err(|e| anyhow::anyhow!("JPEG encode: {e}"))?;
-
-            Ok(buf)
-        })
-        .await;
-
-        match jpeg_result {
-            Ok(Ok(jpeg_bytes)) => {
-                let encoded = general_purpose::STANDARD.encode(&jpeg_bytes);
+        match frame_result {
+            Ok(Ok(frame)) => {
                 let elapsed_secs = start.elapsed().as_secs_f32();
-                content.push(json!({
-                    "type":     "image",
-                    "data":     encoded,
-                    "mimeType": "image/jpeg",
-                    "_frame":   frame_idx,
-                    "_t_secs":  format!("{elapsed_secs:.2}")
-                }));
-                captured += 1;
+                frames.push((frame, elapsed_secs));
             }
             Ok(Err(e)) => {
                 tracing::warn!(frame = frame_idx, error = %e, "frame capture failed; skipping");
@@ -1196,23 +1242,59 @@ async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
         }
     }
 
-    if captured == 0 {
-        bail!("capture_sequence: all {frame_count} frame captures failed");
+    if frames.is_empty() {
+        bail!("capture_sequence: all {requested_frame_count} frame captures failed");
     }
 
-    let elapsed = start.elapsed();
-    let summary = format!(
-        "Captured {captured}/{frame_count} frames over {:.1}s \
-         (interval {interval_ms} ms, monitor {monitor_index}). \
-         Each frame is a JPEG thumbnail scaled to ≤{}×{} px. \
-         Frames are ordered chronologically; use them to analyse UI changes over time.",
-        elapsed.as_secs_f32(),
-        SEQ_MAX_W,
-        SEQ_MAX_H
-    );
-    content.push(json!({ "type": "text", "text": summary }));
+    let captured = frames.len();
+    let (cols, rows) = match captured {
+        1 => (1_u32, 1_u32),
+        2 => (2, 1),
+        3 | 4 => (2, 2),
+        _ => (3, ((captured as u32) + 2) / 3),
+    };
 
-    Ok(content)
+    let storyboard = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let width = cols * STORYBOARD_CELL_W;
+        let height = rows * STORYBOARD_CELL_H;
+        let mut canvas =
+            image::RgbaImage::from_pixel(width, height, image::Rgba([20, 20, 20, 255]));
+
+        for (index, (frame, _t_secs)) in frames.into_iter().enumerate() {
+            let col = (index as u32) % cols;
+            let row = (index as u32) / cols;
+            let x = col * STORYBOARD_CELL_W + (STORYBOARD_CELL_W.saturating_sub(frame.width())) / 2;
+            let y =
+                row * STORYBOARD_CELL_H + (STORYBOARD_CELL_H.saturating_sub(frame.height())) / 2;
+            image::imageops::overlay(&mut canvas, &frame, i64::from(x), i64::from(y));
+        }
+
+        let mut buf = Vec::new();
+        let rgb = image::DynamicImage::ImageRgba8(canvas).to_rgb8();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+        encoder
+            .encode_image(&image::DynamicImage::ImageRgb8(rgb))
+            .map_err(|e| anyhow::anyhow!("Storyboard JPEG encode: {e}"))?;
+        Ok(buf)
+    })
+    .await??;
+
+    let elapsed = start.elapsed();
+    let encoded = general_purpose::STANDARD.encode(&storyboard);
+    let summary = format!(
+        "Captured {captured}/{requested_frame_count} timeline samples over {:.1}s \
+         (requested interval {interval_ms} ms, monitor {monitor_index}). \
+         Returned one storyboard JPEG in a {cols}×{rows} grid with cells scaled to ≤{}×{} px. \
+         This single composite image preserves temporal UI state changes with one vision payload.",
+        elapsed.as_secs_f32(),
+        STORYBOARD_CELL_W,
+        STORYBOARD_CELL_H
+    );
+
+    Ok(vec![
+        json!({ "type": "image", "data": encoded, "mimeType": "image/jpeg" }),
+        json!({ "type": "text", "text": summary }),
+    ])
 }
 
 /// Types a Unicode text string using the OS keyboard input system.
@@ -1400,6 +1482,65 @@ async fn fs_read(arguments: &Value) -> Result<Vec<Value>> {
     ])
 }
 
+/// Reads one file chunk and returns JSON containing Base64 data plus an eof flag.
+async fn fs_read_chunk(arguments: &Value) -> Result<Vec<Value>> {
+    const MAX_CHUNK_BYTES: usize = 1024 * 1024;
+
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: path"))?
+        .to_owned();
+    let offset = arguments
+        .get("offset")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: offset"))?;
+    let chunk_size = arguments
+        .get("chunk_size")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: chunk_size"))?
+        as usize;
+
+    if chunk_size == 0 || chunk_size > MAX_CHUNK_BYTES {
+        bail!("chunk_size must be between 1 and {MAX_CHUNK_BYTES} bytes");
+    }
+
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not open '{path}': {e}"))?;
+    let file_len = file
+        .metadata()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not stat '{path}': {e}"))?
+        .len();
+
+    if offset > file_len {
+        bail!("offset {offset} is beyond end-of-file ({file_len} bytes)");
+    }
+
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not seek '{path}': {e}"))?;
+
+    let mut buffer = vec![0_u8; chunk_size];
+    let bytes_read = file
+        .read(&mut buffer)
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not read '{path}': {e}"))?;
+    buffer.truncate(bytes_read);
+
+    json_text_item(json!({
+        "path": path,
+        "offset": offset,
+        "bytes_read": bytes_read,
+        "next_offset": offset + bytes_read as u64,
+        "eof": offset + bytes_read as u64 >= file_len,
+        "content_base64": general_purpose::STANDARD.encode(&buffer),
+    }))
+}
+
 /// Decodes a Base64 payload and writes it to a file, creating parent dirs as needed.
 /// Rejects payloads whose decoded size would exceed 5 MB.
 async fn fs_write(arguments: &Value) -> Result<Vec<Value>> {
@@ -1453,6 +1594,73 @@ async fn fs_write(arguments: &Value) -> Result<Vec<Value>> {
         .map_err(|e| anyhow::anyhow!("Could not write '{path}': {e}"))?;
 
     Ok(text_item(format!("Wrote {size} bytes to '{path}'.")))
+}
+
+/// Writes one file chunk, truncating/creating the file for the first chunk and
+/// appending subsequent chunks when `append=true`.
+async fn fs_write_chunk(arguments: &Value) -> Result<Vec<Value>> {
+    const MAX_CHUNK_BYTES: usize = 1024 * 1024;
+
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: path"))?
+        .to_owned();
+    let b64 = arguments
+        .get("content_base64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: content_base64"))?;
+    let append = arguments
+        .get("append")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let estimated_bytes = (b64.len() / 4).saturating_mul(3);
+    if estimated_bytes > MAX_CHUNK_BYTES {
+        bail!("Decoded chunk would exceed {MAX_CHUNK_BYTES} bytes");
+    }
+
+    let bytes = general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| anyhow::anyhow!("Base64 decode failed: {e}"))?;
+    if bytes.len() > MAX_CHUNK_BYTES {
+        bail!("Decoded chunk exceeds {MAX_CHUNK_BYTES} bytes");
+    }
+
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| anyhow::anyhow!("Could not create parent dirs for '{path}': {e}"))?;
+        }
+    }
+
+    use tokio::io::AsyncWriteExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).write(true);
+    if append {
+        options.append(true);
+    } else {
+        options.truncate(true);
+    }
+
+    let mut file = options
+        .open(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not open '{path}' for write: {e}"))?;
+    file.write_all(&bytes)
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not write '{path}': {e}"))?;
+    file.flush()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not flush '{path}': {e}"))?;
+
+    json_text_item(json!({
+        "path": path,
+        "bytes_written": bytes.len(),
+        "append": append,
+        "status": "ok",
+    }))
 }
 
 // ── Key parsing helper ────────────────────────────────────────────────────────
