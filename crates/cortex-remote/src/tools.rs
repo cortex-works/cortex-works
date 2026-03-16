@@ -37,6 +37,14 @@
 //! | `cortex_semantic_code_search`     | DB / Search    | Concept-based semantic search (vector index)   |
 //! | `cortex_search_exact`             | DB / Search    | Regex/ripgrep-style exact search               |
 //! | `cortex_remote_discover_projects` | Mesh Discovery | Auto-discover git repos on the remote machine  |
+//! | `cortex_scout_fetch`              | Scout / Web    | Fetch a URL from the remote node's perspective |
+//! | `cortex_scout_web_search`         | Scout / Web    | Multi-engine web search from the remote node   |
+//! | `cortex_scout_visual`             | Scout / Web    | Screenshot a URL (headless browser)            |
+//! | `cortex_scout_human_auth`         | Scout / Web    | HITL browser session for CAPTCHA / login walls |
+//! | `cortex_scout_proxy`              | Scout / Web    | Proxy management (grab/list/switch/test)       |
+//! | `cortex_scout_crawl`              | Scout / Web    | Crawl a site's link structure                  |
+//! | `cortex_scout_deep_research`      | Scout / Web    | Multi-hop search + scrape + summarise          |
+//! | `cortex_remote_build_index`       | DB / Index     | Build/update the LanceDB semantic code index   |
 
 use std::{
     sync::{Arc, LazyLock, Mutex},
@@ -45,12 +53,12 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose};
-use dashmap::DashMap;
-use serde_json::{json, Value};
-use tokio::process::Command as TokioCommand;
 use cortex_ast::server::ServerState as AstState;
+use dashmap::DashMap;
+use serde_json::{Value, json};
+use tokio::process::Command as TokioCommand;
 
 // ── Background job registry ───────────────────────────────────────────────────
 
@@ -64,7 +72,7 @@ enum JobStatus {
 struct Job {
     /// Accumulated stdout + stderr lines.  Flushed to the caller on each
     /// `cortex_remote_check_job` call so logs aren't re-sent.
-    log:    Arc<Mutex<String>>,
+    log: Arc<Mutex<String>>,
     /// Current execution state.
     status: Arc<Mutex<JobStatus>>,
     /// One-shot kill channel.  Sending on this signals the wait task to kill
@@ -475,6 +483,154 @@ pub fn list() -> Vec<Value> {
                 }
             }
         }),
+        // ── Scout: intranet/web intelligence (run from the remote node's network) ──
+        json!({
+            "name": "cortex_scout_fetch",
+            "description": "Fetch a URL from the remote node's network perspective. Useful for accessing internal VPC endpoints, intranet docs, private APIs, or any URL reachable only from this machine. Retry with use_proxy=true on 403/429.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url":                       { "type": "string",  "description": "URL to fetch." },
+                    "urls":                      { "type": "array", "items": { "type": "string" }, "description": "Batch: fetch multiple URLs in parallel." },
+                    "use_proxy":                 { "type": "boolean", "default": false },
+                    "quality_mode":              { "type": "string",  "enum": ["balanced", "aggressive", "high"] },
+                    "output_format":             { "type": "string",  "enum": ["text", "json", "clean_json"] },
+                    "query":                     { "type": "string" },
+                    "strict_relevance":          { "type": "boolean", "default": false },
+                    "relevance_threshold":       { "type": "number",  "default": 0.35 },
+                    "max_chars":                 { "type": "integer" },
+                    "extract_app_state":         { "type": "boolean", "default": false },
+                    "extract_relevant_sections": { "type": "boolean", "default": false },
+                    "section_limit":             { "type": "integer", "default": 5 },
+                    "extraction_schema":         { "type": "object" },
+                    "max_concurrent":            { "type": "integer", "default": 3 }
+                }
+            }
+        }),
+        json!({
+            "name": "cortex_scout_web_search",
+            "description": "Multi-engine web search (Google/Bing/DDG/Brave) from the remote node's network. Returns URLs + snippets or structured JSON with scraped content.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query":         { "type": "string" },
+                    "max_results":   { "type": "integer", "default": 10 },
+                    "output_format": { "type": "string",  "enum": ["url_list", "json_summary"], "default": "url_list" },
+                    "engines":       { "type": "string" },
+                    "language":      { "type": "string" },
+                    "safesearch":    { "type": "integer", "enum": [0, 1, 2] },
+                    "time_range":    { "type": "string",  "enum": ["day", "week", "month", "year"] },
+                    "use_proxy":     { "type": "boolean", "default": false },
+                    "snippet_chars": { "type": "integer" }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "cortex_scout_visual",
+            "description": "Screenshot a URL using a headless browser on the remote node and return visual analysis. Use to confirm login forms/CAPTCHAs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url":           { "type": "string" },
+                    "proxy_url":     { "type": "string" },
+                    "width":         { "type": "integer", "default": 1280 },
+                    "height":        { "type": "integer", "default": 800 },
+                    "output_format": { "type": "string",  "enum": ["json", "text"], "default": "json" }
+                },
+                "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "cortex_scout_human_auth",
+            "description": "Open a real browser on the remote node for the user to solve CAPTCHA or log in. Call only after cortex_scout_visual confirms an auth wall.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url":                        { "type": "string" },
+                    "instruction_message":        { "type": "string" },
+                    "keep_open":                  { "type": "boolean", "default": false },
+                    "auto_scroll":                { "type": "boolean", "default": false },
+                    "challenge_grace_seconds":    { "type": "integer", "default": 5 },
+                    "human_timeout_seconds":      { "type": "integer", "default": 1200 },
+                    "max_chars":                  { "type": "integer", "default": 10000 },
+                    "output_format":              { "type": "string",  "enum": ["text", "json"], "default": "json" },
+                    "quality_mode":               { "type": "string",  "enum": ["balanced", "aggressive", "high"] },
+                    "use_proxy":                  { "type": "boolean", "default": false }
+                },
+                "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "cortex_scout_proxy",
+            "description": "Manage proxies on the remote node (grab/list/switch/test). Call with action=grab when fetch/search returns 403 or 429, then retry with use_proxy=true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action":          { "type": "string", "enum": ["grab", "list", "status", "switch", "test"] },
+                    "limit":           { "type": "integer", "minimum": 1 },
+                    "proxy_type":      { "type": "string",  "enum": ["http", "https", "socks5", "socks4"] },
+                    "random":          { "type": "boolean", "default": false },
+                    "force_new":       { "type": "boolean", "default": false },
+                    "proxy_url":       { "type": "string" },
+                    "target_url":      { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "cortex_scout_crawl",
+            "description": "Crawl a site's link structure on the remote node's network to discover sub-pages. Returns found URLs with content summaries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url":                { "type": "string" },
+                    "max_depth":          { "type": "integer", "default": 3 },
+                    "max_pages":          { "type": "integer", "default": 50 },
+                    "max_concurrent":     { "type": "integer", "default": 5 },
+                    "same_domain_only":   { "type": "boolean", "default": true },
+                    "include_patterns":   { "type": "array",   "items": { "type": "string" } },
+                    "exclude_patterns":   { "type": "array",   "items": { "type": "string" } },
+                    "max_chars_per_page": { "type": "integer", "default": 5000 },
+                    "quality_mode":       { "type": "string",  "enum": ["balanced", "aggressive", "high"] },
+                    "use_proxy":          { "type": "boolean", "default": false }
+                },
+                "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "cortex_scout_deep_research",
+            "description": "Multi-hop search+scrape+summarise pipeline from the remote node's network (depth 1–3). Use for deep intranet research, API discovery, or internal wiki synthesis.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query":                { "type": "string" },
+                    "depth":                { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
+                    "max_sources":          { "type": "integer", "default": 10, "minimum": 1, "maximum": 20 },
+                    "max_chars_per_source": { "type": "integer", "default": 20000 },
+                    "max_concurrent":       { "type": "integer", "default": 3, "minimum": 1, "maximum": 10 },
+                    "quality_mode":         { "type": "string",  "enum": ["balanced", "aggressive"] },
+                    "relevance_threshold":  { "type": "number",  "default": 0.25, "minimum": 0.0, "maximum": 1.0 },
+                    "use_proxy":            { "type": "boolean", "default": false }
+                },
+                "required": ["query"]
+            }
+        }),
+        // ── DB: remote semantic index builder ─────────────────────────────
+        json!({
+            "name": "cortex_remote_build_index",
+            "description": "Build or update the local LanceDB semantic code index for a specific project directory on the remote machine. You MUST run this after making significant code edits or when connecting to a fresh repository before using cortex_semantic_code_search.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": {
+                        "type": "string",
+                        "description": "Absolute path to the project root to index on the remote machine."
+                    }
+                },
+                "required": ["project_path"]
+            }
+        }),
         // ── Code Intelligence: Database-backed search tools ─────────────────
         json!({
             "name": "cortex_semantic_code_search",
@@ -513,23 +669,33 @@ pub fn list() -> Vec<Value> {
 /// Returns a Vec of MCP content items ready to embed in the JSON-RPC response.
 pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
     match name {
-        "execute_command"                  => execute_command(arguments).await,
-        "cortex_remote_spawn_background"   => spawn_background(arguments).await,
-        "cortex_remote_check_job"          => check_job(arguments).await,
-        "cortex_remote_kill_job"           => kill_job(arguments).await,
-        "cortex_remote_take_screenshot"    => take_screenshot(arguments).await,
-        "cortex_remote_type_keyboard"      => type_keyboard(arguments).await,
-        "cortex_remote_press_key"          => press_key(arguments).await,
-        "cortex_remote_click_mouse"        => click_mouse(arguments).await,
-        "cortex_remote_fs_read"            => fs_read(arguments).await,
-        "cortex_remote_fs_write"           => fs_write(arguments).await,
-        "cortex_remote_capture_sequence"   => capture_sequence(arguments).await,
-        "cortex_remote_get_profile"        => get_profile(arguments).await,
-        "cortex_remote_discover_projects"  => discover_projects(arguments).await,
+        "execute_command" => execute_command(arguments).await,
+        "cortex_remote_spawn_background" => spawn_background(arguments).await,
+        "cortex_remote_check_job" => check_job(arguments).await,
+        "cortex_remote_kill_job" => kill_job(arguments).await,
+        "cortex_remote_take_screenshot" => take_screenshot(arguments).await,
+        "cortex_remote_type_keyboard" => type_keyboard(arguments).await,
+        "cortex_remote_press_key" => press_key(arguments).await,
+        "cortex_remote_click_mouse" => click_mouse(arguments).await,
+        "cortex_remote_fs_read" => fs_read(arguments).await,
+        "cortex_remote_fs_write" => fs_write(arguments).await,
+        "cortex_remote_capture_sequence" => capture_sequence(arguments).await,
+        "cortex_remote_get_profile" => get_profile(arguments).await,
+        "cortex_remote_discover_projects" => discover_projects(arguments).await,
+        // ── Scout: intranet/web intelligence ────────────────────────────────────
+        "cortex_scout_fetch"
+        | "cortex_scout_web_search"
+        | "cortex_scout_visual"
+        | "cortex_scout_human_auth"
+        | "cortex_scout_proxy"
+        | "cortex_scout_crawl"
+        | "cortex_scout_deep_research" => scout_tool_call(name, arguments).await,
+        // ── DB: remote index builder ────────────────────────────────────────
+        "cortex_remote_build_index" => build_index(arguments).await,
         // ── Code Intelligence: routed to embedded AST / ACT engines ────────
-        "cortex_code_explorer"
-        | "cortex_symbol_analyzer"
-        | "cortex_chronos" => ast_tool_call(name, arguments).await,
+        "cortex_code_explorer" | "cortex_symbol_analyzer" | "cortex_chronos" => {
+            ast_tool_call(name, arguments).await
+        }
         "cortex_act_edit_ast"
         | "cortex_act_edit_data_graph"
         | "cortex_act_edit_markup"
@@ -595,27 +761,34 @@ async fn execute_command(arguments: &Value) -> Result<Vec<Value>> {
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("Missing required parameter: command"))?;
 
-    let cwd            = arguments.get("cwd").and_then(Value::as_str).map(str::to_owned);
-    let container_name = arguments.get("container_name").and_then(Value::as_str).map(str::to_owned);
-    let timeout_secs   = arguments.get("timeout_secs").and_then(Value::as_u64).unwrap_or(30);
+    let cwd = arguments
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let container_name = arguments
+        .get("container_name")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let timeout_secs = arguments
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(30);
 
     let mut cmd = build_cmd(command, &cwd, &container_name);
     cmd.kill_on_drop(true);
     let child = cmd.spawn()?;
 
-    let output = match tokio::time::timeout(
-        Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Err(_elapsed) => {
-            return Ok(text_item(format!(
-                "Command timed out after {timeout_secs}s and was killed."
-            )));
-        }
-        Ok(result) => result?,
-    };
+    let output =
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+            .await
+        {
+            Err(_elapsed) => {
+                return Ok(text_item(format!(
+                    "Command timed out after {timeout_secs}s and was killed."
+                )));
+            }
+            Ok(result) => result?,
+        };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -650,8 +823,14 @@ async fn spawn_background(arguments: &Value) -> Result<Vec<Value>> {
         .ok_or_else(|| anyhow::anyhow!("Missing required parameter: command"))?
         .to_owned();
 
-    let cwd            = arguments.get("cwd").and_then(Value::as_str).map(str::to_owned);
-    let container_name = arguments.get("container_name").and_then(Value::as_str).map(str::to_owned);
+    let cwd = arguments
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let container_name = arguments
+        .get("container_name")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
 
     let mut cmd = build_cmd(&command, &cwd, &container_name);
     cmd.stdout(std::process::Stdio::piped());
@@ -663,7 +842,7 @@ async fn spawn_background(arguments: &Value) -> Result<Vec<Value>> {
     let child_stdout = child.stdout.take().expect("stdout piped");
     let child_stderr = child.stderr.take().expect("stderr piped");
 
-    let log    = Arc::new(Mutex::new(String::new()));
+    let log = Arc::new(Mutex::new(String::new()));
     let status = Arc::new(Mutex::new(JobStatus::Running));
 
     // Task 1: drain stdout
@@ -682,7 +861,10 @@ async fn spawn_background(arguments: &Value) -> Result<Vec<Value>> {
         use tokio::io::{AsyncBufReadExt, BufReader};
         let mut lines = BufReader::new(child_stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            log_err.lock().unwrap().push_str(&format!("[stderr] {line}\n"));
+            log_err
+                .lock()
+                .unwrap()
+                .push_str(&format!("[stderr] {line}\n"));
         }
     });
 
@@ -706,7 +888,14 @@ async fn spawn_background(arguments: &Value) -> Result<Vec<Value>> {
     });
 
     let job_id = uuid::Uuid::new_v4().simple().to_string();
-    JOBS.insert(job_id.clone(), Job { log, status, kill_tx: Mutex::new(Some(kill_tx)) });
+    JOBS.insert(
+        job_id.clone(),
+        Job {
+            log,
+            status,
+            kill_tx: Mutex::new(Some(kill_tx)),
+        },
+    );
 
     let context = if let Some(ref c) = container_name {
         format!(" in container '{c}'")
@@ -732,14 +921,14 @@ async fn check_job(arguments: &Value) -> Result<Vec<Value>> {
     // Collect everything we need under a short-lived borrow, then drop the
     // guard before calling JOBS.remove() to avoid a deadlock.
     let (status_str, logs, is_terminal) = {
-        let job = JOBS
-            .get(job_id)
-            .ok_or_else(|| anyhow::anyhow!("Unknown job_id: '{job_id}'. Was this server restarted?"))?;
+        let job = JOBS.get(job_id).ok_or_else(|| {
+            anyhow::anyhow!("Unknown job_id: '{job_id}'. Was this server restarted?")
+        })?;
 
         let status_str = match *job.status.lock().unwrap() {
-            JobStatus::Running    => "running".to_string(),
-            JobStatus::Exited(c)  => format!("exited (code {c})"),
-            JobStatus::Killed     => "killed".to_string(),
+            JobStatus::Running => "running".to_string(),
+            JobStatus::Exited(c) => format!("exited (code {c})"),
+            JobStatus::Killed => "killed".to_string(),
         };
         let is_terminal = !matches!(*job.status.lock().unwrap(), JobStatus::Running);
 
@@ -753,7 +942,11 @@ async fn check_job(arguments: &Value) -> Result<Vec<Value>> {
         JOBS.remove(job_id);
     }
 
-    let suffix = if is_terminal { " (job removed from registry)" } else { "" };
+    let suffix = if is_terminal {
+        " (job removed from registry)"
+    } else {
+        ""
+    };
     let body = if logs.is_empty() {
         format!("[job {job_id}] status: {status_str}{suffix}\n(no new output)")
     } else {
@@ -789,14 +982,15 @@ async fn kill_job(arguments: &Value) -> Result<Vec<Value>> {
     // Remove unconditionally — whether running or already exited.
     JOBS.remove(job_id);
 
-    Ok(text_item(format!("Job '{job_id}' killed and removed from registry.")))
+    Ok(text_item(format!(
+        "Job '{job_id}' killed and removed from registry."
+    )))
 }
 
 /// Returns a JSON profile of the remote host.
 async fn get_profile(_arguments: &Value) -> Result<Vec<Value>> {
     let profile = tokio::task::spawn_blocking(|| {
-        let hostname = whoami::fallible::hostname()
-            .unwrap_or_else(|_| "unknown".to_string());
+        let hostname = whoami::fallible::hostname().unwrap_or_else(|_| "unknown".to_string());
 
         // Docker capability: check if the docker binary is available and responsive.
         let has_docker = std::process::Command::new("docker")
@@ -929,9 +1123,9 @@ async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
     let frame_count = (total_duration_ms / interval_u64 + 1) as usize;
 
     tracing::info!(
-        frames    = frame_count,
-        interval  = interval_ms,
-        duration  = duration_secs,
+        frames = frame_count,
+        interval = interval_ms,
+        duration = duration_secs,
         "capture_sequence starting"
     );
 
@@ -952,8 +1146,8 @@ async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
         }
 
         let jpeg_result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
-            let monitors = xcap::Monitor::all()
-                .map_err(|e| anyhow::anyhow!("Monitor enumeration: {e}"))?;
+            let monitors =
+                xcap::Monitor::all().map_err(|e| anyhow::anyhow!("Monitor enumeration: {e}"))?;
             let monitor = monitors
                 .into_iter()
                 .nth(monitor_index)
@@ -1068,7 +1262,12 @@ async fn press_key(arguments: &Value) -> Result<Vec<Value>> {
     let modifiers: Vec<String> = arguments
         .get("modifiers")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
 
     let key_label = key_str.clone();
@@ -1141,9 +1340,9 @@ async fn click_mouse(arguments: &Value) -> Result<Vec<Value>> {
             Enigo::new(&Settings::default()).map_err(|e| anyhow::anyhow!("Enigo init: {e:?}"))?;
 
         let button = match button_str.as_str() {
-            "right"  => Button::Right,
+            "right" => Button::Right,
             "middle" => Button::Middle,
-            _        => Button::Left,
+            _ => Button::Left,
         };
 
         enigo
@@ -1158,7 +1357,9 @@ async fn click_mouse(arguments: &Value) -> Result<Vec<Value>> {
     })
     .await??;
 
-    Ok(text_item(format!("Clicked {label} button at logical ({x}, {y}).")))
+    Ok(text_item(format!(
+        "Clicked {label} button at logical ({x}, {y})."
+    )))
 }
 
 /// Reads a file and returns its contents as a Base64-encoded string.
@@ -1276,7 +1477,10 @@ async fn ast_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
             _ => json!({}),
         };
         state.capture_init_root(&init);
-        state.tool_call(Value::Null, &json!({ "name": name_owned, "arguments": args }))
+        state.tool_call(
+            Value::Null,
+            &json!({ "name": name_owned, "arguments": args }),
+        )
     })
     .await?;
 
@@ -1292,6 +1496,229 @@ async fn ast_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
     } else {
         Ok(content)
     }
+}
+
+/// Dispatches to the embedded cortex-scout engine.
+///
+/// `cortex_scout::scout::dispatch` is synchronous but internally creates its
+/// own Tokio multi-thread runtime.  We run it inside `spawn_blocking` so the
+/// calling async executor is never stalled.
+async fn scout_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
+    let name_owned = name.to_string();
+    let args = arguments.clone();
+    let result =
+        tokio::task::spawn_blocking(move || cortex_scout::scout::dispatch(&name_owned, &args))
+            .await?;
+    match result {
+        Ok(text) => Ok(text_item(text)),
+        Err(e) => bail!(e),
+    }
+}
+
+/// Build or refresh the LanceDB semantic code index for `project_path`.
+///
+/// Walks the project tree respecting `.gitignore`, extracts AST symbols via
+/// cortex-ast tree-sitter, embeds each symbol, and upserts rows into
+/// `~/.cortexast/data/cortex_lance/code_nodes`.
+///
+/// Re-implements the cortex-sync `scan_project` logic (which is a private
+/// function) using only the public APIs already depended upon by cortex-remote.
+async fn build_index(arguments: &Value) -> Result<Vec<Value>> {
+    let project_path = arguments
+        .get("project_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: project_path"))?;
+
+    if !std::path::Path::new(project_path).is_dir() {
+        bail!("project_path is not a directory: {project_path}");
+    }
+
+    let project_path_owned = project_path.to_string();
+
+    let result =
+        tokio::task::spawn_blocking(move || run_build_index(&project_path_owned)).await??;
+
+    Ok(text_item(result))
+}
+
+/// Synchronous index-building kernel — safe to run inside `spawn_blocking`.
+fn run_build_index(project_path: &str) -> anyhow::Result<String> {
+    use cortex_db::LanceDb;
+    use cortex_db::code_store::{CodeNode, delete_file_nodes, get_content_hash, upsert_code_nodes};
+    use cortex_db::embed::embed_code_node;
+    use std::path::{Path, PathBuf};
+
+    // ── Hard-excluded directory names (mirrors cortex-sync's list) ─────────
+    const HARD_EXCLUDE: &[&str] = &[
+        "target",
+        "node_modules",
+        ".git",
+        "dist",
+        "build",
+        "out",
+        ".svn",
+        ".hg",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".tox",
+    ];
+
+    fn is_excluded(path: &Path) -> bool {
+        path.components().any(|c| {
+            if let std::path::Component::Normal(name) = c {
+                HARD_EXCLUDE.contains(&name.to_string_lossy().as_ref())
+            } else {
+                false
+            }
+        })
+    }
+
+    const INDEXABLE_EXTS: &[&str] = &[
+        "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "kt", "cs", "cpp", "c", "h", "hpp",
+    ];
+
+    fn is_indexable(path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| INDEXABLE_EXTS.contains(&e))
+            .unwrap_or(false)
+    }
+
+    fn rel(project: &str, abs: &str) -> String {
+        Path::new(abs)
+            .strip_prefix(project)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| abs.to_string())
+    }
+
+    fn make_id(project: &str, file: &str, name: &str) -> String {
+        format!("{project}::{file}::{name}")
+    }
+
+    let db =
+        LanceDb::open_default_sync().map_err(|e| anyhow::anyhow!("Failed to open LanceDB: {e}"))?;
+
+    let walker = ignore::WalkBuilder::new(project_path)
+        .standard_filters(true)
+        .hidden(true)
+        .filter_entry(|d| !is_excluded(d.path()))
+        .build();
+
+    let mut files_indexed = 0usize;
+    let mut files_skipped = 0usize;
+    let mut symbols_indexed = 0usize;
+
+    for entry_result in walker {
+        let entry = match entry_result {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!("[build_index] walk error: {e}");
+                continue;
+            }
+        };
+        let path = entry.path();
+        if !path.is_file() || !is_indexable(path) {
+            continue;
+        }
+
+        let abs_str = path.to_string_lossy();
+        let rel_str = rel(project_path, &abs_str);
+
+        let content = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+
+        // ── Skip-unchanged optimisation ───────────────────────────────────
+        let file_hash = format!("{:x}", md5::compute(content.as_bytes()));
+        let sentinel_id = make_id(project_path, &rel_str, "");
+        if let Ok(Some(stored)) = get_content_hash(&db, &sentinel_id) {
+            if stored == file_hash {
+                files_skipped += 1;
+                continue;
+            }
+        }
+
+        // ── Delete stale rows ─────────────────────────────────────────────
+        let _ = delete_file_nodes(&db, project_path, &rel_str);
+
+        // ── Extract symbols via tree-sitter ───────────────────────────────
+        let symbols = cortex_ast::inspector::extract_symbols_from_source(
+            &PathBuf::from(abs_str.as_ref()),
+            &content,
+        );
+
+        let mut nodes: Vec<CodeNode> = Vec::with_capacity(symbols.len() + 1);
+
+        // Sentinel row: carries the file-level hash for future skip checks.
+        nodes.push(CodeNode {
+            id: sentinel_id,
+            project_path: project_path.to_string(),
+            file_path: rel_str.clone(),
+            symbol_name: String::new(),
+            kind: "file".to_string(),
+            content_hash: file_hash,
+            tags: String::new(),
+            vector: vec![0.0_f32; 512],
+        });
+
+        for sym in &symbols {
+            let sym_text: &str = if sym.end_byte > sym.start_byte && sym.end_byte <= content.len() {
+                &content[sym.start_byte..sym.end_byte]
+            } else {
+                sym.signature.as_deref().unwrap_or(&sym.name)
+            };
+            let sym_hash = format!("{:x}", md5::compute(sym_text.as_bytes()));
+            let sig = sym.signature.as_deref().unwrap_or("");
+            let vec = embed_code_node(project_path, &rel_str, &sym.kind, &sym.name, "", sig)
+                .unwrap_or_else(|| vec![0.0_f32; 512]);
+
+            // Orphan Tracker: tag incomplete/mock symbols.
+            let mut tag_set: Vec<&str> = Vec::new();
+            if sym_text.contains("todo!") || sym_text.contains("unimplemented!") {
+                tag_set.push("incomplete");
+            }
+            let rel_lower = rel_str.to_lowercase();
+            if rel_lower.contains("mock")
+                || rel_lower.contains("stub")
+                || rel_lower.contains("test")
+            {
+                tag_set.push("mock");
+            }
+
+            nodes.push(CodeNode {
+                id: make_id(project_path, &rel_str, &sym.name),
+                project_path: project_path.to_string(),
+                file_path: rel_str.clone(),
+                symbol_name: sym.name.clone(),
+                kind: sym.kind.clone(),
+                content_hash: sym_hash,
+                tags: tag_set.join(","),
+                vector: vec,
+            });
+        }
+
+        if let Err(e) = upsert_code_nodes(&db, &nodes) {
+            tracing::warn!("[build_index] upsert failed for {rel_str}: {e}");
+        } else {
+            files_indexed += 1;
+            symbols_indexed += symbols.len();
+        }
+    }
+
+    Ok(serde_json::to_string_pretty(&serde_json::json!({
+        "project_path":    project_path,
+        "files_indexed":   files_indexed,
+        "files_skipped":   files_skipped,
+        "symbols_indexed": symbols_indexed,
+        "status":          "ok",
+    }))
+    .unwrap_or_else(|_| {
+        format!(
+            "Indexed {files_indexed} files ({files_skipped} skipped), {symbols_indexed} symbols."
+        )
+    }))
 }
 
 /// Delegates to `cortex_mesh::tools::discover::run`, which scans the node
@@ -1314,14 +1741,12 @@ async fn discover_projects(arguments: &Value) -> Result<Vec<Value>> {
         a
     };
 
-    let result = tokio::task::spawn_blocking(move || {
-        cortex_mesh::tools::discover::run(&args)
-    })
-    .await?;
+    let result =
+        tokio::task::spawn_blocking(move || cortex_mesh::tools::discover::run(&args)).await?;
 
     match result {
         Ok(text) => Ok(text_item(text)),
-        Err(e)   => bail!(e),
+        Err(e) => bail!(e),
     }
 }
 
@@ -1354,33 +1779,40 @@ fn parse_key(name: &str) -> anyhow::Result<enigo::Key> {
     use enigo::Key;
     let k = match name {
         // Modifiers
-        "Control" | "Ctrl"  => Key::Control,
-        "Shift"             => Key::Shift,
-        "Alt" | "Option"    => Key::Alt,
+        "Control" | "Ctrl" => Key::Control,
+        "Shift" => Key::Shift,
+        "Alt" | "Option" => Key::Alt,
         "Meta" | "Cmd" | "Super" | "Win" => Key::Meta,
         // Navigation
-        "Return" | "Enter"  => Key::Return,
-        "Backspace"         => Key::Backspace,
-        "Tab"               => Key::Tab,
-        "Escape" | "Esc"    => Key::Escape,
-        "Space"             => Key::Space,
-        "Delete" | "Del"    => Key::Delete,
-        "Home"              => Key::Home,
-        "End"               => Key::End,
-        "PageUp"            => Key::PageUp,
-        "PageDown"          => Key::PageDown,
-        "UpArrow"   | "Up"    => Key::UpArrow,
-        "DownArrow" | "Down"  => Key::DownArrow,
-        "LeftArrow" | "Left"  => Key::LeftArrow,
-        "RightArrow"| "Right" => Key::RightArrow,
+        "Return" | "Enter" => Key::Return,
+        "Backspace" => Key::Backspace,
+        "Tab" => Key::Tab,
+        "Escape" | "Esc" => Key::Escape,
+        "Space" => Key::Space,
+        "Delete" | "Del" => Key::Delete,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "UpArrow" | "Up" => Key::UpArrow,
+        "DownArrow" | "Down" => Key::DownArrow,
+        "LeftArrow" | "Left" => Key::LeftArrow,
+        "RightArrow" | "Right" => Key::RightArrow,
         // Function keys
-        "F1"  => Key::F1,  "F2"  => Key::F2,  "F3"  => Key::F3,  "F4"  => Key::F4,
-        "F5"  => Key::F5,  "F6"  => Key::F6,  "F7"  => Key::F7,  "F8"  => Key::F8,
-        "F9"  => Key::F9,  "F10" => Key::F10, "F11" => Key::F11, "F12" => Key::F12,
+        "F1" => Key::F1,
+        "F2" => Key::F2,
+        "F3" => Key::F3,
+        "F4" => Key::F4,
+        "F5" => Key::F5,
+        "F6" => Key::F6,
+        "F7" => Key::F7,
+        "F8" => Key::F8,
+        "F9" => Key::F9,
+        "F10" => Key::F10,
+        "F11" => Key::F11,
+        "F12" => Key::F12,
         // Single character — delegate to Unicode key
-        s if s.chars().count() == 1 => {
-            Key::Unicode(s.chars().next().unwrap())
-        }
+        s if s.chars().count() == 1 => Key::Unicode(s.chars().next().unwrap()),
         other => bail!("Unknown key name: '{other}'. Check the tool schema for valid values."),
     };
     Ok(k)

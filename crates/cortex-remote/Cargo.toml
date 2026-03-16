@@ -61,3 +61,8 @@ cortex-ast         = { workspace = true }
 cortex-act         = { workspace = true }
 cortex-db          = { workspace = true }
 cortex-mesh        = { workspace = true }
+cortex-scout       = { workspace = true }
+
+# ── Index building (used by cortex_remote_build_index) ────────────────────────
+ignore             = { workspace = true }   # gitignore-aware file walker
+md5                = { workspace = true }   # file hash for skip-unchanged
