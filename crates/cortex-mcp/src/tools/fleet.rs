@@ -28,7 +28,7 @@ use super::registry::{CortexTool, ToolHandler};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-/// How long `cortex_fleet_execute` waits for a node response before giving up.
+/// How long each fleet operation waits for a node response before giving up.
 const EXECUTE_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ── Handler ───────────────────────────────────────────────────────────────────
@@ -137,93 +137,146 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
         .ok_or("'operations' must be a non-empty array")?
         .clone();
 
-    let mut results: Vec<Value> = Vec::with_capacity(operations.len());
+    let total = operations.len();
 
+    // Pre-build (index, target, tool_name, payload_str) for every op before
+    // spawning threads so we can return errors for malformed ops immediately.
+    struct OpSpec {
+        idx:       usize,
+        target:    String,
+        tool_name: String,
+        request_id: String,
+        payload_str: String,
+    }
+
+    let mut specs: Vec<Result<OpSpec, String>> = Vec::with_capacity(total);
     for (idx, op) in operations.iter().enumerate() {
-        let target = op["target_node"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("operations[{idx}]: 'target_node' is required"))?;
-        let tool_name = op["tool_name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("operations[{idx}]: 'tool_name' is required"))?;
-        let parameters = op
-            .get("parameters")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        let request_id = uuid::Uuid::new_v4().to_string();
-
-        let payload = serde_json::json!({
+        let target = match op["target_node"].as_str().filter(|s| !s.is_empty()) {
+            Some(t) => t.to_string(),
+            None => {
+                specs.push(Err(format!("operations[{idx}]: 'target_node' is required")));
+                continue;
+            }
+        };
+        let tool_name = match op["tool_name"].as_str().filter(|s| !s.is_empty()) {
+            Some(n) => n.to_string(),
+            None => {
+                specs.push(Err(format!("operations[{idx}]: 'tool_name' is required")));
+                continue;
+            }
+        };
+        let parameters = op.get("parameters").cloned().unwrap_or_else(|| json!({}));
+        let request_id  = uuid::Uuid::new_v4().to_string();
+        let payload = json!({
             "jsonrpc": "2.0",
             "id":      request_id,
             "method":  "tools/call",
-            "params": {
-                "name":      tool_name,
-                "arguments": parameters,
-            }
+            "params": { "name": tool_name, "arguments": parameters }
         });
-
-        let payload_str = serde_json::to_string(&payload)
-            .map_err(|e| format!("operations[{idx}]: serialisation error: {e}"))?;
-
-        let op_result = match fleet::send_to_node(target, &request_id, &payload_str) {
-            Err(e) => {
-                // Node not found or send failed — record error and continue.
-                serde_json::json!({
-                    "index":       idx,
-                    "target_node": target,
-                    "tool_name":   tool_name,
-                    "ok":          false,
-                    "error":       e,
-                })
-            }
-            Ok(rx) => {
-                tracing::debug!(
-                    target_node = target,
-                    tool = tool_name,
-                    request_id = %request_id,
-                    "cortex_fleet_batch_execute: awaiting op[{idx}]"
-                );
-                match rx.recv_timeout(EXECUTE_TIMEOUT) {
-                    Ok(response) => serde_json::json!({
-                        "index":       idx,
-                        "target_node": target,
-                        "tool_name":   tool_name,
-                        "ok":          true,
-                        "response":    response,
-                    }),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        fleet::PENDING_REQUESTS.remove(&request_id);
-                        serde_json::json!({
-                            "index":       idx,
-                            "target_node": target,
-                            "tool_name":   tool_name,
-                            "ok":          false,
-                            "error":       format!("timeout after {}s", EXECUTE_TIMEOUT.as_secs()),
-                        })
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        fleet::PENDING_REQUESTS.remove(&request_id);
-                        serde_json::json!({
-                            "index":       idx,
-                            "target_node": target,
-                            "tool_name":   tool_name,
-                            "ok":          false,
-                            "error":       "node disconnected before responding",
-                        })
-                    }
-                }
-            }
-        };
-
-        results.push(op_result);
+        match serde_json::to_string(&payload) {
+            Ok(s)  => specs.push(Ok(OpSpec { idx, target, tool_name, request_id, payload_str: s })),
+            Err(e) => specs.push(Err(format!("operations[{idx}]: serialisation error: {e}"))),
+        }
     }
 
-    serde_json::to_string_pretty(&serde_json::json!({
-        "total":   operations.len(),
-        "results": results,
+    // Spawn one blocking thread per valid op so all operations run concurrently.
+    // Each call to `send_to_node` blocks the calling thread for up to EXECUTE_TIMEOUT.
+    let mut handles: Vec<(usize, std::thread::JoinHandle<Value>)> = Vec::with_capacity(total);
+
+    // Collect any pre-validation errors as indexed results.
+    let mut results: Vec<(usize, Value)> = Vec::new();
+
+    for spec_result in specs {
+        match spec_result {
+            Err(err_msg) => {
+                // Extract idx from the error message prefix — stored as positional.
+                // We use a sentinel index derived from results.len() to avoid
+                // needing a separate counter.
+                let idx = results.len();
+                results.push((idx, json!({
+                    "index": idx, "ok": false, "error": err_msg
+                })));
+            }
+            Ok(spec) => {
+                let idx        = spec.idx;
+                let target     = spec.target.clone();
+                let tool_name  = spec.tool_name.clone();
+                let request_id = spec.request_id.clone();
+                let payload_str = spec.payload_str.clone();
+
+                let handle = std::thread::spawn(move || {
+                    match fleet::send_to_node(&target, &request_id, &payload_str) {
+                        Err(e) => json!({
+                            "index":       idx,
+                            "target_node": target,
+                            "tool_name":   tool_name,
+                            "ok":          false,
+                            "error":       e,
+                        }),
+                        Ok(rx) => {
+                            tracing::debug!(
+                                target_node = %target,
+                                tool = %tool_name,
+                                request_id = %request_id,
+                                "fleet_batch_execute: awaiting op[{idx}]"
+                            );
+                            match rx.recv_timeout(EXECUTE_TIMEOUT) {
+                                Ok(response) => json!({
+                                    "index":       idx,
+                                    "target_node": target,
+                                    "tool_name":   tool_name,
+                                    "ok":          true,
+                                    "response":    response,
+                                }),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    fleet::PENDING_REQUESTS.remove(&request_id);
+                                    json!({
+                                        "index":       idx,
+                                        "target_node": target,
+                                        "tool_name":   tool_name,
+                                        "ok":          false,
+                                        "error":       format!("timeout after {}s", EXECUTE_TIMEOUT.as_secs()),
+                                    })
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                    fleet::PENDING_REQUESTS.remove(&request_id);
+                                    json!({
+                                        "index":       idx,
+                                        "target_node": target,
+                                        "tool_name":   tool_name,
+                                        "ok":          false,
+                                        "error":       "node disconnected before responding",
+                                    })
+                                }
+                            }
+                        }
+                    }
+                });
+
+                handles.push((idx, handle));
+            }
+        }
+    }
+
+    // Join all threads, preserving original order in the output array.
+    for (idx, handle) in handles {
+        let op_result = match handle.join() {
+            Ok(v)  => v,
+            Err(_) => json!({
+                "index": idx, "ok": false,
+                "error": "operation thread panicked",
+            }),
+        };
+        results.push((idx, op_result));
+    }
+
+    // Sort by original index so output order matches input order.
+    results.sort_by_key(|(idx, _)| *idx);
+    let ordered: Vec<Value> = results.into_iter().map(|(_, v)| v).collect();
+
+    serde_json::to_string_pretty(&json!({
+        "total":   total,
+        "results": ordered,
     }))
     .map_err(|e| e.to_string())
 }

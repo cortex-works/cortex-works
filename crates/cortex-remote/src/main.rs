@@ -148,17 +148,23 @@ fn inject_into_container(container: &str, url: &str) -> anyhow::Result<()> {
         );
     }
 
-    // ── Step 2: docker exec -d <container> /tmp/cortex-remote --connect <url>
+    // ── Step 2: docker exec -d [-e TOKEN] <container> /tmp/cortex-remote --connect <url>
     tracing::info!(container, url, "starting injected binary inside container");
-    let exec_status = std::process::Command::new("docker")
-        .args([
-            "exec",
-            "-d",
-            container,
-            "/tmp/cortex-remote",
-            "--connect",
-            url,
-        ])
+    let mut exec_cmd = std::process::Command::new("docker");
+    exec_cmd.arg("exec").arg("-d");
+
+    // Forward the auth token into the container so it can authenticate with
+    // the Fleet Commander.  Only set -e when the variable actually exists on
+    // the host; never inject an empty / missing token.
+    if let Ok(token) = std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
+        if !token.is_empty() {
+            exec_cmd.arg("-e").arg(format!("CORTEX_REMOTE_AUTH_TOKEN={token}"));
+        }
+    }
+
+    exec_cmd.args([container, "/tmp/cortex-remote", "--connect", url]);
+
+    let exec_status = exec_cmd
         .status()
         .map_err(|e| anyhow::anyhow!("Failed to run 'docker exec': {e}"))?;
 
