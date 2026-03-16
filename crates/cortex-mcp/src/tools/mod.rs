@@ -12,6 +12,7 @@
 //! * [`dispatch`]     — wraps `execute_tool` in a JSON-RPC 2.0 envelope.
 
 pub mod act;
+pub mod fleet;
 pub mod mesh;
 pub mod registry;
 
@@ -131,13 +132,13 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
         );
     }
 
-    // NOTE: Obsolete compat shims (cortex_write_file, cortex_patch_file,
-    // cortex_act_run_async, cortex_check_job, cortex_kill_job,
-    // cortex_mcp_refresh_tools) have been removed.  Use the grouped tools
-    // with explicit action parameters instead:
-    //   • cortex_fs_manage(action=write|patch|mkdir|delete|rename|move|copy)
-    //   • cortex_job_manager(action=start|poll|kill)
-    //   • cortex_mcp_hot_reload  (was cortex_mcp_refresh_tools)
+    // NOTE: Obsolete compat shims removed.
+
+    // ── Fleet Commander tools ────────────────────────────────────────────
+    for tool in fleet::register_tools() {
+        order.push(tool.name.clone());
+        map.insert(tool.name.clone(), tool);
+    }
 
     (map, order)
 }
