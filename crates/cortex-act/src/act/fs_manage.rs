@@ -19,6 +19,7 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::path::PathBuf;
 
 fn extract_paths(args: &Value) -> Vec<String> {
     let mut out = Vec::new();
@@ -71,19 +72,19 @@ fn require_src_dst_paths(args: &Value, action: &str) -> Result<(String, String)>
 }
 
 /// Entry point called by `dispatch.rs`.
-pub fn run(args: &Value) -> Result<String> {
+pub fn run(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'action' required (write | patch | mkdir | delete | rename | move | copy)"))?;
 
     match action {
-        "write"          => handle_write(args),
-        "patch"          => handle_patch(args),
-        "mkdir"          => handle_mkdir(args),
-        "delete"         => handle_delete(args),
-        "rename" | "move" => handle_rename(args),
-        "copy"           => handle_copy(args),
+        "write"          => handle_write(args, workspace_roots),
+        "patch"          => handle_patch(args, workspace_roots),
+        "mkdir"          => handle_mkdir(args, workspace_roots),
+        "delete"         => handle_delete(args, workspace_roots),
+        "rename" | "move" => handle_rename(args, workspace_roots),
+        "copy"           => handle_copy(args, workspace_roots),
         other => Err(anyhow::anyhow!(
             "Unknown action '{}'. Supported: write, patch, mkdir, delete, rename, move, copy",
             other
@@ -93,37 +94,38 @@ pub fn run(args: &Value) -> Result<String> {
 
 // ── write ─────────────────────────────────────────────────────────────────────
 
-fn handle_write(args: &Value) -> Result<String> {
-    let path_str = require_primary_path(args, "write")?;
+fn handle_write(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
+    let raw_path = require_primary_path(args, "write")?;
+    let path = crate::act::pathing::resolve_path(workspace_roots, &raw_path);
 
     let content = args
         .get("content")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'content' required for write"))?;
 
-    let path = std::path::Path::new(&path_str);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("Cannot create parent dir '{}'", parent.display()))?;
         }
     }
-    std::fs::write(path, content)
-        .with_context(|| format!("Failed to write '{}'", path_str))?;
+    std::fs::write(&path, content)
+        .with_context(|| format!("Failed to write '{}'", raw_path))?;
 
-    tracing::info!("[fs_manage] Wrote {} bytes to: {}", content.len(), path_str);
+    tracing::info!("[fs_manage] Wrote {} bytes to: {}", content.len(), raw_path);
 
     // Queue index of the new/updated file.
-    let project = find_project_root(path);
-    crate::fire_index_modified(project, path_str.clone());
+    let project = find_project_root(&path);
+    crate::fire_index_modified(project, path.to_string_lossy().into_owned());
 
-    Ok(format!("Written {} bytes to `{}`", content.len(), path_str))
+    Ok(format!("Written {} bytes to `{}`", content.len(), raw_path))
 }
 
 // ── patch (.env / .ini / kv) ─────────────────────────────────────────────────
 
-fn handle_patch(args: &Value) -> Result<String> {
-    let file = require_primary_path(args, "patch")?;
+fn handle_patch(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
+    let raw_file = require_primary_path(args, "patch")?;
+    let file = crate::act::pathing::resolve_path_string(workspace_roots, &raw_file);
 
     let patch_type = args
         .get("type")
@@ -173,7 +175,7 @@ fn handle_patch(args: &Value) -> Result<String> {
 
 // ── mkdir ─────────────────────────────────────────────────────────────────────
 
-fn handle_mkdir(args: &Value) -> Result<String> {
+fn handle_mkdir(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
     let paths = extract_paths(args);
     if paths.is_empty() {
         return Err(anyhow::anyhow!("'paths' required for mkdir"));
@@ -182,16 +184,17 @@ fn handle_mkdir(args: &Value) -> Result<String> {
     let mut created = 0usize;
     let mut failed: Vec<String> = Vec::new();
 
-    for path_str in &paths {
-        match std::fs::create_dir_all(path_str)
-            .with_context(|| format!("Failed to create directory '{}'", path_str))
+    for raw_path in &paths {
+        let path = crate::act::pathing::resolve_path(workspace_roots, raw_path);
+        match std::fs::create_dir_all(&path)
+            .with_context(|| format!("Failed to create directory '{}'", raw_path))
         {
             Ok(_) => {
-                tracing::info!("[fs_manage] Created directory: {}", path_str);
+                tracing::info!("[fs_manage] Created directory: {}", raw_path);
                 created += 1;
             }
             Err(e) => {
-                failed.push(format!("'{}' ({})", path_str, e));
+                failed.push(format!("'{}' ({})", raw_path, e));
             }
         }
     }
@@ -210,7 +213,7 @@ fn handle_mkdir(args: &Value) -> Result<String> {
 
 // ── delete ────────────────────────────────────────────────────────────────────
 
-fn handle_delete(args: &Value) -> Result<String> {
+fn handle_delete(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
     let paths = extract_paths(args);
     if paths.is_empty() {
         return Err(anyhow::anyhow!("'paths' required for delete"));
@@ -219,35 +222,35 @@ fn handle_delete(args: &Value) -> Result<String> {
     let mut deleted = 0usize;
     let mut failed: Vec<String> = Vec::new();
 
-    for path_str in &paths {
-        let path = std::path::Path::new(path_str);
+    for raw_path in &paths {
+        let path = crate::act::pathing::resolve_path(workspace_roots, raw_path);
         if !path.exists() {
-            failed.push(format!("'{}' (Not Found)", path_str));
+            failed.push(format!("'{}' (Not Found)", raw_path));
             continue;
         }
 
         let was_dir = path.is_dir();
 
         let remove_result = if was_dir {
-            std::fs::remove_dir_all(path)
-                .with_context(|| format!("Failed to remove directory '{}'", path_str))
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("Failed to remove directory '{}'", raw_path))
         } else {
-            std::fs::remove_file(path)
-                .with_context(|| format!("Failed to delete '{}'", path_str))
+            std::fs::remove_file(&path)
+                .with_context(|| format!("Failed to delete '{}'", raw_path))
         };
 
         match remove_result {
             Ok(_) => {
                 if was_dir {
-                    tracing::info!("[fs_manage] Removed directory: {}", path_str);
+                    tracing::info!("[fs_manage] Removed directory: {}", raw_path);
                 } else {
-                    tracing::info!("[fs_manage] Deleted file: {}", path_str);
+                    tracing::info!("[fs_manage] Deleted file: {}", raw_path);
                 }
-                let project = find_project_root(path);
-                crate::fire_tombstone(project, path_str.to_string());
+                let project = find_project_root(&path);
+                crate::fire_tombstone(project, path.to_string_lossy().into_owned());
                 deleted += 1;
             }
-            Err(e) => failed.push(format!("'{}' ({})", path_str, e)),
+            Err(e) => failed.push(format!("'{}' ({})", raw_path, e)),
         }
     }
 
@@ -265,11 +268,11 @@ fn handle_delete(args: &Value) -> Result<String> {
 
 // ── rename / move ─────────────────────────────────────────────────────────────
 
-fn handle_rename(args: &Value) -> Result<String> {
+fn handle_rename(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
     let (src_str, dst_str) = require_src_dst_paths(args, "rename/move")?;
 
-    let src = std::path::Path::new(&src_str);
-    let dst = std::path::Path::new(&dst_str);
+    let src = crate::act::pathing::resolve_path(workspace_roots, &src_str);
+    let dst = crate::act::pathing::resolve_path(workspace_roots, &dst_str);
 
     if !src.exists() {
         return Err(anyhow::anyhow!("Source does not exist: {}", src_str));
@@ -283,25 +286,25 @@ fn handle_rename(args: &Value) -> Result<String> {
         }
     }
 
-    std::fs::rename(src, dst)
+    std::fs::rename(&src, &dst)
         .with_context(|| format!("Failed to rename '{}' → '{}'", src_str, dst_str))?;
     tracing::info!("[fs_manage] Renamed: '{}' → '{}'", src_str, dst_str);
 
     // Tombstone the old path, then queue index of the new path.
-    let project = find_project_root(src);
-    crate::fire_tombstone(project.clone(), src_str.clone());
-    crate::fire_index_modified(project, dst_str.clone());
+    let project = find_project_root(&src);
+    crate::fire_tombstone(project.clone(), src.to_string_lossy().into_owned());
+    crate::fire_index_modified(project, dst.to_string_lossy().into_owned());
 
     Ok(format!("Renamed: `{}` → `{}`", src_str, dst_str))
 }
 
 // ── copy ──────────────────────────────────────────────────────────────────────
 
-fn handle_copy(args: &Value) -> Result<String> {
+fn handle_copy(args: &Value, workspace_roots: &[PathBuf]) -> Result<String> {
     let (src_str, dst_str) = require_src_dst_paths(args, "copy")?;
 
-    let src = std::path::Path::new(&src_str);
-    let dst = std::path::Path::new(&dst_str);
+    let src = crate::act::pathing::resolve_path(workspace_roots, &src_str);
+    let dst = crate::act::pathing::resolve_path(workspace_roots, &dst_str);
 
     if !src.exists() {
         return Err(anyhow::anyhow!("Source does not exist: {}", src_str));
@@ -314,13 +317,13 @@ fn handle_copy(args: &Value) -> Result<String> {
         }
     }
 
-    std::fs::copy(src, dst)
+    std::fs::copy(&src, &dst)
         .with_context(|| format!("Failed to copy '{}' → '{}'", src_str, dst_str))?;
     tracing::info!("[fs_manage] Copied: '{}' → '{}'", src_str, dst_str);
 
     // Queue index of the new copy so it appears in the Vector DB.
-    let project = find_project_root(src);
-    crate::fire_index_modified(project, dst_str.clone());
+    let project = find_project_root(&src);
+    crate::fire_index_modified(project, dst.to_string_lossy().into_owned());
 
     Ok(format!("Copied: `{}` → `{}`", src_str, dst_str))
 }
@@ -369,7 +372,7 @@ mod tests {
             "content": "hello"
         });
 
-        let result = run(&args).expect("write should succeed with legacy path");
+        let result = run(&args, &[]).expect("write should succeed with legacy path");
         assert!(result.contains("Written"));
         assert_eq!(std::fs::read_to_string(&file_path).expect("read file"), "hello");
     }
@@ -389,7 +392,7 @@ mod tests {
             ]
         });
 
-        let result = run(&args).expect("rename should succeed");
+        let result = run(&args, &[]).expect("rename should succeed");
         assert!(result.contains("Renamed"));
         assert!(!src.exists());
         assert!(dst.exists());
@@ -414,11 +417,31 @@ mod tests {
             ]
         });
 
-        let result = run(&args).expect("delete should not fail on partial errors");
+        let result = run(&args, &[]).expect("delete should not fail on partial errors");
         assert!(result.contains("Successfully deleted 2 paths."));
         assert!(result.contains("Failed to delete 1 path"));
         assert!(result.contains("Not Found"));
         assert!(!file_a.exists());
         assert!(!file_b.exists());
+    }
+
+    #[test]
+    fn write_supports_workspace_prefixed_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workspace = dir.path().join("fixture-root");
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+
+        let args = json!({
+            "action": "write",
+            "paths": ["[fixture-root]/prefixed.txt"],
+            "content": "hello"
+        });
+
+        let result = run(&args, std::slice::from_ref(&workspace)).expect("prefixed write should succeed");
+        assert!(result.contains("Written"));
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("prefixed.txt")).expect("read file"),
+            "hello"
+        );
     }
 }

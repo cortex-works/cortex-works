@@ -17,6 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public types
@@ -58,7 +59,7 @@ pub struct BatchSummary {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Execute all operations sequentially. Never panics; always returns a summary.
-pub fn execute_batch(operations: Vec<BatchOp>) -> BatchSummary {
+pub fn execute_batch(operations: Vec<BatchOp>, workspace_roots: &[PathBuf]) -> BatchSummary {
     let total = operations.len();
     let mut results = Vec::with_capacity(total);
 
@@ -74,7 +75,11 @@ pub fn execute_batch(operations: Vec<BatchOp>) -> BatchSummary {
             continue;
         }
 
-        let outcome = crate::act::dispatch::execute_single(&op.tool_name, &op.parameters);
+        let outcome = crate::act::dispatch::execute_single(
+            &op.tool_name,
+            &op.parameters,
+            workspace_roots,
+        );
         let success = outcome.is_ok();
         let output = outcome.unwrap_or_else(|e| e);
 

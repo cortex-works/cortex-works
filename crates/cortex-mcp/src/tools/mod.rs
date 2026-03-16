@@ -137,7 +137,7 @@ pub fn execute_tool(
 
     if let Some(tool) = registry.get(name) {
         return match &tool.handler {
-            ToolHandler::Sync(f) => f(name, args),
+            ToolHandler::Sync(f) => f(name, args, ast_state.workspace_roots()),
             ToolHandler::Ast    => ast_execute(ast_state, name, args),
         };
     }

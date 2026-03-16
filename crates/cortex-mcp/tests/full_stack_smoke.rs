@@ -173,6 +173,17 @@ fn full_tool_smoke_and_hot_reload() {
     seed_semantic_index(&home, &workspace);
 
     let bin = cortex_mcp_bin();
+    let workspace_prefix = format!(
+        "[{}]",
+        workspace.file_name().and_then(|s| s.to_str()).expect("workspace basename")
+    );
+    let prefixed = |suffix: &str| {
+        if suffix.is_empty() {
+            workspace_prefix.clone()
+        } else {
+            format!("{workspace_prefix}/{suffix}")
+        }
+    };
 
     let mut client = RpcClient::spawn(&bin, &home, &workspace, true);
     let tool_names = client.tools_list();
@@ -285,7 +296,7 @@ fn full_tool_smoke_and_hot_reload() {
     let edit_ast = client.call_tool(
         "cortex_act_edit_ast",
         json!({
-            "file": lib_path,
+            "file": prefixed("src/lib.rs"),
             "edits": [{
                 "target": "function:greet",
                 "action": "replace",
@@ -312,7 +323,7 @@ fn full_tool_smoke_and_hot_reload() {
     let exact_search = client.call_tool(
         "cortex_search_exact",
         json!({
-            "project_path": workspace,
+            "project_path": prefixed(""),
             "regex_pattern": "updated-by-edit-ast",
             "include_pattern": "src/**"
         }),
@@ -322,7 +333,7 @@ fn full_tool_smoke_and_hot_reload() {
     let data_edit = client.call_tool(
         "cortex_act_edit_data_graph",
         json!({
-            "file": workspace.join("config/sample.json"),
+            "file": prefixed("config/sample.json"),
             "edits": [{
                 "target": "$.name",
                 "action": "replace",
@@ -336,7 +347,7 @@ fn full_tool_smoke_and_hot_reload() {
     let markup_edit = client.call_tool(
         "cortex_act_edit_markup",
         json!({
-            "file": workspace.join("docs/sample.md"),
+            "file": prefixed("docs/sample.md"),
             "edits": [{
                 "target": "heading:Intro",
                 "action": "insert_after",
@@ -350,7 +361,7 @@ fn full_tool_smoke_and_hot_reload() {
     let sql_edit = client.call_tool(
         "cortex_act_sql_surgery",
         json!({
-            "file": workspace.join("db/schema.sql"),
+            "file": prefixed("db/schema.sql"),
             "edits": [{
                 "target": "create_table:users",
                 "action": "replace",
@@ -365,7 +376,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_fs_manage",
         json!({
             "action": "mkdir",
-            "paths": [workspace.join("generated/nested")]
+            "paths": [prefixed("generated/nested")]
         }),
     );
     assert_ok(&mkdir, "Successfully created");
@@ -374,7 +385,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_fs_manage",
         json!({
             "action": "write",
-            "paths": [workspace.join("generated/nested/note.txt")],
+            "paths": [prefixed("generated/nested/note.txt")],
             "content": "hello-from-fs-manage"
         }),
     );
@@ -384,7 +395,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_fs_manage",
         json!({
             "action": "patch",
-            "paths": [workspace.join(".env")],
+            "paths": [prefixed(".env")],
             "type": "env",
             "target": "API_KEY",
             "value": "patched-secret"
@@ -398,8 +409,8 @@ fn full_tool_smoke_and_hot_reload() {
         json!({
             "action": "copy",
             "paths": [
-                workspace.join("generated/nested/note.txt"),
-                workspace.join("generated/nested/note-copy.txt")
+                prefixed("generated/nested/note.txt"),
+                prefixed("generated/nested/note-copy.txt")
             ]
         }),
     );
@@ -410,8 +421,8 @@ fn full_tool_smoke_and_hot_reload() {
         json!({
             "action": "move",
             "paths": [
-                workspace.join("generated/nested/note-copy.txt"),
-                workspace.join("generated/nested/note-moved.txt")
+                prefixed("generated/nested/note-copy.txt"),
+                prefixed("generated/nested/note-moved.txt")
             ]
         }),
     );
@@ -421,7 +432,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_fs_manage",
         json!({
             "action": "delete",
-            "paths": [workspace.join("generated/nested/note-moved.txt")]
+            "paths": [prefixed("generated/nested/note-moved.txt")]
         }),
     );
     assert_ok(&delete, "Successfully deleted");
@@ -431,7 +442,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_act_shell_exec",
         json!({
             "command": "printf hello-shell",
-            "cwd": workspace
+            "cwd": prefixed("")
         }),
     );
     assert_ok(&shell, "hello-shell");
@@ -440,7 +451,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_act_shell_exec",
         json!({
             "run_diagnostics": true,
-            "cwd": workspace
+            "cwd": prefixed("")
         }),
     );
     assert!(!diagnostics.is_error, "run_diagnostics must succeed: {}", diagnostics.text);
@@ -450,7 +461,7 @@ fn full_tool_smoke_and_hot_reload() {
         "cortex_semantic_code_search",
         json!({
             "query": "greet helper",
-            "project_path": workspace,
+            "project_path": prefixed(""),
             "extract_code": true,
             "limit": 3
         }),
@@ -465,7 +476,7 @@ fn full_tool_smoke_and_hot_reload() {
                 {
                     "tool_name": "cortex_search_exact",
                     "parameters": {
-                        "project_path": workspace,
+                        "project_path": prefixed(""),
                         "regex_pattern": "updated-by-edit-ast"
                     }
                 },

@@ -38,7 +38,7 @@ struct IndexBuildStats {
 }
 
 /// Entry-point called by [`crate::act::dispatch`].
-pub fn run(args: &Value) -> Result<String, String> {
+pub fn run(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
     // ── Parameters ────────────────────────────────────────────────────────
     let query = args
         .get("query")
@@ -50,7 +50,7 @@ pub fn run(args: &Value) -> Result<String, String> {
     let project_filter = args
         .get("project_path")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .map(|s| crate::act::pathing::resolve_path_string(workspace_roots, s));
 
     let limit = args
         .get("limit")

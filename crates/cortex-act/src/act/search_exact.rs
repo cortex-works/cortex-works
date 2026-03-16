@@ -13,6 +13,7 @@
 use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::Value;
+use std::path::PathBuf;
 
 /// Hard cap: stop after this many distinct files contain a match.
 const MAX_FILES: usize = 10;
@@ -20,7 +21,7 @@ const MAX_FILES: usize = 10;
 const MAX_RESULTS: usize = 50;
 
 /// Entry-point called by [`crate::act::dispatch`].
-pub fn run(args: &Value) -> Result<String, String> {
+pub fn run(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
     // ── Parameters ────────────────────────────────────────────────────────
     let pattern = args
         .get("regex_pattern")
@@ -28,17 +29,13 @@ pub fn run(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "'regex_pattern' is required and must be a non-empty string".to_string())?;
 
-    let project_path = args
+    let project_root = args
         .get("project_path")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
-        });
-    let project_path: &str = &project_path;
+        .map(|s| crate::act::pathing::resolve_path(workspace_roots, s))
+        .unwrap_or_else(|| crate::act::pathing::primary_root(workspace_roots));
+    let project_display = project_root.to_string_lossy().to_string();
 
     // Optional extension filter: "rs", ".rs", "tsx" — normalised to lowercase no-dot.
     let ext_filter: Option<String> = args
@@ -71,7 +68,7 @@ pub fn run(args: &Value) -> Result<String, String> {
     let max_files = (max_results / 5).max(5).min(MAX_FILES * 5);
 
     // ── Walk ──────────────────────────────────────────────────────────────
-    let walker = WalkBuilder::new(project_path)
+    let walker = WalkBuilder::new(&project_root)
         .standard_filters(true) // honour .gitignore + skip .git/
         .hidden(true)           // skip dot-prefixed files/dirs
         .build();
@@ -105,7 +102,7 @@ pub fn run(args: &Value) -> Result<String, String> {
         if let Some(ref pat) = include_pattern {
             let path_str = path.to_string_lossy();
             let rel_path = path
-                .strip_prefix(project_path)
+                .strip_prefix(&project_root)
                 .ok()
                 .map(|p| p.to_string_lossy().replace('\\', "/"));
             let matched = rel_path
@@ -159,7 +156,7 @@ pub fn run(args: &Value) -> Result<String, String> {
     // ── Format ────────────────────────────────────────────────────────────
     if match_lines.is_empty() {
         return Ok(format!(
-            "No matches for `{pattern}` in `{project_path}` \
+            "No matches for `{pattern}` in `{project_display}` \
              ({files_scanned} file(s) scanned{ext_note}).",
             ext_note = ext_filter
                 .as_deref()

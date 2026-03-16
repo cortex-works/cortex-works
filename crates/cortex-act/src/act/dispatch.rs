@@ -1,6 +1,6 @@
 //! # Central Tool Dispatch — CortexACT
 //!
-//! Single entry-point `execute_single(tool_name, args)` that dispatches to
+//! Single entry-point `execute_single(tool_name, args, workspace_roots)` that dispatches to
 //! every registered tool.  Returns `Ok(success_text)` / `Err(error_message)`.
 //!
 //! Used by:
@@ -8,13 +8,14 @@
 //!   * `batch_executor.rs` – calls in a loop, collects per-op results
 
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// Dispatch a single tool call.
 ///
 /// # Returns
 /// * `Ok(text)` – tool succeeded; `text` is the human/agent-readable output.
 /// * `Err(msg)` – tool failed; `msg` is a human-readable error string.
-pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
+pub fn execute_single(name: &str, args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
     // ── Convenience helpers ───────────────────────────────────────────────
     macro_rules! req_str {
         ($field:expr) => {
@@ -41,7 +42,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 .get("llm_url")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            let file_path = std::path::Path::new(file_str);
+            let file_path = crate::act::pathing::resolve_path(workspace_roots, file_str);
 
             let mut edits = Vec::new();
             for item in &edits_val {
@@ -70,7 +71,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 });
             }
 
-            crate::act::editor::apply_ast_edits(file_path, edits, llm_url.as_deref())
+            crate::act::editor::apply_ast_edits(&file_path, edits, llm_url.as_deref())
                 .map(|result| {
                     let preview: String = result.chars().take(500).collect();
                     serde_json::to_string(&json!({
@@ -87,7 +88,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_act_edit_data_graph" => {
             let file_str = req_str!("file");
             let edits_val = req_arr!("edits");
-            let file_path = std::path::Path::new(file_str);
+            let file_path = crate::act::pathing::resolve_path(workspace_roots, file_str);
 
             let mut edits = Vec::new();
             for item in &edits_val {
@@ -115,7 +116,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 });
             }
 
-            crate::act::data_editor::apply_data_edits(file_path, edits)
+            crate::act::data_editor::apply_data_edits(&file_path, edits)
                 .map(|_| format!("Successfully patched {}", file_str))
                 .map_err(|e| format!("cortex_act_edit_data_graph failed: {}", e))
         }
@@ -124,7 +125,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_act_edit_markup" => {
             let file_str = req_str!("file");
             let edits_val = req_arr!("edits");
-            let file_path = std::path::Path::new(file_str);
+            let file_path = crate::act::pathing::resolve_path(workspace_roots, file_str);
 
             let mut edits = Vec::new();
             for item in &edits_val {
@@ -153,7 +154,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 });
             }
 
-            crate::act::markup_editor::apply_markup_edits(file_path, edits)
+            crate::act::markup_editor::apply_markup_edits(&file_path, edits)
                 .map(|_| format!("Successfully patched {}", file_str))
                 .map_err(|e| format!("cortex_act_edit_markup failed: {}", e))
         }
@@ -162,7 +163,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         "cortex_act_sql_surgery" => {
             let file_str = req_str!("file");
             let edits_val = req_arr!("edits");
-            let file_path = std::path::Path::new(file_str);
+            let file_path = crate::act::pathing::resolve_path(workspace_roots, file_str);
 
             let mut edits = Vec::new();
             for item in &edits_val {
@@ -191,7 +192,7 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                 });
             }
 
-            crate::act::sql_editor::apply_sql_surgery(file_path, edits)
+            crate::act::sql_editor::apply_sql_surgery(&file_path, edits)
                 .map(|_| format!("Successfully patched {}", file_str))
                 .map_err(|e| format!("cortex_act_sql_surgery failed: {}", e))
         }
@@ -201,9 +202,14 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
             let run_diag = args.get("run_diagnostics").and_then(|v| v.as_bool()).unwrap_or(false);
             let cwd_opt  = args.get("cwd").and_then(|v| v.as_str());
             let problem_matcher = args.get("problem_matcher").and_then(|v| v.as_str());
+            let resolved_cwd = cwd_opt
+                .map(|cwd| crate::act::pathing::resolve_path_string(workspace_roots, cwd));
+            let default_cwd = crate::act::pathing::primary_root(workspace_roots)
+                .to_string_lossy()
+                .into_owned();
 
-            let (command, effective_cwd, timeout_secs): (String, Option<&str>, u64) = if run_diag {
-                let root = cwd_opt.unwrap_or(".");
+            let (command, effective_cwd, timeout_secs): (String, Option<String>, u64) = if run_diag {
+                let root = resolved_cwd.as_deref().unwrap_or(default_cwd.as_str());
                 let base = std::path::Path::new(root);
                 let cmd = if base.join("Cargo.toml").exists() {
                     "cargo check 2>&1".to_string()
@@ -231,18 +237,18 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
                     ));
                 };
                 let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(60);
-                (cmd, Some(root), timeout)
+                (cmd, Some(root.to_string()), timeout)
             } else {
                 let cmd = args.get("command").and_then(|v| v.as_str())
                     .ok_or_else(|| "'command' required (or set run_diagnostics: true)".to_string())?
                     .to_string();
                 let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(30);
-                (cmd, cwd_opt, timeout)
+                (cmd, resolved_cwd, timeout)
             };
 
             crate::act::shell_exec::run_sync_with_problem_matcher(
                 &command,
-                effective_cwd,
+                effective_cwd.as_deref(),
                 timeout_secs,
                 problem_matcher,
             )
@@ -250,17 +256,17 @@ pub fn execute_single(name: &str, args: &Value) -> Result<String, String> {
         }
 
         // ── Search / query helpers ────────────────────────────────────────
-        "cortex_semantic_code_search" => crate::act::semantic_search::run(args)
+        "cortex_semantic_code_search" => crate::act::semantic_search::run(args, workspace_roots)
             .map_err(|e| format!("cortex_semantic_code_search failed: {e}")),
 
-        "cortex_search_exact" => crate::act::search_exact::run(args)
+        "cortex_search_exact" => crate::act::search_exact::run(args, workspace_roots)
             .map_err(|e| format!("cortex_search_exact failed: {e}")),
 
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
             .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
 
         // ── Safe FS operations ─────────────────────────────────
-        "cortex_fs_manage" => crate::act::fs_manage::run(args)
+        "cortex_fs_manage" => crate::act::fs_manage::run(args, workspace_roots)
             .map_err(|e| format!("cortex_fs_manage failed: {e}")),
 
         other => Err(format!(

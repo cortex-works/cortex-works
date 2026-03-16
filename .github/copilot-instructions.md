@@ -10,13 +10,13 @@ crates/
   cortex-mcp/    # Single MCP gateway binary exposed to the IDE
 ```
 
-This branch is intentionally minimal.
+The active runtime surface for this branch is intentionally minimal.
 
-- No UI apps
-- No `cortex-sync`
-- No `cortex-mesh`
-- No `cortex-proxy`
-- No `cortex-scout`
+- Focus on `cortex-mcp`, `cortex-ast`, `cortex-act`, and `cortex-db`
+- Ignore legacy or auxiliary folders unless the task explicitly targets them
+- No `cortex-mesh` in the supported MCP tool surface
+- No `cortex-proxy` in the supported MCP tool surface
+- No `cortex-scout` in the supported MCP tool surface
 - No hidden boot-sequence or mutation-gate workflow
 
 ## Tool Map
@@ -47,6 +47,7 @@ This branch is intentionally minimal.
 - In multi-root sessions, start with `cortex_code_explorer(action=workspace_topology)` before any broad map or slice call.
 - After topology, prefer explicit `target_dirs=[...]` arrays for `map_overview` and `skeleton` instead of a global `.` scan.
 - Use `[FolderName]/path/to/file` when referencing files across workspace roots.
+- ACT tools also accept `[FolderName]/...` for `file`, `project_path`, `paths`, and shell `cwd` parameters; do not force absolute paths when a workspace prefix is clearer.
 - Once `initialize.workspaceFolders` is present, omit `repoPath` for workspace-wide discovery; pass `repoPath` only when you intentionally want to pin work to one root.
 - Treat singular `target_dir` / `only_dir` fields as compatibility shims only; prefer `target_dirs` / `only_dirs` moving forward.
 - When a semantic query can be bounded, pass `only_dirs=[...]` to `deep_slice` so ranking and XML output stay token-efficient.
@@ -72,6 +73,7 @@ This branch is intentionally minimal.
 - In multi-root workspaces, avoid `target_dir='.'` unless you intentionally want the primary root only.
 - Prefer `cortex_code_explorer(action=workspace_topology)` for initial orientation because it lists roots, manifests, and language hints without expanding file trees.
 - For cross-repo work, pass arrays such as `target_dirs=["[cortex-ast]", "[cortex-db]"]` or `only_dirs=["[cortex-db]"]` rather than issuing repeated single-root calls.
+- For ACT operations inside multi-root workspaces, prefer workspace-prefixed paths over long absolute paths when the target root is already known.
 - Use `cortex_search_exact` only when the search term is literal or regex-shaped.
 - Use `cortex_semantic_code_search` only when you need concept-based lookup and a local semantic index exists.
 - Use `cortex_act_edit_ast` only for Rust, TypeScript, and Python source edits by symbol.

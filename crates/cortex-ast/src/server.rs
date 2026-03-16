@@ -100,6 +100,11 @@ impl ServerState {
         self.workspace_roots.first()
     }
 
+    /// Returns all currently known workspace roots in priority order.
+    pub fn workspace_roots(&self) -> &[PathBuf] {
+        &self.workspace_roots
+    }
+
     /// Parses the MCP `initialize` request parameters and stores all workspace roots.
     ///
     /// Priority: `workspaceFolders` (all entries) → `rootUri` → `rootPath`.

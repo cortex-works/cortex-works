@@ -4,12 +4,14 @@
 //! `TOOL_NAMES` const array.  `cortex-mcp` remains the single source of
 //! truth for the public MCP tool surface.
 
+use std::path::PathBuf;
+
 use serde_json::{Value, json};
 use super::registry::{CortexTool, ToolHandler};
 
 /// Synchronous handler shared by all cortex-act tools.
-fn act_handler(name: &str, args: &Value) -> Result<String, String> {
-    cortex_act::act::dispatch::execute_single(name, args)
+fn act_handler(name: &str, args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
+    cortex_act::act::dispatch::execute_single(name, args, workspace_roots)
 }
 
 /// Return all cortex-act tool registry entries (schema + handler + gate flags).
@@ -51,7 +53,7 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to source file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
                     "edits": {
                         "type": "array",
                         "description": "Edits to apply (bottom-up order enforced automatically).",
@@ -77,7 +79,7 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to data file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the data file." },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -101,7 +103,7 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to markup file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the markup file." },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -129,7 +131,7 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to SQL file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the SQL file." },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -155,7 +157,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
-                    "cwd":             { "type": "string",  "description": "Working directory (optional)." },
+                    "cwd":             { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/dir) or absolute path for the working directory (optional)." },
                     "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 30 (60 when run_diagnostics=true).", "default": 30 },
                     "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false },
                     "problem_matcher": { "type": "string",  "description": "Named error extractor for failed output (e.g. 'cargo', 'tsc', 'eslint'). When set, failures return structured JSON errors instead of raw tail." }
@@ -192,7 +194,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "query":        { "type": "string",  "description": "Natural-language description of the code you are looking for (e.g. 'authentication middleware', 'database connection pool')." },
-                    "project_path": { "type": "string",  "description": "Absolute path to the workspace root. Omit to search across all indexed projects." },
+                    "project_path": { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to the workspace root. Omit to search across all indexed projects." },
                     "limit":        { "type": "integer", "description": "Max number of symbols to return. Default 5.", "default": 5 },
                     "extract_code":   { "type": "boolean", "description": "When true, reads each matched source file and injects the exact code body using tree-sitter — one-shot RAG that eliminates a follow-up cortex_code_explorer call. Default false.", "default": false },
                     "min_similarity": { "type": "number",  "description": "Minimum cosine similarity threshold [0.0–1.0]. Results below this score are filtered out. Default 0.0.", "default": 0.0 }
@@ -208,7 +210,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "regex_pattern":   { "type": "string",  "description": "Regex pattern to search for (Rust `regex` crate syntax, e.g. 'fn handle_auth' or 'TODO|FIXME')." },
-                    "project_path":    { "type": "string",  "description": "Absolute path to the workspace root to search. Omit to use the current working directory." },
+                    "project_path":    { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to the workspace root to search. Omit to use the primary workspace root." },
                     "file_extension":  { "type": "string",  "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'. Omit to search all files." },
                     "include_pattern": { "type": "string",  "description": "Glob pattern to restrict which file paths are searched (e.g. 'crates/cortex-act/**' or '*/src/*.rs'). Matched against the full path string." },
                     "max_results":     { "type": "integer", "description": "Max matched lines to return (default 50, hard cap 500). Increase when searching large codebases.", "default": 50 }
@@ -237,9 +239,9 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action":   { "type": "string", "enum": ["write", "patch", "mkdir", "delete", "rename", "move", "copy"], "description": "Operation to perform." },
-                    "paths":    { "type": "array", "items": { "type": "string" }, "description": "Path list. For write/patch use paths[0]. For rename/move/copy use paths[0]=source, paths[1]=destination. For delete/mkdir you may pass multiple paths." },
-                    "path":     { "type": "string", "description": "Legacy single-path fallback for backward compatibility." },
-                    "new_path": { "type": "string", "description": "Legacy destination fallback for backward compatibility." },
+                    "paths":    { "type": "array", "items": { "type": "string" }, "description": "Workspace-prefixed paths (e.g. [FolderName]/path/to/file) or absolute paths. For write/patch use paths[0]. For rename/move/copy use paths[0]=source, paths[1]=destination. For delete/mkdir you may pass multiple paths." },
+                    "path":     { "type": "string", "description": "Legacy single workspace-prefixed or absolute path fallback for backward compatibility." },
+                    "new_path": { "type": "string", "description": "Legacy destination fallback using a workspace-prefixed or absolute path." },
                     "content":  { "type": "string", "description": "File content to write (required for write)." },
                     "patch_action": { "type": "string", "enum": ["set", "delete"], "description": "Sub-action for action=patch. Defaults to set. Use this instead of overloading the top-level action field." },
                     "type":     { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format (required for patch)." },

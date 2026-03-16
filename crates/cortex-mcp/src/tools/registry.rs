@@ -18,6 +18,8 @@
 //!   AST tools are not stored in the registry when their schema is served
 //!   dynamically by `ServerState::tool_list`.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 // ─── Handler ─────────────────────────────────────────────────────────────────
@@ -27,9 +29,15 @@ use serde_json::Value;
 /// * `name`: exact tool name from `tools/call` — lets one function serve a
 ///   whole family of tools (e.g. all cortex-act tools share `act_handler`).
 /// * `args`: the `"arguments"` object from the MCP request.
+/// * `workspace_roots`: workspace folders captured by the AST server from MCP
+///   `initialize`, used to resolve `[FolderName]/...` paths for ACT tools.
 ///
 /// Returns `Ok(output_text)` or `Err(error_message)`.
-pub type SyncFn = fn(name: &str, args: &Value) -> Result<String, String>;
+pub type SyncFn = fn(
+    name: &str,
+    args: &Value,
+    workspace_roots: &[PathBuf],
+) -> Result<String, String>;
 
 /// How a tool's `tools/call` request is dispatched at runtime.
 #[allow(dead_code)]
