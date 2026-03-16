@@ -8,8 +8,13 @@ use serde_json::{Value, json};
 use super::registry::{CortexTool, ToolHandler};
 
 /// Synchronous handler shared by all cortex-act tools.
-fn act_handler(name: &str, args: &Value) -> Result<String, String> {
-    cortex_act::act::dispatch::execute_single(name, args)
+fn act_handler(
+    name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    cortex_act::act::dispatch::execute_single(name, args, workspace_roots, workspace_names)
 }
 
 /// Return all cortex-act tool registry entries (schema + handler + gate flags).
@@ -48,11 +53,11 @@ fn act_schemas() -> Vec<Value> {
         // ── AST Semantic Patcher ──────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_ast",
-            "description": "Edit Rust/TS/Python by symbol name — never by line number. Target format: 'kind:Name' e.g. 'struct:Foo', 'function:login'. Discover names first with cortex_code_explorer.",
+            "description": "Edit Rust, TypeScript, or Python by symbol name instead of line number. Replaces or deletes whole symbols such as functions, structs, classes, or methods. Read the current symbol first with cortex_symbol_analyzer(read_source) when precision matters.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to source file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
                     "edits": {
                         "type": "array",
                         "description": "Edits to apply (bottom-up order enforced automatically).",
@@ -82,7 +87,7 @@ fn act_schemas() -> Vec<Value> {
                     "action":       { "type": "string",  "enum": ["start", "poll", "kill", "list", "logs"], "description": "start: launch command. poll: check status + tail. kill: terminate. list: enumerate all jobs. logs: read log file." },
                     "command":      { "type": "string",  "description": "Shell command to execute (required for start)." },
                     "job_id":       { "type": "string",  "description": "Job ID returned by start (required for poll/kill/logs)." },
-                    "cwd":          { "type": "string",  "description": "Working directory (start only). Default: cwd." },
+                    "cwd":          { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/dir) or absolute path for the working directory (start only). Default: cwd." },
                     "timeout_secs": { "type": "integer", "description": "Hard timeout seconds (start only). Default 300.", "default": 300 },
                     "tail_n":       { "type": "integer", "description": "Lines to return from log end for action=logs (0 = full log). Default 50.", "default": 50 }
                 },
@@ -92,11 +97,11 @@ fn act_schemas() -> Vec<Value> {
         // ── Data Graph Editor ─────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_data_graph",
-            "description": "Surgical JSON/YAML/TOML edits via JSONPath. Comment-preserving Tree-sitter parser. Target: '$.key[0].nested'. Note: TOML support is limited to simple scalar edits; use cortex_fs_manage(write) for complex TOML restructuring.",
+            "description": "Structural JSON and YAML edits via JSONPath-like targets. Preserves surrounding formatting/comments when possible. Use this for config mutations; for TOML rewrites use cortex_fs_manage(write).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to data file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the data file." },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -116,11 +121,11 @@ fn act_schemas() -> Vec<Value> {
         // ── Markup Editor ─────────────────────────────────────────────────
         json!({
             "name": "cortex_act_edit_markup",
-            "description": "Surgical Markdown/HTML/XML edits by heading/tag/id. Target: 'heading:Setup', 'tag:div', 'id:app'. Actions: replace, delete, insert_before, insert_after.",
+            "description": "Structural Markdown, HTML, and XML edits by section or node target. Best when you know the heading/tag/id you need and want to avoid brittle text replacement.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to markup file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the markup file." },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -144,11 +149,11 @@ fn act_schemas() -> Vec<Value> {
         // ── SQL Surgery ───────────────────────────────────────────────────
         json!({
             "name": "cortex_act_sql_surgery",
-            "description": "Edit DDL in SQL files by statement type+name. Target: 'create_table:users'. Works on massive dumps without full load.",
+            "description": "Edit SQL DDL statements such as CREATE TABLE or CREATE INDEX by statement type and object name. Useful for large schema files where line-based editing is risky.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Abs path to SQL file." },
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the SQL file." },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -169,12 +174,12 @@ fn act_schemas() -> Vec<Value> {
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
         json!({
             "name": "cortex_act_shell_exec",
-            "description": "Run shell command synchronously (30s default timeout). Set run_diagnostics=true to auto-run cargo/tsc/go build check from manifest.",
+            "description": "Run a bounded shell command synchronously and return its output. Use run_diagnostics=true for cargo/tsc/go compiler checks. Do not use this for long-running watch/server processes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "command":         { "type": "string",  "description": "Shell command to run (required unless run_diagnostics=true)." },
-                    "cwd":             { "type": "string",  "description": "Working directory (optional)." },
+                    "cwd":             { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/dir) or absolute path for the working directory (optional)." },
                     "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 30 (60 when run_diagnostics=true).", "default": 30 },
                     "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check. Ignores command field.", "default": false },
                     "problem_matcher": { "type": "string",  "description": "Named error extractor for failed output (e.g. 'cargo', 'tsc', 'eslint'). When set, failures return structured JSON errors instead of raw tail." }
@@ -184,17 +189,22 @@ fn act_schemas() -> Vec<Value> {
         // ── Batch Execute (Meta-Tool) ─────────────────────────────────────
         json!({
             "name": "cortex_act_batch_execute",
-            "description": "Execute multiple Cortex tools in one round-trip. Mix any tool types freely. Failures are isolated per-operation.",
+            "description": "Execute multiple Cortex tool calls in one round-trip. Best for independent reads or a small edit+verify sequence. Runs sequentially, supports optional fail-fast behavior, and truncates oversized per-operation output. Example operations: [{\"tool_name\": \"cortex_act_shell_exec\", \"parameters\": {\"command\": \"cargo check\", \"cwd\": \"[ProjectA]\"}}]",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "fail_fast": {
+                        "type": "boolean",
+                        "description": "When true, stop after the first failing operation. Default false.",
+                        "default": false
+                    },
                     "operations": {
                         "type": "array",
                         "description": "Ordered list of operations to execute.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "tool_name":  { "type": "string", "description": "Any Cortex tool name (e.g. 'cortex_act_edit_ast', 'cortex_code_explorer', 'cortex_mesh_remote_tool_call')." },
+                                "tool_name":  { "type": "string", "description": "Any active Cortex tool name, e.g. 'cortex_act_edit_ast', 'cortex_code_explorer', or 'cortex_symbol_analyzer'." },
                                 "parameters": { "type": "object", "description": "Parameters for the tool." }
                             },
                             "required": ["tool_name", "parameters"]
@@ -212,7 +222,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "query":        { "type": "string",  "description": "Natural-language search query." },
-                    "project_path": { "type": "string",  "description": "Filter to entries matching this project path substring." },
+                    "project_path": { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to filter matching project entries." },
                     "tags":         { "type": "array",   "items": { "type": "string" }, "description": "Filter by tags (case-insensitive)." },
                     "start_date":   { "type": "string",  "description": "ISO-8601 date/datetime lower bound (inclusive)." },
                     "end_date":     { "type": "string",  "description": "ISO-8601 date/datetime upper bound (inclusive)." },
@@ -224,12 +234,12 @@ fn act_schemas() -> Vec<Value> {
         // ── Semantic Code Search ───────────────────────────────────────
         json!({
             "name": "cortex_semantic_code_search",
-            "description": "Vector search for functions/structs/classes by concept (e.g. 'auth middleware'). Requires cortex-sync running. Use for meaning-based lookup; use cortex_search_exact for literal strings.",
+            "description": "Concept-based code search over the local semantic index. Use this when you know the intent but not exact filenames or symbol names. If the index is missing or stale, prefer cortex_search_exact or cortex_code_explorer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query":        { "type": "string",  "description": "Natural-language description of the code you are looking for (e.g. 'authentication middleware', 'database connection pool')." },
-                    "project_path": { "type": "string",  "description": "Absolute path to the workspace root. Omit to search across all indexed projects." },
+                    "project_path": { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to the workspace root. Omit to search across all indexed projects." },
                     "limit":        { "type": "integer", "description": "Max number of symbols to return. Default 5.", "default": 5 },
                     "extract_code":   { "type": "boolean", "description": "When true, reads each matched source file and injects the exact code body using tree-sitter — one-shot RAG that eliminates a follow-up cortex_code_explorer call. Default false.", "default": false },
                     "min_similarity": { "type": "number",  "description": "Minimum cosine similarity threshold [0.0–1.0]. Results below this score are filtered out. Default 0.0.", "default": 0.0 }
@@ -245,7 +255,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "regex_pattern":   { "type": "string",  "description": "Regex pattern to search for (Rust `regex` crate syntax, e.g. 'fn handle_auth' or 'TODO|FIXME')." },
-                    "project_path":    { "type": "string",  "description": "Absolute path to the workspace root to search. Omit to use the current working directory." },
+                    "project_path":    { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to the workspace root to search. Omit to use the primary workspace root." },
                     "file_extension":  { "type": "string",  "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'. Omit to search all files." },
                     "include_pattern": { "type": "string",  "description": "Glob pattern to restrict which file paths are searched (e.g. 'crates/cortex-act/**' or '*/src/*.rs'). Matched against the full path string." },
                     "max_results":     { "type": "integer", "description": "Max matched lines to return (default 50, hard cap 500). Increase when searching large codebases.", "default": 50 }
@@ -270,7 +280,7 @@ fn act_schemas() -> Vec<Value> {
         // ── Seamless Rebirth: MCP Worker Hot Reload ───────────────────────
         json!({
             "name": "cortex_mcp_hot_reload",
-            "description": "Restart the MCP worker to load a newly built binary. Worker exits 42 → supervisor respawns → IDE refreshes tool cache.",
+            "description": "Restart the MCP worker to load a newly built binary. The supervisor respawns the worker on the same stdio channel; after restart, the client should re-initialize and refresh tools/list if it needs updated schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -281,15 +291,16 @@ fn act_schemas() -> Vec<Value> {
         // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Write, delete, rename, move, or copy files/directories. Use 'paths' array for bulk ops. Auto-updates vector DB index.",
+            "description": "Write, patch, create, delete, rename, move, or copy files/directories. Use this for physical filesystem changes, not structural code edits.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action":   { "type": "string", "enum": ["write", "patch", "mkdir", "delete", "rename", "move", "copy"], "description": "Operation to perform." },
-                    "paths":    { "type": "array", "items": { "type": "string" }, "description": "Path list. For write/patch use paths[0]. For rename/move/copy use paths[0]=source, paths[1]=destination. For delete/mkdir you may pass multiple paths." },
-                    "path":     { "type": "string", "description": "Legacy single-path fallback for backward compatibility." },
-                    "new_path": { "type": "string", "description": "Legacy destination fallback for backward compatibility." },
+                    "paths":    { "type": "array", "items": { "type": "string" }, "description": "Workspace-prefixed paths (e.g. [FolderName]/path/to/file) or absolute paths. For write/patch use paths[0]. For rename/move/copy use paths[0]=source, paths[1]=destination. For delete/mkdir you may pass multiple paths." },
+                    "path":     { "type": "string", "description": "Legacy single workspace-prefixed or absolute path fallback for backward compatibility." },
+                    "new_path": { "type": "string", "description": "Legacy destination fallback using a workspace-prefixed or absolute path." },
                     "content":  { "type": "string", "description": "File content to write (required for write)." },
+                    "patch_action": { "type": "string", "enum": ["set", "delete"], "description": "Sub-action for action=patch. Defaults to set. Use this instead of overloading the top-level action field." },
                     "type":     { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format (required for patch)." },
                     "target":   { "type": "string", "description": "Key name to modify (required for patch)." },
                     "value":    { "description": "New value (required for patch action=set)." }
@@ -304,7 +315,7 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file":      { "type": "string", "description": "Absolute path to the source file." },
+                    "file":      { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
                     "line":      { "type": "integer", "description": "0-based line number (LSP convention)." },
                     "character": { "type": "integer", "description": "0-based column / character offset (LSP convention)." }
                 },
@@ -318,7 +329,7 @@ fn act_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file":      { "type": "string", "description": "Absolute path to the source file." },
+                    "file":      { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
                     "line":      { "type": "integer", "description": "0-based line number." },
                     "character": { "type": "integer", "description": "0-based column / character offset." }
                 },
@@ -333,7 +344,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "test_command":  { "type": "string",  "description": "Test command to run, e.g. 'cargo test test_name', 'npm run test', 'pytest tests/test_foo.py'." },
-                    "cwd":           { "type": "string",  "description": "Working directory (optional)." },
+                    "cwd":           { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/dir) or absolute path for the working directory (optional)." },
                     "timeout_secs": { "type": "integer", "description": "Hard timeout. Default 120 s.", "default": 120 }
                 },
                 "required": ["test_command"]
@@ -347,7 +358,7 @@ fn act_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "staged_only": { "type": "boolean", "description": "When true, runs `git diff --staged` (index vs HEAD). Default false (working tree vs HEAD).", "default": false },
-                    "cwd":         { "type": "string",  "description": "Git repository root or sub-directory (optional)." }
+                    "cwd":         { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/dir) or absolute path for the git repository root or sub-directory (optional)." }
                 }
             }
         }),

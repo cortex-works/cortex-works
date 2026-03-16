@@ -49,7 +49,7 @@ apps/
 
 ```
 1. cortex_memory_retriever        — recall context
-2. cortex_code_explorer           — map structure (skip if recent)
+2. cortex_code_explorer           — start with workspace_topology, then map specific roots
 3. cortex_save_checkpoint         — before any destructive/risky edit
 4. edit via correct tool above
 5. cortex_act_shell_exec          — verify: cargo build / diagnostics
@@ -60,8 +60,19 @@ apps/
 - **Edit by symbol, not line.** Use `cortex_act_edit_ast` with symbol names.
 - **Batch reads.** Combine independent reads in one `cortex_act_batch_execute`.
 - **Always verify.** After any Rust change: `cargo build -p <crate>` with `run_diagnostics=true`.
+- **Prefer workspace-prefixed paths.** In multi-root sessions, use `[FolderName]/path/to/file` instead of long absolute paths when the workspace root is already known.
+- **Scope exploration explicitly.** Prefer `target_dirs=[...]` for `map_overview` / `skeleton` and `only_dirs=[...]` for `deep_slice` instead of scanning the whole repo.
+- **Use workspace_topology first.** Start multi-root exploration with `cortex_code_explorer(action=workspace_topology)` before broader scans.
 - **No explanations of tools.** Just execute — skip preamble like "I will now use...".
 - **Fail fast.** If blocked, state the exact constraint immediately.
+
+## Workspace Usage
+
+- `initialize.workspaceFolders` is the source of truth for multi-root sessions.
+- AST and ACT tools accept workspace-prefixed paths such as `[cortexworks]/crates/cortex-mcp/src/main.rs`.
+- For ACT tools, prefer workspace-prefixed values for `file`, `paths`, `cwd`, and `project_path`.
+- `cortex_code_explorer(action=workspace_topology)` is the preferred low-token entry point for a combined workspace.
+- `target_dirs=[...]` and `only_dirs=[...]` are preferred over legacy singular forms when scoping multiple roots.
 
 ## Running the Stack
 

@@ -92,6 +92,20 @@ MCP client config:
 }
 ```
 
+## Workspace-Aware Usage
+
+`cortex-mcp` now supports multi-root IDE sessions directly from `initialize.workspaceFolders`.
+When the client opens more than one folder, Cortex tools can address files by workspace-prefixed path such as `[cortexworks]/crates/cortex-mcp/src/main.rs` instead of relying on a single repo root.
+
+Preferred patterns:
+
+- Use `cortex_code_explorer(action=workspace_topology)` first to discover active roots with minimal output.
+- Use `target_dirs=[...]` for `map_overview` and `skeleton` when you want to inspect more than one root.
+- Use `only_dirs=[...]` for `deep_slice` to keep semantic ranking and XML output scoped.
+- For ACT tools, pass workspace-prefixed values for `file`, `paths`, `cwd`, and `project_path` whenever the target root is already open.
+
+The repository includes [cortexworks.code-workspace](/Users/hero/Documents/GitHub/cortex-works/cortexworks.code-workspace), which opens the main repo alongside the minimal reference workspace for cross-root validation.
+
 ## Cross-Platform Build Guide
 
 ### CLI binaries: `cortex-mcp`

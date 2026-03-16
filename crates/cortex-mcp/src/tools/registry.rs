@@ -20,6 +20,7 @@
 //!   tools (e.g. `cortex_get_rules`) use this variant.
 
 use serde_json::Value;
+use std::path::PathBuf;
 
 // ─── Handler ─────────────────────────────────────────────────────────────────
 
@@ -30,7 +31,12 @@ use serde_json::Value;
 /// * `args`: the `"arguments"` object from the MCP request.
 ///
 /// Returns `Ok(output_text)` or `Err(error_message)`.
-pub type SyncFn = fn(name: &str, args: &Value) -> Result<String, String>;
+pub type SyncFn = fn(
+    name: &str,
+    args: &Value,
+    workspace_roots: &[PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String>;
 
 /// How a tool's `tools/call` request is dispatched at runtime.
 #[allow(dead_code)]

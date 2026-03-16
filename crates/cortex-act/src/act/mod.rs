@@ -12,6 +12,7 @@ pub mod learn_rule;
 pub mod lsp_client;
 pub mod markup_editor;
 pub mod memory_retriever;
+pub mod pathing;
 pub mod search_exact;
 pub mod semantic_search;
 pub mod shell_exec;

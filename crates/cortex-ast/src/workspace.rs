@@ -14,6 +14,91 @@ use glob::Pattern;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+static WORKSPACE_ROOT_ALIASES: OnceLock<RwLock<Vec<(PathBuf, String)>>> = OnceLock::new();
+
+fn alias_store() -> &'static RwLock<Vec<(PathBuf, String)>> {
+    WORKSPACE_ROOT_ALIASES.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+pub fn default_workspace_alias(root: &Path) -> String {
+    root.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("root")
+        .to_string()
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn set_workspace_root_aliases(roots: &[PathBuf], names: &[String]) {
+    let mut entries = Vec::with_capacity(roots.len());
+    for (index, root) in roots.iter().enumerate() {
+        let alias = names
+            .get(index)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_workspace_alias(root));
+        entries.push((root.clone(), alias));
+    }
+
+    if let Ok(mut guard) = alias_store().write() {
+        *guard = entries;
+    }
+}
+
+pub fn workspace_root_alias(root: &Path) -> String {
+    if let Ok(guard) = alias_store().read() {
+        for (candidate, alias) in guard.iter() {
+            if paths_match(candidate, root) {
+                return alias.clone();
+            }
+        }
+    }
+    default_workspace_alias(root)
+}
+
+pub fn workspace_root_for_alias(alias: &str) -> Option<PathBuf> {
+    let alias = alias.trim();
+    if alias.is_empty() {
+        return None;
+    }
+
+    alias_store().read().ok().and_then(|guard| {
+        guard
+            .iter()
+            .find(|(_, candidate_alias)| candidate_alias == alias)
+            .map(|(path, _)| path.clone())
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceTopologyEntry {
+    pub prefix: String,
+    pub name: String,
+    pub manifest_kind: ManifestKind,
+    pub languages: Vec<String>,
+    pub kind: String,
+}
+
+fn languages_for_manifest_kind(kind: &ManifestKind) -> Vec<String> {
+    match kind {
+        ManifestKind::Cargo => vec!["rust".to_string()],
+        ManifestKind::Npm => vec!["typescript".to_string(), "javascript".to_string()],
+        ManifestKind::Python => vec!["python".to_string()],
+        ManifestKind::Go => vec!["go".to_string()],
+        ManifestKind::Unknown => vec![],
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceMember {
@@ -414,4 +499,105 @@ pub fn find_containing_member<'a>(
         .iter()
         .filter(|m| target.starts_with(&m.abs_path))
         .max_by_key(|m| m.abs_path.components().count())
+}
+
+pub fn discover_workspace_members_multi(
+    roots: &[PathBuf],
+    opts: &WorkspaceDiscoveryOptions,
+) -> Result<Vec<WorkspaceMember>> {
+    if roots.len() <= 1 {
+        let root = match roots.first() {
+            Some(r) => r.as_path(),
+            None => return Ok(vec![]),
+        };
+        return discover_workspace_members(root, opts);
+    }
+
+    let mut all: Vec<WorkspaceMember> = Vec::new();
+    for root in roots {
+        let folder_name = root
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "root".to_string());
+
+        let mut members = discover_workspace_members(root.as_path(), opts)?;
+        for m in &mut members {
+            m.rel_path = format!("[{folder_name}]/{0}", m.rel_path);
+        }
+        all.extend(members);
+    }
+
+    all.sort_by(|a, b| {
+        a.depth
+            .cmp(&b.depth)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+
+    Ok(all)
+}
+
+pub fn render_workspace_topology(
+    roots: &[PathBuf],
+    opts: &WorkspaceDiscoveryOptions,
+) -> Result<String> {
+    if roots.is_empty() {
+        return Ok("# WORKSPACE_TOPOLOGY\n*(no workspace roots detected)*".to_string());
+    }
+
+    let multi_root = roots.len() > 1;
+    let mut entries: Vec<WorkspaceTopologyEntry> = Vec::new();
+
+    for root in roots {
+        let root_name = workspace_root_alias(root);
+        let prefix = if multi_root {
+            format!("[{root_name}]")
+        } else {
+            ".".to_string()
+        };
+
+        let root_kind = detect_manifest_kind(root);
+        entries.push(WorkspaceTopologyEntry {
+            prefix: prefix.clone(),
+            name: member_name(root),
+            manifest_kind: root_kind.clone(),
+            languages: languages_for_manifest_kind(&root_kind),
+            kind: "root".to_string(),
+        });
+
+        for member in discover_workspace_members(root, opts)? {
+            let member_prefix = if multi_root {
+                format!("[{root_name}]/{}", member.rel_path)
+            } else {
+                member.rel_path.clone()
+            };
+            entries.push(WorkspaceTopologyEntry {
+                prefix: member_prefix,
+                name: member.name,
+                manifest_kind: member.manifest_kind.clone(),
+                languages: languages_for_manifest_kind(&member.manifest_kind),
+                kind: "member".to_string(),
+            });
+        }
+    }
+
+    entries.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+
+    let mut out = String::new();
+    out.push_str("# WORKSPACE_TOPOLOGY\n");
+    for entry in entries {
+        let langs = if entry.languages.is_empty() {
+            "-".to_string()
+        } else {
+            entry.languages.join(",")
+        };
+        out.push_str(&format!(
+            "- {} kind={} name={} manifest={} languages={}\n",
+            entry.prefix, entry.kind, entry.name, entry.manifest_kind, langs
+        ));
+    }
+    out.push_str(
+        "\nHint: You can operate on multiple workspace roots simultaneously. Provide arrays of target directories (e.g. target_dirs=[\"[ProjectA]\", \"[ProjectB]\"]) to analyze or edit cross-repo features.",
+    );
+
+    Ok(out)
 }

@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::universal::render_universal_skeleton;
+use crate::workspace::workspace_root_alias;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Symbol {
@@ -3260,10 +3261,64 @@ fn extract_context_lines(lines: &[&str], target_0: usize, ctx: usize) -> String 
 ///       [struct  ] User
 /// ```
 pub fn repo_map(target_dir: &Path) -> Result<String> {
-    repo_map_with_filter(target_dir, None, None, false, &[])
+    repo_map_with_filter(&[target_dir.to_path_buf()], None, None, false, &[])
 }
 
 pub fn repo_map_with_filter(
+    target_dirs: &[PathBuf],
+    search_filter: Option<&str>,
+    max_chars: Option<usize>,
+    ignore_gitignore: bool,
+    exclude_dirs: &[String],
+) -> Result<String> {
+    if target_dirs.is_empty() {
+        return Ok("*(no target directories requested)*".to_string());
+    }
+
+    if target_dirs.len() == 1 {
+        return repo_map_single_with_filter(
+            &target_dirs[0],
+            search_filter,
+            max_chars,
+            ignore_gitignore,
+            exclude_dirs,
+        );
+    }
+
+    let max_chars_total = max_chars.map(|n| n.min(8_000)).unwrap_or(8_000);
+    let mut out = String::new();
+    out.push_str("# MULTI_ROOT_MAP\n");
+    out.push_str("Hint: You can operate on multiple workspace roots simultaneously. Provide arrays of target directories (e.g. target_dirs=[\"[ProjectA]\", \"[ProjectB]\"]) to analyze or edit cross-repo features.\n\n");
+
+    for target_dir in target_dirs {
+        let label = workspace_root_alias(target_dir);
+        let section = repo_map_single_with_filter(
+            target_dir,
+            search_filter,
+            max_chars,
+            ignore_gitignore,
+            exclude_dirs,
+        )?;
+        let chunk = format!("## {}\n{}\n\n", label, section);
+        if out.len() + chunk.len() > max_chars_total {
+            let remaining = max_chars_total.saturating_sub(out.len());
+            if remaining > 80 {
+                let clip_len = remaining.saturating_sub(60);
+                let clipped: String = chunk.chars().take(clip_len).collect();
+                out.push_str(&clipped);
+                out.push_str("\n... ✂️ [TRUNCATED: multi-root map clipped to prevent IDE spill]\n");
+            } else {
+                out.push_str("... ✂️ [TRUNCATED: multi-root map clipped to prevent IDE spill]\n");
+            }
+            break;
+        }
+        out.push_str(&chunk);
+    }
+
+    Ok(out)
+}
+
+fn repo_map_single_with_filter(
     target_dir: &Path,
     search_filter: Option<&str>,
     max_chars: Option<usize>,

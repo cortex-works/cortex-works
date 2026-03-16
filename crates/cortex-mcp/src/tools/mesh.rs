@@ -7,7 +7,12 @@ use serde_json::{Value, json};
 use super::registry::{CortexTool, ToolHandler};
 
 /// Synchronous handler shared by all cortex-mesh tools.
-fn mesh_handler(name: &str, args: &Value) -> Result<String, String> {
+fn mesh_handler(
+    name: &str,
+    args: &Value,
+    _workspace_roots: &[std::path::PathBuf],
+    _workspace_names: &[String],
+) -> Result<String, String> {
     cortex_mesh::dispatch(name, args)
 }
 

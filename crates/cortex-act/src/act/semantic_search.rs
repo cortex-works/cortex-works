@@ -25,7 +25,7 @@ use cortex_db::{
 use serde_json::Value;
 
 /// Entry-point called by [`crate::act::dispatch`].
-pub fn run(args: &Value) -> Result<String, String> {
+pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String, String> {
     // ── Parameters ────────────────────────────────────────────────────────
     let query = args
         .get("query")
@@ -37,7 +37,7 @@ pub fn run(args: &Value) -> Result<String, String> {
     let project_filter = args
         .get("project_path")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .map(|s| crate::act::pathing::resolve_path_string(workspace_roots, s));
 
     let limit = args
         .get("limit")
@@ -59,7 +59,9 @@ pub fn run(args: &Value) -> Result<String, String> {
     // ── Embed query ───────────────────────────────────────────────────────
     // Returns None when the model is unavailable; zero-vector degrades
     // gracefully to recency-ranked results.
-    let query_vec = embed_query(&query).unwrap_or_else(|| vec![0.0_f32; 512]);
+    let raw_vec = embed_query(&query);
+    let model_available = raw_vec.is_some();
+    let query_vec = raw_vec.unwrap_or_else(|| vec![0.0_f32; 512]);
 
     // ── Open DB ───────────────────────────────────────────────────────────
     let db = LanceDb::open_default_sync()
@@ -98,14 +100,21 @@ pub fn run(args: &Value) -> Result<String, String> {
         ));
     }
 
+    let model_warn = if !model_available {
+        "> ⚠️  **Embedding model unavailable** — scores reflect keyword/recency ranking, NOT semantic similarity. Results may be off-topic.\n\n"
+    } else {
+        ""
+    };
+
     let mut out = format!(
         "## Semantic Code Search — `{query}`\n\
-         _{n} result(s){scope}_\n\n",
+         _{n} result(s){scope}_\n\n{model_warn}",
         n = results.len(),
         scope = project_filter
             .as_deref()
             .map(|p| format!(" · scoped to `{p}`"))
             .unwrap_or_default(),
+        model_warn = model_warn,
     );
 
     // Cache opened files to avoid re-reading the same file for each symbol.

@@ -20,10 +20,11 @@ const MAX_FILES: usize = 10;
 const MAX_RESULTS: usize = 50;
 
 /// Entry-point called by [`crate::act::dispatch`].
-pub fn run(args: &Value) -> Result<String, String> {
+pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String, String> {
     // ── Parameters ────────────────────────────────────────────────────────
     let pattern = args
         .get("regex_pattern")
+        .or_else(|| args.get("pattern")) // accept 'pattern' as alias
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "'regex_pattern' is required and must be a non-empty string".to_string())?;
@@ -32,12 +33,8 @@ pub fn run(args: &Value) -> Result<String, String> {
         .get("project_path")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
-        });
+        .map(|s| crate::act::pathing::resolve_path_string(workspace_roots, s))
+        .unwrap_or_else(|| crate::act::pathing::primary_root(workspace_roots).to_string_lossy().into_owned());
     let project_path: &str = &project_path;
 
     // Optional extension filter: "rs", ".rs", "tsx" — normalised to lowercase no-dot.

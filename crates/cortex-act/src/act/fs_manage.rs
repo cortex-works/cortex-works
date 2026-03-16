@@ -70,19 +70,19 @@ fn require_src_dst_paths(args: &Value, action: &str) -> Result<(String, String)>
 }
 
 /// Entry point called by `dispatch.rs`.
-pub fn run(args: &Value) -> Result<String> {
+pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'action' required (write | patch | mkdir | delete | rename | move | copy)"))?;
 
     match action {
-        "write"          => handle_write(args),
-        "patch"          => handle_patch(args),
-        "mkdir"          => handle_mkdir(args),
-        "delete"         => handle_delete(args),
-        "rename" | "move" => handle_rename(args),
-        "copy"           => handle_copy(args),
+        "write"          => handle_write(args, workspace_roots),
+        "patch"          => handle_patch(args, workspace_roots),
+        "mkdir"          => handle_mkdir(args, workspace_roots),
+        "delete"         => handle_delete(args, workspace_roots),
+        "rename" | "move" => handle_rename(args, workspace_roots),
+        "copy"           => handle_copy(args, workspace_roots),
         other => Err(anyhow::anyhow!(
             "Unknown action '{}'. Supported: write, patch, mkdir, delete, rename, move, copy",
             other
@@ -92,8 +92,9 @@ pub fn run(args: &Value) -> Result<String> {
 
 // ── write ─────────────────────────────────────────────────────────────────────
 
-fn handle_write(args: &Value) -> Result<String> {
-    let path_str = require_primary_path(args, "write")?;
+fn handle_write(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
+    let raw_path = require_primary_path(args, "write")?;
+    let path_str = crate::act::pathing::resolve_path_string(workspace_roots, &raw_path);
 
     let content = args
         .get("content")
@@ -121,8 +122,9 @@ fn handle_write(args: &Value) -> Result<String> {
 
 // ── patch (.env / .ini / kv) ─────────────────────────────────────────────────
 
-fn handle_patch(args: &Value) -> Result<String> {
-    let file = require_primary_path(args, "patch")?;
+fn handle_patch(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
+    let raw_file = require_primary_path(args, "patch")?;
+    let file = crate::act::pathing::resolve_path_string(workspace_roots, &raw_file);
 
     let patch_type = args
         .get("type")
@@ -167,7 +169,7 @@ fn handle_patch(args: &Value) -> Result<String> {
 
 // ── mkdir ─────────────────────────────────────────────────────────────────────
 
-fn handle_mkdir(args: &Value) -> Result<String> {
+fn handle_mkdir(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
     let paths = extract_paths(args);
     if paths.is_empty() {
         return Err(anyhow::anyhow!("'paths' required for mkdir"));
@@ -176,8 +178,9 @@ fn handle_mkdir(args: &Value) -> Result<String> {
     let mut created = 0usize;
     let mut failed: Vec<String> = Vec::new();
 
-    for path_str in &paths {
-        match std::fs::create_dir_all(path_str)
+    for raw_path in &paths {
+        let path_str = crate::act::pathing::resolve_path_string(workspace_roots, raw_path);
+        match std::fs::create_dir_all(&path_str)
             .with_context(|| format!("Failed to create directory '{}'", path_str))
         {
             Ok(_) => {
@@ -204,7 +207,7 @@ fn handle_mkdir(args: &Value) -> Result<String> {
 
 // ── delete ────────────────────────────────────────────────────────────────────
 
-fn handle_delete(args: &Value) -> Result<String> {
+fn handle_delete(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
     let paths = extract_paths(args);
     if paths.is_empty() {
         return Err(anyhow::anyhow!("'paths' required for delete"));
@@ -213,8 +216,9 @@ fn handle_delete(args: &Value) -> Result<String> {
     let mut deleted = 0usize;
     let mut failed: Vec<String> = Vec::new();
 
-    for path_str in &paths {
-        let path = std::path::Path::new(path_str);
+    for raw_path in &paths {
+        let path_str = crate::act::pathing::resolve_path_string(workspace_roots, raw_path);
+        let path = std::path::Path::new(&path_str);
         if !path.exists() {
             failed.push(format!("'{}' (Not Found)", path_str));
             continue;
@@ -259,8 +263,10 @@ fn handle_delete(args: &Value) -> Result<String> {
 
 // ── rename / move ─────────────────────────────────────────────────────────────
 
-fn handle_rename(args: &Value) -> Result<String> {
+fn handle_rename(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
     let (src_str, dst_str) = require_src_dst_paths(args, "rename/move")?;
+    let src_str = crate::act::pathing::resolve_path_string(workspace_roots, &src_str);
+    let dst_str = crate::act::pathing::resolve_path_string(workspace_roots, &dst_str);
 
     let src = std::path::Path::new(&src_str);
     let dst = std::path::Path::new(&dst_str);
@@ -291,8 +297,10 @@ fn handle_rename(args: &Value) -> Result<String> {
 
 // ── copy ──────────────────────────────────────────────────────────────────────
 
-fn handle_copy(args: &Value) -> Result<String> {
+fn handle_copy(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
     let (src_str, dst_str) = require_src_dst_paths(args, "copy")?;
+    let src_str = crate::act::pathing::resolve_path_string(workspace_roots, &src_str);
+    let dst_str = crate::act::pathing::resolve_path_string(workspace_roots, &dst_str);
 
     let src = std::path::Path::new(&src_str);
     let dst = std::path::Path::new(&dst_str);

@@ -275,6 +275,10 @@ impl McpServer {
                 Some(a) => a.clone(),
                 None => return err("'operations' array required".to_string()),
             };
+            let fail_fast = args
+                .get("fail_fast")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let mut operations = Vec::new();
             for op in &ops_val {
                 let tool_name = op
@@ -291,12 +295,12 @@ impl McpServer {
                     parameters,
                 });
             }
-            let summary = crate::act::batch_executor::execute_batch(operations);
+            let summary = crate::act::batch_executor::execute_batch(operations, &[], &[], fail_fast);
             return ok(serde_json::to_string(&summary).unwrap_or_default());
         }
 
         // ── All other tools: unified single-tool dispatch ──────────────────
-        match crate::act::dispatch::execute_single(name, &args) {
+        match crate::act::dispatch::execute_single(name, &args, &[], &[]) {
             Ok(text) => ok(text),
             Err(e) => err(e),
         }

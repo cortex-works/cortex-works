@@ -1,0 +1,72 @@
+{
+  "folders": [
+    {
+      "name": "cortexworks",
+      "path": "./"
+    },
+    {
+      "name": "minimal",
+      "path": "../cortex-works-minimal/"
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/target": true,
+      "**/node_modules": true,
+      "**/__pycache__": true,
+      "**/*.pyc": true,
+      "**/dist": true,
+      "**/.vite": true,
+      "**/.ruff_cache": true,
+      "**/.pytest_cache": true,
+      "**/.mypy_cache": true,
+      "**/.venv": true,
+      "**/test-results": true,
+      "**/.DS_Store": true
+    },
+    "search.exclude": {
+      "**/target": true,
+      "**/node_modules": true,
+      "**/__pycache__": true,
+      "**/dist": true,
+      "apps/desktop/gen": true,
+      "**/.ruff_cache": true,
+      "**/.pytest_cache": true,
+      "**/.mypy_cache": true,
+      "**/.venv": true,
+      "**/test-results": true
+    },
+    "files.watcherExclude": {
+      "**/target/**": true,
+      "**/node_modules/**": true,
+      "**/dist/**": true,
+      "**/__pycache__/**": true,
+      "**/.ruff_cache/**": true,
+      "**/.pytest_cache/**": true,
+      "**/.mypy_cache/**": true,
+      "**/.venv/**": true,
+      "**/test-results/**": true
+    },
+    "terminal.integrated.cwd": "${workspaceFolder:cortexworks}",
+    "workbench.editor.labelFormat": "medium",
+    "js/ts.tsserver.maxMemory": 4096,
+    "editor.formatOnSave": true
+  },
+  "launch": {
+    "configurations": [
+    ]
+  },
+  "extensions": {
+    "recommendations": [
+      "rust-lang.rust-analyzer",
+      "tauri-apps.tauri-vscode",
+      "bradlc.vscode-tailwindcss",
+      "ms-python.python",
+      "ms-python.vscode-pylance",
+      "tamasfe.even-better-toml",
+      "redhat.vscode-yaml",
+      "GitHub.copilot",
+      "GitHub.copilot-chat"
+    ]
+  }
+}

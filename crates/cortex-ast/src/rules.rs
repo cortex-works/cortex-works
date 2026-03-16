@@ -241,7 +241,10 @@ fn load_tier_into(dst: &mut Value, path: &Path, label: &str) {
         return;
     }
     match read_yaml_as_json(path) {
-        Ok(v) => deep_merge(dst, v),
+        Ok(v) if v.is_object() => deep_merge(dst, v),
+        Ok(_) => eprintln!(
+            "[cortex_get_rules] WARN: {label} must be a YAML map at the top level — skipped (lists/scalars are not supported)"
+        ),
         Err(e) => eprintln!("[cortex_get_rules] WARN: {label} parse error: {e}"),
     }
 }

@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::inspector::read_symbol;
+use crate::workspace::{workspace_root_alias, workspace_root_for_alias};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckpointRecord {
@@ -50,23 +51,60 @@ fn sanitize_for_filename(s: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn resolve_path(repo_root: &Path, p: &str) -> PathBuf {
+fn resolve_path(repo_root: &Path, workspace_roots: &[PathBuf], p: &str) -> PathBuf {
     let pb = PathBuf::from(p);
     if pb.is_absolute() {
-        pb
-    } else {
-        repo_root.join(p)
+        return pb;
     }
+
+    if let Some(rest) = p.strip_prefix('[') {
+        if let Some((folder, tail)) = rest.split_once(']') {
+            let tail = tail.trim_start_matches('/');
+            if let Some(root) = workspace_root_for_alias(folder)
+                .filter(|root| workspace_roots.is_empty() || workspace_roots.iter().any(|candidate| candidate == root))
+            {
+                return if tail.is_empty() {
+                    root
+                } else {
+                    root.join(tail)
+                };
+            }
+        }
+    }
+
+    repo_root.join(p)
 }
 
-fn normalize_checkpoint_path(repo_root: &Path, abs_path: &Path) -> String {
+fn normalize_checkpoint_path(repo_root: &Path, workspace_roots: &[PathBuf], abs_path: &Path) -> String {
     // Best-effort canonicalization to reduce mismatch from path variants.
     let repo_root = repo_root
         .canonicalize()
         .unwrap_or_else(|_| repo_root.to_path_buf());
+    let workspace_roots: Vec<PathBuf> = workspace_roots
+        .iter()
+        .map(|root| root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))
+        .collect();
     let abs_path = abs_path
         .canonicalize()
         .unwrap_or_else(|_| abs_path.to_path_buf());
+
+    for root in &workspace_roots {
+        if let Ok(rel) = abs_path.strip_prefix(root) {
+            let mut out = rel.to_string_lossy().replace('\\', "/");
+            if out.starts_with("./") {
+                out = out.trim_start_matches("./").to_string();
+            }
+            if workspace_roots.len() > 1 {
+                let folder = workspace_root_alias(root);
+                return if out.is_empty() {
+                    format!("[{folder}]")
+                } else {
+                    format!("[{folder}]/{out}")
+                };
+            }
+            return out;
+        }
+    }
 
     let rel = abs_path
         .strip_prefix(&repo_root)
@@ -78,16 +116,16 @@ fn normalize_checkpoint_path(repo_root: &Path, abs_path: &Path) -> String {
     out
 }
 
-fn normalize_checkpoint_path_hint(repo_root: &Path, hint: &str) -> String {
-    let abs = resolve_path(repo_root, hint.trim());
-    normalize_checkpoint_path(repo_root, &abs)
+fn normalize_checkpoint_path_hint(repo_root: &Path, workspace_roots: &[PathBuf], hint: &str) -> String {
+    let abs = resolve_path(repo_root, workspace_roots, hint.trim());
+    normalize_checkpoint_path(repo_root, workspace_roots, &abs)
 }
 
-fn normalize_record_path(repo_root: &Path, stored_path: &str) -> String {
+fn normalize_record_path(repo_root: &Path, workspace_roots: &[PathBuf], stored_path: &str) -> String {
     let stored_path = stored_path.trim().replace('\\', "/");
     let pb = PathBuf::from(&stored_path);
     if pb.is_absolute() {
-        normalize_checkpoint_path(repo_root, &pb)
+        normalize_checkpoint_path(repo_root, workspace_roots, &pb)
     } else {
         stored_path.trim_start_matches("./").to_string()
     }
@@ -118,6 +156,7 @@ fn guess_code_fence(path: &str) -> &'static str {
 
 pub fn checkpoint_symbol(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     cfg: &Config,
     path: &str,
     symbol_name: &str,
@@ -139,7 +178,7 @@ pub fn checkpoint_symbol(
     let ns = namespace.unwrap_or("default").trim();
     let ns = if ns.is_empty() { "default" } else { ns };
 
-    let abs = resolve_path(repo_root, path);
+    let abs = resolve_path(repo_root, workspace_roots, path);
     let code = read_symbol(&abs, symbol_name).with_context(|| {
         format!(
             "Failed to extract symbol `{symbol_name}` from {}",
@@ -147,7 +186,7 @@ pub fn checkpoint_symbol(
         )
     })?;
 
-    let rel_path = normalize_checkpoint_path(repo_root, &abs);
+    let rel_path = normalize_checkpoint_path(repo_root, workspace_roots, &abs);
 
     let rec = CheckpointRecord {
         tag: tag.to_string(),
@@ -241,6 +280,7 @@ fn load_all_with_files(dir: &Path) -> Vec<(PathBuf, CheckpointRecord)> {
 
 pub fn delete_checkpoints(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     cfg: &Config,
     symbol_name: Option<&str>,
     semantic_tag: Option<&str>,
@@ -287,7 +327,7 @@ pub fn delete_checkpoints(
     }
 
     // ── Filtered delete ────────────────────────────────────────────────────
-    let path_hint_rel = path_hint.map(|p| normalize_checkpoint_path_hint(repo_root, p));
+    let path_hint_rel = path_hint.map(|p| normalize_checkpoint_path_hint(repo_root, workspace_roots, p));
 
     let mut deleted: usize = 0;
     let mut matched: usize = 0;
@@ -309,7 +349,7 @@ pub fn delete_checkpoints(
                 }
             }
             if let Some(ref hint) = path_hint_rel {
-                if normalize_record_path(repo_root, &rec.path) != *hint {
+                if normalize_record_path(repo_root, workspace_roots, &rec.path) != *hint {
                     continue;
                 }
             }
@@ -341,7 +381,7 @@ pub fn delete_checkpoints(
                     }
                 }
                 if let Some(ref hint) = path_hint_rel {
-                    if normalize_record_path(repo_root, &rec.path) != *hint {
+                    if normalize_record_path(repo_root, workspace_roots, &rec.path) != *hint {
                         continue;
                     }
                 }
@@ -473,6 +513,7 @@ pub fn list_checkpoints(repo_root: &Path, cfg: &Config, namespace: Option<&str>)
 
 fn find_one<'a>(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     recs: &'a [CheckpointRecord],
     symbol: &str,
     tag: &str,
@@ -484,8 +525,8 @@ fn find_one<'a>(
         .collect();
 
     if let Some(p) = path {
-        let hint = normalize_checkpoint_path_hint(repo_root, p);
-        matches.retain(|r| normalize_record_path(repo_root, &r.path) == hint);
+        let hint = normalize_checkpoint_path_hint(repo_root, workspace_roots, p);
+        matches.retain(|r| normalize_record_path(repo_root, workspace_roots, &r.path) == hint);
     }
 
     match matches.len() {
@@ -507,6 +548,7 @@ fn find_one<'a>(
 
 pub fn compare_symbol(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     cfg: &Config,
     symbol_name: &str,
     tag_a: &str,
@@ -532,7 +574,7 @@ pub fn compare_symbol(
         return Err(anyhow!("Missing required args: symbol_name, tag_a, tag_b"));
     }
 
-    let rec_a = find_one(repo_root, &recs, symbol_name, tag_a, path)?;
+    let rec_a = find_one(repo_root, workspace_roots, &recs, symbol_name, tag_a, path)?;
 
     // Magic tag: compare against current filesystem state.
     // This avoids requiring a second checkpoint when you just want "before vs now".
@@ -543,7 +585,7 @@ pub fn compare_symbol(
                 "tag_b='__live__' requires 'path' (the source file containing the symbol)."
             ));
         };
-        let abs = resolve_path(repo_root, p);
+        let abs = resolve_path(repo_root, workspace_roots, p);
         let code = read_symbol(&abs, symbol_name).with_context(|| {
             format!(
                 "Failed to extract live symbol `{symbol_name}` from {}",
@@ -553,14 +595,14 @@ pub fn compare_symbol(
 
         live_record = CheckpointRecord {
             tag: "__live__".to_string(),
-            path: normalize_checkpoint_path(repo_root, &abs),
+            path: normalize_checkpoint_path(repo_root, workspace_roots, &abs),
             symbol: symbol_name.to_string(),
             code,
             created_unix_ms: now_unix_ms(),
         };
         &live_record
     } else {
-        find_one(repo_root, &recs, symbol_name, tag_b, path)?
+        find_one(repo_root, workspace_roots, &recs, symbol_name, tag_b, path)?
     };
 
     let fence = guess_code_fence(&rec_a.path);

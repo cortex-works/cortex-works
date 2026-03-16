@@ -5,8 +5,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::ABSOLUTE_MAX_FILE_BYTES;
+use crate::workspace::workspace_root_alias;
 
-fn repomix_default_overrides(repo_root: &Path, exclude_dir_names: &[String]) -> Result<Override> {
+fn repomix_default_overrides(
+    repo_root: &Path,
+    exclude_dir_names: &[String],
+    extra_glob_excludes: &[String],
+) -> Result<Override> {
     let mut ob = OverrideBuilder::new(repo_root);
 
     // Repomix-style optimization list (common high-noise artifacts).
@@ -117,6 +122,13 @@ fn repomix_default_overrides(repo_root: &Path, exclude_dir_names: &[String]) -> 
         ob.add(&format!("!**/{d}/**"))?;
     }
 
+    for pattern in extra_glob_excludes {
+        let p = pattern.trim();
+        if !p.is_empty() {
+            ob.add(p)?;
+        }
+    }
+
     Ok(ob.build()?)
 }
 
@@ -133,6 +145,8 @@ pub struct ScanOptions {
     pub target: PathBuf,
     pub max_file_bytes: u64,
     pub exclude_dir_names: Vec<String>,
+    pub workspace_roots: Vec<PathBuf>,
+    pub extra_glob_excludes: Vec<String>,
 }
 
 impl ScanOptions {
@@ -146,6 +160,28 @@ impl ScanOptions {
 }
 
 pub fn scan_workspace(opts: &ScanOptions) -> Result<Vec<FileEntry>> {
+    if opts.workspace_roots.len() > 1 {
+        let mut all_entries: Vec<FileEntry> = Vec::new();
+        for root in &opts.workspace_roots {
+            let root_name = workspace_root_alias(root);
+            let sub_opts = ScanOptions {
+                repo_root: root.clone(),
+                workspace_roots: Vec::new(),
+                target: PathBuf::from("."),
+                max_file_bytes: opts.max_file_bytes,
+                exclude_dir_names: opts.exclude_dir_names.clone(),
+                extra_glob_excludes: opts.extra_glob_excludes.clone(),
+            };
+            let entries = scan_workspace(&sub_opts)?;
+            for mut e in entries {
+                e.rel_path = PathBuf::from(format!("[{root_name}]")).join(&e.rel_path);
+                all_entries.push(e);
+            }
+        }
+        all_entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        return Ok(all_entries);
+    }
+
     let target_root = opts.target_root();
 
     let meta = std::fs::metadata(&target_root)
@@ -157,7 +193,15 @@ pub fn scan_workspace(opts: &ScanOptions) -> Result<Vec<FileEntry>> {
     }
 
     let mut entries = Vec::new();
-    let overrides = repomix_default_overrides(&opts.repo_root, &opts.exclude_dir_names)?;
+    let mut effective_glob_excludes = opts.extra_glob_excludes.clone();
+    if let Some(ws_file) = find_code_workspace_file(&opts.repo_root) {
+        effective_glob_excludes.extend(parse_code_workspace_excludes(&ws_file));
+    }
+    let overrides = repomix_default_overrides(
+        &opts.repo_root,
+        &opts.exclude_dir_names,
+        &effective_glob_excludes,
+    )?;
 
     // Hard exclude by directory component name. This is intentionally redundant with overrides,
     // because overrides alone are easy to misconfigure and we must never descend into heavy dirs
@@ -248,7 +292,7 @@ fn scan_single_file(
     max_file_bytes: u64,
 ) -> Result<Vec<FileEntry>> {
     // Apply the same default overrides for consistency.
-    let ov = repomix_default_overrides(repo_root, &[])?;
+    let ov = repomix_default_overrides(repo_root, &[], &[])?;
 
     let rel_path = path_relative_to(abs_path, repo_root)?;
     if ov.matched(&rel_path, /* is_dir */ false).is_ignore() {
@@ -280,4 +324,88 @@ fn path_relative_to(path: &Path, base: &Path) -> Result<PathBuf> {
         .strip_prefix(base)
         .with_context(|| format!("{} is not under {}", path.display(), base.display()))?;
     Ok(rel.to_path_buf())
+}
+
+pub fn find_code_workspace_file(dir: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.ends_with(".code-workspace") && entry.path().is_file() {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+pub fn parse_code_workspace_excludes(workspace_file: &Path) -> Vec<String> {
+    let text = match std::fs::read_to_string(workspace_file) {
+        Ok(t) => t,
+        Err(_) => return vec![],
+    };
+    let clean = strip_jsonc_comments(&text);
+    let v: serde_json::Value = match serde_json::from_str(&clean) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+
+    let mut patterns: Vec<String> = Vec::new();
+    let settings = match v.get("settings") {
+        Some(s) => s,
+        None => return patterns,
+    };
+
+    for key in &["files.exclude", "search.exclude"] {
+        if let Some(obj) = settings.get(key).and_then(|v| v.as_object()) {
+            for (glob, val) in obj {
+                let enabled = match val {
+                    serde_json::Value::Bool(b) => *b,
+                    serde_json::Value::Object(_) => false,
+                    _ => false,
+                };
+                if enabled {
+                    patterns.push(format!("!{glob}"));
+                }
+            }
+        }
+    }
+    patterns
+}
+
+fn strip_jsonc_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_string = false;
+    let mut escape_next = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if escape_next {
+            escape_next = false;
+            out.push(c);
+            continue;
+        }
+        match c {
+            '\\' if in_string => {
+                escape_next = true;
+                out.push(c);
+            }
+            '"' => {
+                in_string = !in_string;
+                out.push(c);
+            }
+            '/' if !in_string => {
+                if chars.peek() == Some(&'/') {
+                    for ch in chars.by_ref() {
+                        if ch == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }

@@ -208,9 +208,11 @@ fn main() -> Result<()> {
         exclude_dir_names.extend(cfg.scan.exclude_dir_names.iter().cloned());
         let opts = ScanOptions {
             repo_root: repo_root.clone(),
+            workspace_roots: Vec::new(),
             target: index_target.clone(),
             max_file_bytes: cfg.token_estimator.max_file_bytes,
             exclude_dir_names,
+            extra_glob_excludes: Vec::new(),
         };
 
         let scan_spinner = ProgressBar::new_spinner();
@@ -279,9 +281,9 @@ fn main() -> Result<()> {
             rt.block_on(async move { (index.search(&q_owned, limit).await).unwrap_or_default() });
 
         let (xml, _meta) = if rel_paths.is_empty() {
-            slice_to_xml(&repo_root, &index_target, cli.budget_tokens, &cfg, false)?
+            slice_to_xml(&repo_root, &[], &index_target, cli.budget_tokens, &cfg, false)?
         } else {
-            slice_paths_to_xml(&repo_root, &rel_paths, cli.budget_tokens, &cfg, false)?
+            slice_paths_to_xml(&repo_root, &[], &rel_paths, None, cli.budget_tokens, &cfg, false)?
         };
         (xml, format!("query:{}", q))
     } else {
@@ -289,7 +291,7 @@ fn main() -> Result<()> {
             .target
             .clone()
             .context("Missing --target (or provide --query)")?;
-        let (xml, _meta) = slice_to_xml(&repo_root, &target, cli.budget_tokens, &cfg, false)?;
+        let (xml, _meta) = slice_to_xml(&repo_root, &[], &target, cli.budget_tokens, &cfg, false)?;
         (xml, target.to_string_lossy().to_string())
     };
 

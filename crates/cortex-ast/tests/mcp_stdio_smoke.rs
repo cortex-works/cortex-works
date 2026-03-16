@@ -10,6 +10,11 @@ fn mcp_stdio_smoke() {
     // `cargo test` sets this for integration tests.
     let bin = env!("CARGO_BIN_EXE_cortexast");
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let db_root = repo_root
+        .parent()
+        .expect("cortex-ast has parent dir")
+        .join("cortex-db");
+    assert!(db_root.exists(), "expected sibling cortex-db crate for multi-root smoke test");
 
     let mut child = Command::new(bin)
         .arg("mcp")
@@ -30,7 +35,19 @@ fn mcp_stdio_smoke() {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": { "protocolVersion": "2024-11-05" }
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "workspaceFolders": [
+                        {
+                            "uri": format!("file://{}", repo_root.display()),
+                            "name": "ast-root"
+                        },
+                        {
+                            "uri": format!("file://{}", db_root.display()),
+                            "name": "db-ref"
+                        }
+                    ]
+                }
             })
         )
         .unwrap();
@@ -55,7 +72,7 @@ fn mcp_stdio_smoke() {
                 "method": "tools/call",
                 "params": {
                     "name": "cortex_code_explorer",
-                    "arguments": { "repoPath": repo_root, "action": "map_overview", "target_dir": "." }
+                    "arguments": { "action": "workspace_topology" }
                 }
             })
         )
@@ -69,8 +86,12 @@ fn mcp_stdio_smoke() {
                 "id": 4,
                 "method": "tools/call",
                 "params": {
-                    "name": "cortex_symbol_analyzer",
-                    "arguments": { "repoPath": repo_root, "action": "read_source", "path": "src/inspector.rs", "symbol_name": "LanguageDriver" }
+                    "name": "cortex_code_explorer",
+                    "arguments": {
+                        "action": "map_overview",
+                        "target_dirs": ["[ast-root]", "[db-ref]"],
+                        "max_chars": 2000
+                    }
                 }
             })
         )
@@ -84,8 +105,14 @@ fn mcp_stdio_smoke() {
                 "id": 5,
                 "method": "tools/call",
                 "params": {
-                    "name": "cortex_symbol_analyzer",
-                    "arguments": { "repoPath": repo_root, "action": "find_implementations", "symbol_name": "LanguageDriver", "target_dir": "." }
+                    "name": "cortex_code_explorer",
+                    "arguments": {
+                        "action": "deep_slice",
+                        "target": "[db-ref]/src/lib.rs",
+                        "query": "LanceDb connection handle",
+                        "only_dirs": ["[db-ref]"],
+                        "max_chars": 3000
+                    }
                 }
             })
         )
@@ -97,6 +124,44 @@ fn mcp_stdio_smoke() {
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "cortex_symbol_analyzer",
+                    "arguments": {
+                        "action": "read_source",
+                        "path": "[db-ref]/src/lib.rs",
+                        "symbol_name": "LanceDb"
+                    }
+                }
+            })
+        )
+        .unwrap();
+
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "cortex_symbol_analyzer",
+                    "arguments": {
+                        "action": "find_implementations",
+                        "symbol_name": "LanguageDriver",
+                        "target_dir": "[ast-root]"
+                    }
+                }
+            })
+        )
+        .unwrap();
+
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 8,
                 "method": "tools/call",
                 "params": {
                     "name": "cortex_chronos",
@@ -126,7 +191,7 @@ fn mcp_stdio_smoke() {
             .and_then(|x| x.as_i64())
             .expect("json-rpc response id");
         replies_by_id.insert(id, v);
-        if replies_by_id.len() >= 6 {
+        if replies_by_id.len() >= 8 {
             break;
         }
     }
@@ -158,20 +223,20 @@ fn mcp_stdio_smoke() {
             "cortex_code_explorer",
             "cortex_symbol_analyzer",
             "cortex_chronos",
-            "cortex_run_diagnostics",
+            "cortex_manage_ast_languages",
         ] {
             assert!(names.contains(required), "missing tool: {required}");
         }
     }
 
-    // map_repo
+    // workspace_topology
     {
         let v = replies_by_id.get(&3).expect("map_repo reply");
         let result = v.get("result").expect("tools/call result");
         assert_eq!(
             result.get("isError").and_then(|x| x.as_bool()),
             Some(false),
-            "map_repo should not error"
+            "workspace_topology should not error"
         );
         let text = result
             .get("content")
@@ -179,18 +244,18 @@ fn mcp_stdio_smoke() {
             .and_then(|a| a.first())
             .and_then(|x| x.get("text"))
             .and_then(|x| x.as_str())
-            .expect("map_repo text");
+            .expect("workspace_topology text");
         assert!(
-            !text.is_empty(),
-            "map_repo should return a non-empty text map"
+            text.contains("# WORKSPACE_TOPOLOGY"),
+            "workspace_topology should return a topology header"
         );
         assert!(
-            text.contains("src/"),
-            "map_repo should reference src/ directory"
+            text.contains("[ast-root]") && text.contains("[db-ref]"),
+            "workspace_topology should list both initialized workspace roots"
         );
     }
 
-    // read_symbol
+    // map_overview with target_dirs
     {
         let v = replies_by_id.get(&4).expect("read_symbol reply");
         let result = v.get("result").expect("tools/call result");
@@ -201,19 +266,53 @@ fn mcp_stdio_smoke() {
             .and_then(|a| a.first())
             .and_then(|x| x.get("text"))
             .and_then(|x| x.as_str())
-            .expect("read_symbol text");
+            .expect("map_overview text");
         assert!(
-            text.contains("LanguageDriver") || text.contains("trait ") || text.contains("fn "),
-            "read_symbol should return source containing the symbol"
+            text.contains("# MULTI_ROOT_MAP") && text.contains("## ast-root"),
+            "map_overview should return the multi-root aggregate map"
+        );
+    }
+
+    // deep_slice with only_dirs
+    {
+        let v = replies_by_id.get(&5).expect("find_implementations reply");
+        let result = v.get("result").expect("tools/call result");
+        assert_eq!(result.get("isError").and_then(|x| x.as_bool()), Some(false));
+        let text = result
+            .get("content")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|x| x.get("text"))
+            .and_then(|x| x.as_str())
+            .expect("deep_slice text");
+        assert!(
+            text.contains("[db-ref]/src/lib.rs") && text.contains("LanceDb"),
+            "deep_slice should stay scoped to cortex-db and include the requested symbol context"
+        );
+    }
+
+    // read_source with prefixed path
+    {
+        let v = replies_by_id.get(&6).expect("read_source reply");
+        let result = v.get("result").expect("tools/call result");
+        assert_eq!(result.get("isError").and_then(|x| x.as_bool()), Some(false));
+        let text = result
+            .get("content")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|x| x.get("text"))
+            .and_then(|x| x.as_str())
+            .expect("read_source text");
+        assert!(
+            text.contains("LanceDb"),
+            "read_source should resolve prefixed paths across workspace roots"
         );
     }
 
     // find_implementations — must not return an action-enum error
     {
-        let v = replies_by_id.get(&5).expect("find_implementations reply");
+        let v = replies_by_id.get(&7).expect("find_implementations reply");
         let result = v.get("result").expect("tools/call result");
-        // isError may be false (found results) or even true (empty repo hit) but must NOT
-        // contain the JSON-schema "must be equal to one of the allowed values" rejection.
         let text = result
             .get("content")
             .and_then(|c| c.as_array())
@@ -230,7 +329,7 @@ fn mcp_stdio_smoke() {
     // delete_checkpoint — sentinel symbol/tag guaranteed to not exist, so it returns a
     // "No checkpoints matched" message (isError=false) rather than an enum error.
     {
-        let v = replies_by_id.get(&6).expect("delete_checkpoint reply");
+        let v = replies_by_id.get(&8).expect("delete_checkpoint reply");
         let result = v.get("result").expect("tools/call result");
         let text = result
             .get("content")

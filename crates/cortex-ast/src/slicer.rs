@@ -2,7 +2,10 @@ use crate::config::Config;
 use crate::inspector::try_render_skeleton_from_source;
 use crate::mapper::build_repo_map_scoped;
 use crate::scanner::{FileEntry, ScanOptions, scan_workspace};
-use crate::workspace::{WorkspaceDiscoveryOptions, discover_workspace_members};
+use crate::workspace::{
+    WorkspaceDiscoveryOptions, discover_workspace_members, discover_workspace_members_multi,
+    workspace_root_alias, workspace_root_for_alias,
+};
 use crate::xml_builder::build_context_xml;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -32,7 +35,9 @@ pub fn estimate_tokens_from_bytes(total_bytes: u64, chars_per_token: usize) -> u
 /// Paths are assumed repo-relative with '/' separators.
 pub fn slice_paths_to_xml(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     rel_paths: &[String],
+    only_dirs: Option<&[String]>,
     budget_tokens: usize,
     cfg: &Config,
     skeleton_only: bool,
@@ -44,7 +49,16 @@ pub fn slice_paths_to_xml(
     let mut entries: Vec<crate::scanner::FileEntry> = Vec::new();
     for rel in rel_paths {
         let rel_norm = rel.replace('\\', "/");
-        let abs = repo_root.join(&rel_norm);
+        if let Some(prefixes) = only_dirs {
+            if !prefixes.is_empty()
+                && !prefixes.iter().any(|prefix| {
+                    rel_norm == *prefix || rel_norm.starts_with(&format!("{prefix}/"))
+                })
+            {
+                continue;
+            }
+        }
+        let abs = resolve_prefixed_rel(&repo_root, workspace_roots, &rel_norm);
         let meta = match std::fs::metadata(&abs) {
             Ok(m) => m,
             Err(_) => continue,
@@ -348,7 +362,11 @@ fn importance_score(rel_path: &str) -> i64 {
     score
 }
 
-fn compute_repo_map_indegree(repo_root: &Path, target: &Path) -> HashMap<String, u32> {
+fn compute_repo_map_indegree(
+    repo_root: &Path,
+    _workspace_roots: &[PathBuf],
+    target: &Path,
+) -> HashMap<String, u32> {
     // Build a best-effort file graph using mapper.rs (polyglot import extraction).
     // We only need indegree counts for ranking.
     let scope = if target.as_os_str().is_empty() {
@@ -378,20 +396,40 @@ fn compute_repo_map_indegree(repo_root: &Path, target: &Path) -> HashMap<String,
     indegree
 }
 
-fn focus_full_file_rel(repo_root: &Path, target: &Path) -> Option<String> {
-    let abs = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        repo_root.join(target)
-    };
+fn focus_full_file_rel(repo_root: &Path, workspace_roots: &[PathBuf], target: &Path) -> Option<String> {
+    let abs = normalize_target_path(repo_root, workspace_roots, target);
 
     let meta = std::fs::metadata(&abs).ok()?;
     if !meta.is_file() {
         return None;
     }
 
+    for root in workspace_roots {
+        if let Ok(rel) = abs.strip_prefix(root) {
+            let root_name = workspace_root_alias(root);
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            return Some(if workspace_roots.len() > 1 {
+                if rel.is_empty() {
+                    format!("[{root_name}]")
+                } else {
+                    format!("[{root_name}]/{rel}")
+                }
+            } else {
+                rel
+            });
+        }
+    }
+
     let rel = abs.strip_prefix(repo_root).ok()?;
     Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn normalize_target_path(repo_root: &Path, workspace_roots: &[PathBuf], target: &Path) -> PathBuf {
+    if target.is_absolute() {
+        return target.to_path_buf();
+    }
+    let target_str = target.to_string_lossy();
+    resolve_prefixed_rel(repo_root, workspace_roots, &target_str)
 }
 
 fn build_repository_map_text(all_paths: &[String]) -> String {
@@ -521,11 +559,14 @@ fn build_xml_from_entries(
 
 pub fn slice_to_xml(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     target: &Path,
     budget_tokens: usize,
     cfg: &Config,
     skeleton_only: bool,
 ) -> Result<(String, SliceMeta)> {
+    let target_is_workspace_root = !target.is_absolute() && target == Path::new(".");
+    let target = normalize_target_path(repo_root, workspace_roots, target);
     // ── Huge-codebase auto-detection ──────────────────────────────────────
     // Perform a cheap pre-scan to count files if needed for auto-detection.
     let use_huge = cfg.huge_codebase.enabled || {
@@ -533,21 +574,21 @@ pub fn slice_to_xml(
         is_large_workspace(repo_root)
     };
 
-    if use_huge && target == Path::new(".") {
-        return slice_to_xml_huge(repo_root, budget_tokens, cfg, skeleton_only);
+    if use_huge && target_is_workspace_root {
+        return slice_to_xml_huge(repo_root, workspace_roots, budget_tokens, cfg, skeleton_only);
     }
 
-    let opts = build_scan_options(repo_root, target, cfg);
+    let opts = build_scan_options(repo_root, &target, cfg);
 
     let mut entries = scan_workspace(&opts)?;
 
     // Task 1: only the exact target file (if target is a file) is allowed to stay FULL.
     // If target is a directory, everything is treated as context and will be skeletonized/truncated.
-    let focus_full_rel = focus_full_file_rel(repo_root, target);
+    let focus_full_rel = focus_full_file_rel(repo_root, workspace_roots, &target);
 
     // Task 3: importance-based sorting.
     // Task 2: Aider-style ranking: score by incoming edges from the repo map.
-    let indegree = compute_repo_map_indegree(repo_root, target);
+    let indegree = compute_repo_map_indegree(repo_root, workspace_roots, &target);
     entries.sort_by(|a, b| {
         let a_rel = a.rel_path.to_string_lossy().replace('\\', "/");
         let b_rel = b.rel_path.to_string_lossy().replace('\\', "/");
@@ -564,12 +605,38 @@ pub fn slice_to_xml(
     build_xml_from_entries(
         entries,
         repo_root,
-        target,
+        &target,
         budget_tokens,
         cfg,
         focus_full_rel,
         skeleton_only,
     )
+}
+
+fn resolve_prefixed_rel(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    rel: &str,
+) -> PathBuf {
+    if let Some(inner) = rel.strip_prefix('[') {
+        if let Some(bracket_end) = inner.find(']') {
+            let folder_name = &inner[..bracket_end];
+            let subpath = inner
+                .get(bracket_end + 2..)
+                .unwrap_or("")
+                .trim_start_matches('/');
+            if let Some(root) = workspace_root_for_alias(folder_name)
+                .filter(|root| workspace_roots.is_empty() || workspace_roots.iter().any(|candidate| candidate == root))
+            {
+                return if subpath.is_empty() {
+                    root
+                } else {
+                    root.join(subpath)
+                };
+            }
+        }
+    }
+    repo_root.join(rel)
 }
 
 /// Estimate whether this is a "large workspace" by counting top-level manifests
@@ -635,9 +702,11 @@ fn build_scan_options(repo_root: &Path, target: &Path, cfg: &Config) -> ScanOpti
 
     ScanOptions {
         repo_root: repo_root.to_path_buf(),
+        workspace_roots: Vec::new(),
         target: target.to_path_buf(),
         max_file_bytes: cfg.token_estimator.max_file_bytes,
         exclude_dir_names: exclude_dirs,
+        extra_glob_excludes: Vec::new(),
     }
 }
 
@@ -648,6 +717,7 @@ fn build_scan_options(repo_root: &Path, target: &Path, cfg: &Config) -> ScanOpti
 /// rather than deeper services being completely crowded out by top-level files.
 pub fn slice_to_xml_huge(
     repo_root: &Path,
+    workspace_roots: &[PathBuf],
     budget_tokens: usize,
     cfg: &Config,
     skeleton_only: bool,
@@ -658,7 +728,11 @@ pub fn slice_to_xml_huge(
         exclude_patterns: cfg.huge_codebase.exclude_members.clone(),
     };
 
-    let members = discover_workspace_members(repo_root, &discovery_opts)?;
+    let members = if workspace_roots.len() > 1 {
+        discover_workspace_members_multi(workspace_roots, &discovery_opts)?
+    } else {
+        discover_workspace_members(repo_root, &discovery_opts)?
+    };
 
     if members.is_empty() {
         // No sub-projects found; fall back to plain slice.
@@ -693,6 +767,7 @@ pub fn slice_to_xml_huge(
     {
         let root_opts = ScanOptions {
             repo_root: repo_root.to_path_buf(),
+            workspace_roots: Vec::new(),
             target: PathBuf::from("."),
             max_file_bytes: cfg.token_estimator.max_file_bytes,
             exclude_dir_names: vec![
@@ -704,6 +779,7 @@ pub fn slice_to_xml_huge(
                 // Exclude any sub-directories that are workspace members — avoid duplication.
                 // We include at most the top-level files, not the entire sub-dirs.
             ],
+            extra_glob_excludes: Vec::new(),
         };
 
         // Add user-defined excludes.
@@ -767,7 +843,7 @@ pub fn slice_to_xml_huge(
         }
 
         // Sort by importance within this member.
-        let indegree = compute_repo_map_indegree(repo_root, Path::new(&member.rel_path));
+        let indegree = compute_repo_map_indegree(repo_root, workspace_roots, Path::new(&member.rel_path));
         entries.sort_by(|a, b| {
             let a_rel = a.rel_path.to_string_lossy().replace('\\', "/");
             let b_rel = b.rel_path.to_string_lossy().replace('\\', "/");
