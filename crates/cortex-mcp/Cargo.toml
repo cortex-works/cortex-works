@@ -25,6 +25,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Workspace-managed
+serde.workspace               = true
 serde_json.workspace          = true
 anyhow.workspace              = true
 tokio.workspace               = true   # for cortex-sync's dedicated runtime thread
@@ -38,6 +39,12 @@ ureq.workspace                = true
 
 # Home-dir resolution — used by compressor/responder inference-settings probe
 dirs.workspace                = true
+
+# ── Fleet Commander (WebSocket node registry) ──────────────────────────────
+axum         = { workspace = true, features = ["ws"] }
+futures-util = { workspace = true }
+dashmap      = "6"
+uuid         = { workspace = true }
 
 # ── Internal library crates ─────────────────────────────────────────────────
 # Note: Cargo uses the dep *key* as the local alias (hyphens → underscores in
@@ -57,8 +64,5 @@ cortex-mesh = { path = "../cortex-mesh" }
 
 # Package = "cortex-db"   →  project_store + memory_store used directly in main.rs
 cortex-db   = { path = "../cortex-db" }
-
-# Package = "cortex-scout"  →  web fetch, search, deep-research (7 tools)
-cortex-scout = { path = "../cortex-scout" }
 
 

@@ -17,6 +17,10 @@ name = "cortex_scout"
 path = "src/lib.rs"
 
 [[bin]]
+name = "cortex-scout"
+path = "src/main.rs"
+
+[[bin]]
 name = "scout"
 path = "src/bin/scout.rs"
 
