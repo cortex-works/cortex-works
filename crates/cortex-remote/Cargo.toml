@@ -60,3 +60,4 @@ tracing-subscriber = { workspace = true }
 cortex-ast         = { workspace = true }
 cortex-act         = { workspace = true }
 cortex-db          = { workspace = true }
+cortex-mesh        = { workspace = true }

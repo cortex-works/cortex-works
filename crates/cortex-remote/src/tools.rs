@@ -36,6 +36,7 @@
 //! | `cortex_fs_manage`                | ACT / Write    | write/patch/mkdir/delete/rename/move/copy      |
 //! | `cortex_semantic_code_search`     | DB / Search    | Concept-based semantic search (vector index)   |
 //! | `cortex_search_exact`             | DB / Search    | Regex/ripgrep-style exact search               |
+//! | `cortex_remote_discover_projects` | Mesh Discovery | Auto-discover git repos on the remote machine  |
 
 use std::{
     sync::{Arc, LazyLock, Mutex},
@@ -453,6 +454,27 @@ pub fn list() -> Vec<Value> {
                 "required": ["action"]
             }
         }),
+        // ── Mesh Discovery ──────────────────────────────────────────────────
+        json!({
+            "name": "cortex_remote_discover_projects",
+            "description": "Scan the remote machine to auto-discover all code repositories and project roots. Useful when you first connect to a node and need to find where the code is located.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base_dir": {
+                        "type": "string",
+                        "description": "Directory to start scanning from. Defaults to $HOME (or the process working directory if $HOME is unset)."
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Maximum directory recursion depth (1–5). Default 3.",
+                        "default": 3,
+                        "minimum": 1,
+                        "maximum": 5
+                    }
+                }
+            }
+        }),
         // ── Code Intelligence: Database-backed search tools ─────────────────
         json!({
             "name": "cortex_semantic_code_search",
@@ -503,6 +525,7 @@ pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
         "cortex_remote_fs_write"           => fs_write(arguments).await,
         "cortex_remote_capture_sequence"   => capture_sequence(arguments).await,
         "cortex_remote_get_profile"        => get_profile(arguments).await,
+        "cortex_remote_discover_projects"  => discover_projects(arguments).await,
         // ── Code Intelligence: routed to embedded AST / ACT engines ────────
         "cortex_code_explorer"
         | "cortex_symbol_analyzer"
@@ -1268,6 +1291,37 @@ async fn ast_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
         Ok(text_item("(no output)"))
     } else {
         Ok(content)
+    }
+}
+
+/// Delegates to `cortex_mesh::tools::discover::run`, which scans the node
+/// filesystem for git-tracked project roots.
+async fn discover_projects(arguments: &Value) -> Result<Vec<Value>> {
+    let args = {
+        let mut a = arguments.clone();
+        // Provide a sensible default for base_dir if the caller omitted it.
+        if a.get("base_dir").and_then(|v| v.as_str()).is_none() {
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .unwrap_or_else(|_| {
+                    std::env::current_dir()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                });
+            a["base_dir"] = serde_json::Value::String(home);
+        }
+        a
+    };
+
+    let result = tokio::task::spawn_blocking(move || {
+        cortex_mesh::tools::discover::run(&args)
+    })
+    .await?;
+
+    match result {
+        Ok(text) => Ok(text_item(text)),
+        Err(e)   => bail!(e),
     }
 }
 
