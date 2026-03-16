@@ -4,72 +4,395 @@
 //! Adding a new tool requires:
 //!   1. A new entry in [`list`] (schema for `tools/list`).
 //!   2. A new branch in [`dispatch`] that calls the implementation.
+//!
+//! ## Return convention
+//!
+//! Every tool returns `Result<Vec<Value>>` where each `Value` is an MCP content
+//! item of the form `{"type": "text", "text": "…"}` or
+//! `{"type": "image", "data": "<base64>", "mimeType": "image/png"}`.
+//!
+//! ## Tool index
+//!
+//! | Tool                              | Category       | Description                                    |
+//! |-----------------------------------|----------------|------------------------------------------------|
+//! | `execute_command`                 | Shell          | Run a command (host or container), cwd + timeout |
+//! | `cortex_remote_spawn_background`  | Shell          | Start a long-lived command; returns job_id     |
+//! | `cortex_remote_check_job`         | Shell          | Poll a background job; flush its log output    |
+//! | `cortex_remote_kill_job`          | Shell          | Kill a background job and free its memory      |
+//! | `cortex_remote_take_screenshot`   | Vision         | Capture display; returns image + scale hint    |
+//! | `cortex_remote_type_keyboard`     | Input          | Type raw Unicode text                          |
+//! | `cortex_remote_press_key`         | Input          | Send a special key with modifiers              |
+//! | `cortex_remote_click_mouse`       | Input          | Click at logical screen coordinates            |
+//! | `cortex_remote_fs_read`           | File Transfer  | Read a file → base64 (max 5 MB)               |
+//! | `cortex_remote_fs_write`          | File Transfer  | Write base64 → file (max 5 MB, binary-safe)   |
+//! | `cortex_remote_capture_sequence`  | Vision         | Capture N frames over time → JPEG strip        |
+//! | `cortex_remote_get_profile`       | Identity       | Return OS/arch/hostname/capabilities           |
+
+use std::{
+    sync::{Arc, LazyLock, Mutex},
+    time::Duration,
+};
+
+use tokio::sync::oneshot;
 
 use anyhow::{bail, Result};
+use base64::{Engine, engine::general_purpose};
+use dashmap::DashMap;
 use serde_json::{json, Value};
-use std::process::Command;
+use tokio::process::Command as TokioCommand;
+
+// ── Background job registry ───────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+enum JobStatus {
+    Running,
+    Exited(i32),
+    Killed,
+}
+
+struct Job {
+    /// Accumulated stdout + stderr lines.  Flushed to the caller on each
+    /// `cortex_remote_check_job` call so logs aren't re-sent.
+    log:    Arc<Mutex<String>>,
+    /// Current execution state.
+    status: Arc<Mutex<JobStatus>>,
+    /// One-shot kill channel.  Sending on this signals the wait task to kill
+    /// the child process.  Wrapped in `Mutex<Option<…>>` so it can be taken
+    /// out (consumed by `send()`) without requiring `&mut Job`.
+    kill_tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+/// Process-lifetime registry of background jobs, keyed by UUID job_id.
+static JOBS: LazyLock<DashMap<String, Job>> = LazyLock::new(DashMap::new);
 
 // ── Tool registry ─────────────────────────────────────────────────────────────
 
 /// Returns the JSON schema for every tool exposed by this server.
 /// Used verbatim in the `tools/list` MCP response.
 pub fn list() -> Vec<Value> {
-    vec![json!({
-        "name": "execute_command",
-        "description": "Execute a shell command on the remote host OS and return the combined stdout/stderr.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "command": {
-                    "type": "string",
-                    "description": "The shell command to execute (passed to sh -c on Unix or cmd.exe /C on Windows)."
+    vec![
+        // ── Shell execution ─────────────────────────────────────────────────
+        json!({
+            "name": "execute_command",
+            "description": "Execute a shell command on the remote host OS (or inside a Docker container) and return the combined stdout/stderr.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The shell command to execute (sh -c on Unix/container, cmd.exe /C on Windows host)."
+                    },
+                    "container_name": {
+                        "type": "string",
+                        "description": "Optional Docker container name or ID. When set, the command runs via 'docker exec' inside that container."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional working directory. For host commands sets cwd; for container commands sets the -w flag on docker exec."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Hard timeout in seconds. The process is killed if it exceeds this. Default: 30."
+                    }
+                },
+                "required": ["command"]
+            }
+        }),
+        json!({
+            "name": "cortex_remote_spawn_background",
+            "description": "Start a long-running command in the background (e.g. a dev server or build). Returns a job_id immediately without waiting for the command to finish. Use cortex_remote_check_job to read its output.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The shell command to run in the background."
+                    },
+                    "container_name": {
+                        "type": "string",
+                        "description": "Optional Docker container to run the command inside."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional working directory (host path or container path)."
+                    }
+                },
+                "required": ["command"]
+            }
+        }),
+        json!({
+            "name": "cortex_remote_check_job",
+            "description": "Check the status of a background job and retrieve any new log output since the last check. The log is flushed after each call. The job is automatically removed from the registry once it has exited.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {
+                        "type": "string",
+                        "description": "The job_id returned by cortex_remote_spawn_background."
+                    }
+                },
+                "required": ["job_id"]
+            }
+        }),
+        json!({
+            "name": "cortex_remote_kill_job",
+            "description": "Kill a running background job immediately and remove it from the registry, freeing all associated memory. Safe to call on already-exited jobs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {
+                        "type": "string",
+                        "description": "The job_id returned by cortex_remote_spawn_background."
+                    }
+                },
+                "required": ["job_id"]
+            }
+        }),
+        // ── Computer Use — vision ───────────────────────────────────────────
+        json!({
+            "name": "cortex_remote_take_screenshot",
+            "description": "Capture a display and return a Base64-encoded PNG plus a scaling hint. Always read the scaling hint before calling cortex_remote_click_mouse.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "monitor_index": {
+                        "type": "integer",
+                        "description": "Zero-based index of the monitor to capture. Default: 0 (primary)."
+                    }
                 }
-            },
-            "required": ["command"]
-        }
-    })]
+            }
+        }),
+        // ── Computer Use — keyboard (text) ──────────────────────────────────
+        json!({
+            "name": "cortex_remote_type_keyboard",
+            "description": "Type a Unicode text string on the remote host using the system keyboard.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "The text to type."
+                    },
+                    "press_enter": {
+                        "type": "boolean",
+                        "description": "If true, simulate pressing the Return key after typing. Default: false."
+                    }
+                },
+                "required": ["text"]
+            }
+        }),
+        // ── Computer Use — keyboard (special keys + modifiers) ──────────────
+        json!({
+            "name": "cortex_remote_press_key",
+            "description": "Send a special key (with optional modifier keys) on the remote host. Use this for shortcuts like Ctrl+C, Cmd+S, arrow keys, Escape, Tab, etc.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "The key to press. Supported values: Return, Backspace, Tab, Escape, Space, Delete, Home, End, PageUp, PageDown, UpArrow, DownArrow, LeftArrow, RightArrow, F1–F12, a–z, A–Z, 0–9."
+                    },
+                    "modifiers": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional modifier keys to hold while pressing the key. Values: Control, Shift, Alt, Meta (Cmd on macOS / Win key on Windows)."
+                    }
+                },
+                "required": ["key"]
+            }
+        }),
+        // ── Computer Use — mouse ────────────────────────────────────────────
+        json!({
+            "name": "cortex_remote_click_mouse",
+            "description": "Move the mouse to LOGICAL screen coordinates (x, y) and click. Always use the logical dimensions from take_screenshot's scaling hint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Logical screen X coordinate." },
+                    "y": { "type": "integer", "description": "Logical screen Y coordinate." },
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle"],
+                        "description": "Mouse button to click. Default: left."
+                    }
+                },
+                "required": ["x", "y"]
+            }
+        }),
+        // ── File Transfer ───────────────────────────────────────────────────
+        json!({
+            "name": "cortex_remote_fs_read",
+            "description": "Read a file on the remote machine and return its contents as a Base64-encoded string. Binary-safe. Files larger than 5 MB are rejected — use execute_command with scp/curl for large transfers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute or relative path to the file to read."
+                    }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "cortex_remote_fs_write",
+            "description": "Write a Base64-encoded payload to a file on the remote machine. Creates parent directories if needed. Binary-safe. Maximum decoded size is 5 MB.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute or relative path to write."
+                    },
+                    "content_base64": {
+                        "type": "string",
+                        "description": "Base64-encoded file contents to write."
+                    }
+                },
+                "required": ["path", "content_base64"]
+            }
+        }),
+        // ── Visual sequence capture ─────────────────────────────────────────
+        json!({
+            "name": "cortex_remote_capture_sequence",
+            "description": "Capture a sequence of JPEG screenshots over a time window. Useful for watching UI changes, animations, or progress. Returns one image content item per frame plus a timing summary text item.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "duration_secs": {
+                        "type": "integer",
+                        "description": "Total recording duration in seconds (1–5).",
+                        "default": 3,
+                        "minimum": 1,
+                        "maximum": 5
+                    },
+                    "interval_ms": {
+                        "type": "integer",
+                        "description": "Milliseconds between frames (minimum 200).",
+                        "default": 1000,
+                        "minimum": 200
+                    },
+                    "monitor_index": {
+                        "type": "integer",
+                        "description": "Zero-based monitor index (default 0).",
+                        "default": 0
+                    }
+                },
+                "required": []
+            }
+        }),
+        // ── Node identity ───────────────────────────────────────────────────
+        json!({
+            "name": "cortex_remote_get_profile",
+            "description": "Return a JSON profile of the remote host: OS, architecture, hostname, and a capabilities list (shell, docker, screen_capture, mouse_keyboard, fs_transfer).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+    ]
 }
 
 /// Routes an incoming `tools/call` request to the appropriate tool implementation.
-pub async fn dispatch(name: &str, arguments: &Value) -> Result<String> {
+/// Returns a Vec of MCP content items ready to embed in the JSON-RPC response.
+pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
     match name {
-        "execute_command" => execute_command(arguments).await,
+        "execute_command"                  => execute_command(arguments).await,
+        "cortex_remote_spawn_background"   => spawn_background(arguments).await,
+        "cortex_remote_check_job"          => check_job(arguments).await,
+        "cortex_remote_kill_job"           => kill_job(arguments).await,
+        "cortex_remote_take_screenshot"    => take_screenshot(arguments).await,
+        "cortex_remote_type_keyboard"      => type_keyboard(arguments).await,
+        "cortex_remote_press_key"          => press_key(arguments).await,
+        "cortex_remote_click_mouse"        => click_mouse(arguments).await,
+        "cortex_remote_fs_read"            => fs_read(arguments).await,
+        "cortex_remote_fs_write"           => fs_write(arguments).await,
+        "cortex_remote_capture_sequence"   => capture_sequence(arguments).await,
+        "cortex_remote_get_profile"        => get_profile(arguments).await,
         other => bail!("Unknown tool: {other}"),
+    }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Wraps a plain text result into the MCP content item format.
+fn text_item(s: impl Into<String>) -> Vec<Value> {
+    vec![json!({ "type": "text", "text": s.into() })]
+}
+
+// ── Shell command builder ─────────────────────────────────────────────────────
+
+/// Builds a `TokioCommand` for either a direct host execution or a
+/// `docker exec` call when `container_name` is provided.
+///
+/// - **Host**:      `sh -c <command>` (Unix) / `cmd /C <command>` (Windows).
+///                 `cwd` is set via `Command::current_dir`.
+/// - **Container**: `docker exec [-w <cwd>] <container> sh -c <command>`.
+///                 `cwd` becomes the `-w` flag; no host `current_dir` needed.
+fn build_cmd(command: &str, cwd: &Option<String>, container_name: &Option<String>) -> TokioCommand {
+    if let Some(container) = container_name {
+        let mut cmd = TokioCommand::new("docker");
+        cmd.arg("exec");
+        if let Some(dir) = cwd {
+            cmd.args(["-w", dir.as_str()]);
+        }
+        cmd.arg(container);
+        // Containers are assumed to be Linux; always use sh -c.
+        cmd.args(["sh", "-c", command]);
+        cmd
+    } else {
+        let mut cmd = if std::env::consts::OS == "windows" {
+            let mut c = TokioCommand::new("cmd");
+            c.args(["/C", command]);
+            c
+        } else {
+            let mut c = TokioCommand::new("sh");
+            c.args(["-c", command]);
+            c
+        };
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        cmd
     }
 }
 
 // ── Tool implementations ──────────────────────────────────────────────────────
 
-/// Executes a shell command and returns the combined stdout + stderr.
-///
-/// The shell is chosen at runtime via [`std::env::consts::OS`]:
-///   - Windows → `cmd.exe /C <command>`
-///   - Everything else → `sh -c <command>`
-///
-/// `std::process::Command` is deliberately blocking; we push it onto a
-/// Tokio blocking thread via `spawn_blocking` to avoid stalling the async
-/// executor.
-async fn execute_command(arguments: &Value) -> Result<String> {
+/// Executes a shell command (or docker container command) and returns combined
+/// stdout + stderr, with a hard timeout via `kill_on_drop`.
+async fn execute_command(arguments: &Value) -> Result<Vec<Value>> {
     let command = arguments
         .get("command")
         .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: command"))?
-        .to_owned();
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: command"))?;
 
-    let output = tokio::task::spawn_blocking(move || {
-        if std::env::consts::OS == "windows" {
-            Command::new("cmd").args(["/C", &command]).output()
-        } else {
-            Command::new("sh").args(["-c", &command]).output()
+    let cwd            = arguments.get("cwd").and_then(Value::as_str).map(str::to_owned);
+    let container_name = arguments.get("container_name").and_then(Value::as_str).map(str::to_owned);
+    let timeout_secs   = arguments.get("timeout_secs").and_then(Value::as_u64).unwrap_or(30);
+
+    let mut cmd = build_cmd(command, &cwd, &container_name);
+    cmd.kill_on_drop(true);
+    let child = cmd.spawn()?;
+
+    let output = match tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Err(_elapsed) => {
+            return Ok(text_item(format!(
+                "Command timed out after {timeout_secs}s and was killed."
+            )));
         }
-    })
-    .await??;
+        Ok(result) => result?,
+    };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     let mut result = String::new();
-
     if !stdout.is_empty() {
         result.push_str(stdout.trim_end());
     }
@@ -80,13 +403,664 @@ async fn execute_command(arguments: &Value) -> Result<String> {
         result.push_str("[stderr]\n");
         result.push_str(stderr.trim_end());
     }
-
     if result.is_empty() {
-        result = format!(
-            "(process exited with code {})",
-            output.status.code().unwrap_or(-1)
+        result = format!("(exited with code {})", output.status.code().unwrap_or(-1));
+    }
+
+    Ok(text_item(result))
+}
+
+/// Spawns a command in the background and immediately returns a `job_id`.
+/// Three tokio tasks run concurrently:
+///   1. Drain stdout into the job log.
+///   2. Drain stderr into the job log.
+///   3. Wait for process exit and record the final status.
+async fn spawn_background(arguments: &Value) -> Result<Vec<Value>> {
+    let command = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: command"))?
+        .to_owned();
+
+    let cwd            = arguments.get("cwd").and_then(Value::as_str).map(str::to_owned);
+    let container_name = arguments.get("container_name").and_then(Value::as_str).map(str::to_owned);
+
+    let mut cmd = build_cmd(&command, &cwd, &container_name);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    // kill_on_drop(false) so the child keeps running after this future completes.
+    cmd.kill_on_drop(false);
+
+    let mut child = cmd.spawn()?;
+    let child_stdout = child.stdout.take().expect("stdout piped");
+    let child_stderr = child.stderr.take().expect("stderr piped");
+
+    let log    = Arc::new(Mutex::new(String::new()));
+    let status = Arc::new(Mutex::new(JobStatus::Running));
+
+    // Task 1: drain stdout
+    let log_out = log.clone();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(child_stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            log_out.lock().unwrap().push_str(&format!("{line}\n"));
+        }
+    });
+
+    // Task 2: drain stderr
+    let log_err = log.clone();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(child_stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            log_err.lock().unwrap().push_str(&format!("[stderr] {line}\n"));
+        }
+    });
+
+    // Task 3: wait for exit or receive kill signal
+    let (kill_tx, kill_rx) = oneshot::channel::<()>();
+    let status_wait = status.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            res = child.wait() => {
+                match res {
+                    Ok(s)  => *status_wait.lock().unwrap() = JobStatus::Exited(s.code().unwrap_or(-1)),
+                    Err(_) => *status_wait.lock().unwrap() = JobStatus::Killed,
+                }
+            }
+            // Fires on intentional kill signal OR if the sender is dropped.
+            _ = kill_rx => {
+                let _ = child.kill().await;
+                *status_wait.lock().unwrap() = JobStatus::Killed;
+            }
+        }
+    });
+
+    let job_id = uuid::Uuid::new_v4().simple().to_string();
+    JOBS.insert(job_id.clone(), Job { log, status, kill_tx: Mutex::new(Some(kill_tx)) });
+
+    let context = if let Some(ref c) = container_name {
+        format!(" in container '{c}'")
+    } else {
+        String::new()
+    };
+
+    Ok(text_item(format!(
+        "Background job started{context}. job_id = {job_id}\nUse cortex_remote_check_job to read output."
+    )))
+}
+
+/// Polls a background job's current status and flushes accumulated log output.
+/// The log buffer is cleared after each call to avoid re-sending old output.
+/// Jobs in a terminal state (Exited / Killed) are automatically removed from
+/// the registry after the final log flush to prevent memory leaks.
+async fn check_job(arguments: &Value) -> Result<Vec<Value>> {
+    let job_id = arguments
+        .get("job_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: job_id"))?;
+
+    // Collect everything we need under a short-lived borrow, then drop the
+    // guard before calling JOBS.remove() to avoid a deadlock.
+    let (status_str, logs, is_terminal) = {
+        let job = JOBS
+            .get(job_id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown job_id: '{job_id}'. Was this server restarted?"))?;
+
+        let status_str = match *job.status.lock().unwrap() {
+            JobStatus::Running    => "running".to_string(),
+            JobStatus::Exited(c)  => format!("exited (code {c})"),
+            JobStatus::Killed     => "killed".to_string(),
+        };
+        let is_terminal = !matches!(*job.status.lock().unwrap(), JobStatus::Running);
+
+        // Flush: swap the log with an empty string so the next check starts fresh.
+        let logs = std::mem::take(&mut *job.log.lock().unwrap());
+        (status_str, logs, is_terminal)
+    }; // ← DashMap borrow dropped here
+
+    // Auto-cleanup: free the entry once the job has reached a terminal state.
+    if is_terminal {
+        JOBS.remove(job_id);
+    }
+
+    let suffix = if is_terminal { " (job removed from registry)" } else { "" };
+    let body = if logs.is_empty() {
+        format!("[job {job_id}] status: {status_str}{suffix}\n(no new output)")
+    } else {
+        format!("[job {job_id}] status: {status_str}{suffix}\n\n{logs}")
+    };
+
+    Ok(text_item(body))
+}
+
+/// Kills a running background job and removes it from the registry.
+/// If the job has already exited, it is simply removed without error.
+async fn kill_job(arguments: &Value) -> Result<Vec<Value>> {
+    let job_id = arguments
+        .get("job_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: job_id"))?;
+
+    // Take the kill sender out of the job entry under a short-lived borrow.
+    // Consuming the sender via send() signals the wait task to call child.kill().
+    let kill_tx = JOBS
+        .get(job_id)
+        .ok_or_else(|| anyhow::anyhow!("Unknown job_id: '{job_id}'."))?
+        .kill_tx
+        .lock()
+        .unwrap()
+        .take(); // ← takes ownership; None if already killed/sent
+
+    if let Some(tx) = kill_tx {
+        // Ignore SendError: the receiver may already be gone (job exited naturally).
+        let _ = tx.send(());
+    }
+
+    // Remove unconditionally — whether running or already exited.
+    JOBS.remove(job_id);
+
+    Ok(text_item(format!("Job '{job_id}' killed and removed from registry.")))
+}
+
+/// Returns a JSON profile of the remote host.
+async fn get_profile(_arguments: &Value) -> Result<Vec<Value>> {
+    let profile = tokio::task::spawn_blocking(|| {
+        let hostname = whoami::fallible::hostname()
+            .unwrap_or_else(|_| "unknown".to_string());
+
+        // Docker capability: check if the docker binary is available and responsive.
+        let has_docker = std::process::Command::new("docker")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        let mut capabilities = vec!["shell", "fs_transfer", "screen_capture", "mouse_keyboard"];
+        if has_docker {
+            capabilities.push("docker");
+        }
+
+        json!({
+            "os":           std::env::consts::OS,
+            "arch":         std::env::consts::ARCH,
+            "hostname":     hostname,
+            "capabilities": capabilities,
+        })
+    })
+    .await?;
+
+    Ok(text_item(profile.to_string()))
+}
+
+/// Captures a display and returns:
+///   1. An MCP `image` content item (Base64 PNG).
+///   2. An MCP `text` content item with physical vs. logical dimensions and a
+///      mandatory scaling instruction for the LLM.
+///
+/// The scaling hint is critical on HiDPI / Retina displays: xcap captures
+/// physical pixels, but enigo (and the OS) work in logical points.
+/// e.g. on a 2× Retina display a 2560×1600 physical frame maps to 1280×800
+/// logical points — so a click target at physical (1280, 800) must be sent
+/// to `cortex_remote_click_mouse` as (640, 400).
+async fn take_screenshot(arguments: &Value) -> Result<Vec<Value>> {
+    let monitor_index = arguments
+        .get("monitor_index")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    let (png_bytes, phys_w, phys_h, logic_w, logic_h) =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<u8>, u32, u32, u32, u32)> {
+            let monitors = xcap::Monitor::all()
+                .map_err(|e| anyhow::anyhow!("Monitor enumeration failed: {e}"))?;
+
+            let monitor = monitors
+                .into_iter()
+                .nth(monitor_index)
+                .ok_or_else(|| anyhow::anyhow!("Monitor index {monitor_index} not found"))?;
+
+            // xcap exposes width/height as the *physical* pixel dimensions.
+            let phys_w = monitor.width();
+            let phys_h = monitor.height();
+
+            // xcap also gives us the *scale factor* (DPI ratio). On a 2× Retina
+            // display this is 2.0, so logical size = physical / scale_factor.
+            // We round to the nearest integer for the hint.
+            let scale = monitor.scale_factor();
+            let logic_w = ((phys_w as f32) / scale).round() as u32;
+            let logic_h = ((phys_h as f32) / scale).round() as u32;
+
+            let rgba_img = monitor
+                .capture_image()
+                .map_err(|e| anyhow::anyhow!("Screen capture failed: {e}"))?;
+
+            let mut buf = Vec::new();
+            image::DynamicImage::from(rgba_img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .map_err(|e| anyhow::anyhow!("PNG encoding failed: {e}"))?;
+
+            Ok((buf, phys_w, phys_h, logic_w, logic_h))
+        })
+        .await??;
+
+    let encoded = general_purpose::STANDARD.encode(&png_bytes);
+
+    let scale_hint = if phys_w != logic_w || phys_h != logic_h {
+        format!(
+            "[SCALING REQUIRED] Monitor {monitor_index}: physical pixels = {phys_w}×{phys_h}, \
+             logical points = {logic_w}×{logic_h} (scale factor ≈ {:.2}). \
+             The image you see is {phys_w}×{phys_h} pixels. \
+             You MUST map any coordinate you pick in the image to logical space before calling \
+             cortex_remote_click_mouse. Formula: logical_x = pixel_x × ({logic_w}/{phys_w}), \
+             logical_y = pixel_y × ({logic_h}/{phys_h}).",
+            phys_w as f32 / logic_w as f32
+        )
+    } else {
+        format!(
+            "[No scaling needed] Monitor {monitor_index}: {phys_w}×{phys_h} pixels = \
+             {logic_w}×{logic_h} logical points (scale factor 1.0). \
+             Coordinates in the image map 1:1 to cortex_remote_click_mouse."
+        )
+    };
+
+    Ok(vec![
+        json!({ "type": "image", "data": encoded, "mimeType": "image/png" }),
+        json!({ "type": "text",  "text": scale_hint }),
+    ])
+}
+
+// ── Max dimensions for sequence frames (720p equivalent) ─────────────────────
+const SEQ_MAX_W: u32 = 1280;
+const SEQ_MAX_H: u32 = 720;
+
+/// Captures a time-lapse sequence of JPEG frames and returns them as MCP image
+/// content items.  Frames are downscaled to ≤720p to limit token bandwidth.
+async fn capture_sequence(arguments: &Value) -> Result<Vec<Value>> {
+    let duration_secs = arguments
+        .get("duration_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(3)
+        .min(5)
+        .max(1) as u32;
+
+    let interval_ms = arguments
+        .get("interval_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(1000)
+        .max(200) as u32;
+
+    let monitor_index = arguments
+        .get("monitor_index")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    // Calculate how many frames we will capture.
+    let total_duration_ms = (duration_secs * 1000) as u64;
+    let interval_u64 = interval_ms as u64;
+    let frame_count = (total_duration_ms / interval_u64 + 1) as usize;
+
+    tracing::info!(
+        frames    = frame_count,
+        interval  = interval_ms,
+        duration  = duration_secs,
+        "capture_sequence starting"
+    );
+
+    let mut content: Vec<Value> = Vec::with_capacity(frame_count + 1);
+    let mut captured: usize = 0;
+
+    let start = std::time::Instant::now();
+
+    for frame_idx in 0..frame_count {
+        let offset_ms = frame_idx as u64 * interval_u64;
+
+        // Sleep until this frame's scheduled time (skip for the first frame).
+        if frame_idx > 0 {
+            let elapsed = start.elapsed().as_millis() as u64;
+            if elapsed < offset_ms {
+                tokio::time::sleep(Duration::from_millis(offset_ms - elapsed)).await;
+            }
+        }
+
+        let jpeg_result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+            let monitors = xcap::Monitor::all()
+                .map_err(|e| anyhow::anyhow!("Monitor enumeration: {e}"))?;
+            let monitor = monitors
+                .into_iter()
+                .nth(monitor_index)
+                .ok_or_else(|| anyhow::anyhow!("Monitor {monitor_index} not found"))?;
+
+            let rgba = monitor
+                .capture_image()
+                .map_err(|e| anyhow::anyhow!("Screen capture: {e}"))?;
+
+            let dyn_img = image::DynamicImage::from(rgba);
+
+            // Downscale to ≤720p using thumbnail (preserves aspect ratio).
+            let thumb = dyn_img.thumbnail(SEQ_MAX_W, SEQ_MAX_H);
+
+            let mut buf = Vec::new();
+            thumb
+                .write_to(
+                    &mut std::io::Cursor::new(&mut buf),
+                    image::ImageFormat::Jpeg,
+                )
+                .map_err(|e| anyhow::anyhow!("JPEG encode: {e}"))?;
+
+            Ok(buf)
+        })
+        .await;
+
+        match jpeg_result {
+            Ok(Ok(jpeg_bytes)) => {
+                let encoded = general_purpose::STANDARD.encode(&jpeg_bytes);
+                let elapsed_secs = start.elapsed().as_secs_f32();
+                content.push(json!({
+                    "type":     "image",
+                    "data":     encoded,
+                    "mimeType": "image/jpeg",
+                    "_frame":   frame_idx,
+                    "_t_secs":  format!("{elapsed_secs:.2}")
+                }));
+                captured += 1;
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(frame = frame_idx, error = %e, "frame capture failed; skipping");
+            }
+            Err(e) => {
+                tracing::warn!(frame = frame_idx, error = %e, "spawn_blocking panic; skipping");
+            }
+        }
+    }
+
+    if captured == 0 {
+        bail!("capture_sequence: all {frame_count} frame captures failed");
+    }
+
+    let elapsed = start.elapsed();
+    let summary = format!(
+        "Captured {captured}/{frame_count} frames over {:.1}s \
+         (interval {interval_ms} ms, monitor {monitor_index}). \
+         Each frame is a JPEG thumbnail scaled to ≤{}×{} px. \
+         Frames are ordered chronologically; use them to analyse UI changes over time.",
+        elapsed.as_secs_f32(),
+        SEQ_MAX_W,
+        SEQ_MAX_H
+    );
+    content.push(json!({ "type": "text", "text": summary }));
+
+    Ok(content)
+}
+
+/// Types a Unicode text string using the OS keyboard input system.
+async fn type_keyboard(arguments: &Value) -> Result<Vec<Value>> {
+    let text = arguments
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: text"))?;
+
+    let text_owned = text.to_owned();
+    let press_enter = arguments
+        .get("press_enter")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+
+        let mut enigo =
+            Enigo::new(&Settings::default()).map_err(|e| anyhow::anyhow!("Enigo init: {e:?}"))?;
+
+        enigo
+            .text(&text_owned)
+            .map_err(|e| anyhow::anyhow!("Keyboard type error: {e:?}"))?;
+
+        if press_enter {
+            enigo
+                .key(Key::Return, Direction::Click)
+                .map_err(|e| anyhow::anyhow!("Return key error: {e:?}"))?;
+        }
+
+        Ok(())
+    })
+    .await??;
+
+    Ok(text_item("Text input sent successfully."))
+}
+
+/// Sends a special key with optional modifier keys (e.g. Ctrl+C, Cmd+S, arrow keys).
+async fn press_key(arguments: &Value) -> Result<Vec<Value>> {
+    let key_str = arguments
+        .get("key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: key"))?
+        .to_owned();
+
+    let modifiers: Vec<String> = arguments
+        .get("modifiers")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+
+    let key_label = key_str.clone();
+    let mod_label = modifiers.join("+");
+
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use enigo::{Direction, Enigo, Keyboard, Settings};
+
+        let mut enigo =
+            Enigo::new(&Settings::default()).map_err(|e| anyhow::anyhow!("Enigo init: {e:?}"))?;
+
+        // Press modifier keys down.
+        for modifier in &modifiers {
+            let mk = parse_key(modifier)?;
+            enigo
+                .key(mk, Direction::Press)
+                .map_err(|e| anyhow::anyhow!("Modifier press error: {e:?}"))?;
+        }
+
+        // Click the target key.
+        let target = parse_key(&key_str)?;
+        enigo
+            .key(target, Direction::Click)
+            .map_err(|e| anyhow::anyhow!("Key click error: {e:?}"))?;
+
+        // Release modifier keys in reverse order.
+        for modifier in modifiers.iter().rev() {
+            let mk = parse_key(modifier)?;
+            enigo
+                .key(mk, Direction::Release)
+                .map_err(|e| anyhow::anyhow!("Modifier release error: {e:?}"))?;
+        }
+
+        Ok(())
+    })
+    .await??;
+
+    let desc = if mod_label.is_empty() {
+        format!("Pressed key: {key_label}")
+    } else {
+        format!("Pressed key combo: {mod_label}+{key_label}")
+    };
+    Ok(text_item(desc))
+}
+
+/// Moves the cursor to logical screen coordinates and performs a mouse click.
+async fn click_mouse(arguments: &Value) -> Result<Vec<Value>> {
+    let x = arguments
+        .get("x")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: x"))? as i32;
+
+    let y = arguments
+        .get("y")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: y"))? as i32;
+
+    let button_str = arguments
+        .get("button")
+        .and_then(Value::as_str)
+        .unwrap_or("left")
+        .to_owned();
+
+    let label = button_str.clone();
+
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use enigo::{Button, Coordinate, Direction, Enigo, Mouse, Settings};
+
+        let mut enigo =
+            Enigo::new(&Settings::default()).map_err(|e| anyhow::anyhow!("Enigo init: {e:?}"))?;
+
+        let button = match button_str.as_str() {
+            "right"  => Button::Right,
+            "middle" => Button::Middle,
+            _        => Button::Left,
+        };
+
+        enigo
+            .move_mouse(x, y, Coordinate::Abs)
+            .map_err(|e| anyhow::anyhow!("Mouse move error: {e:?}"))?;
+
+        enigo
+            .button(button, Direction::Click)
+            .map_err(|e| anyhow::anyhow!("Mouse click error: {e:?}"))?;
+
+        Ok(())
+    })
+    .await??;
+
+    Ok(text_item(format!("Clicked {label} button at logical ({x}, {y}).")))
+}
+
+/// Reads a file and returns its contents as a Base64-encoded string.
+/// Files larger than 5 MB are rejected to avoid overwhelming LLM context.
+async fn fs_read(arguments: &Value) -> Result<Vec<Value>> {
+    const MAX_BYTES: u64 = 5 * 1024 * 1024; // 5 MB
+
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: path"))?
+        .to_owned();
+
+    // Guard: check size before reading the whole file into memory.
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("Cannot stat '{}': {}", path, e))?;
+
+    if meta.len() > MAX_BYTES {
+        bail!(
+            "File '{}' is {:.1} MB — too large for Base64 MCP transfer (limit 5 MB). \
+             Use execute_command with 'scp', 'rsync', or 'curl' to transfer large files instead.",
+            path,
+            meta.len() as f64 / (1024.0 * 1024.0)
         );
     }
 
-    Ok(result)
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not read '{}': {}", path, e))?;
+
+    let encoded = general_purpose::STANDARD.encode(&bytes);
+    let size = bytes.len();
+
+    Ok(vec![
+        json!({ "type": "text", "text": format!("Read {size} bytes from '{path}'.") }),
+        json!({ "type": "text", "text": encoded }),
+    ])
+}
+
+/// Decodes a Base64 payload and writes it to a file, creating parent dirs as needed.
+/// Rejects payloads whose decoded size would exceed 5 MB.
+async fn fs_write(arguments: &Value) -> Result<Vec<Value>> {
+    const MAX_BYTES: usize = 5 * 1024 * 1024; // 5 MB
+
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: path"))?
+        .to_owned();
+
+    let b64 = arguments
+        .get("content_base64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: content_base64"))?;
+
+    // Each Base64 character encodes 6 bits; 4 chars → 3 bytes.
+    // Upper-bound estimate before full decode avoids allocating a large buffer.
+    let estimated_bytes = (b64.len() / 4).saturating_mul(3);
+    if estimated_bytes > MAX_BYTES {
+        bail!(
+            "Payload is approximately {:.1} MB after decoding — too large (limit 5 MB). \
+             Use execute_command with 'scp', 'rsync', or 'curl' for large transfers.",
+            estimated_bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
+
+    let bytes = general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| anyhow::anyhow!("Base64 decode failed: {e}"))?;
+
+    if bytes.len() > MAX_BYTES {
+        bail!(
+            "Decoded payload is {:.1} MB — too large (limit 5 MB).",
+            bytes.len() as f64 / (1024.0 * 1024.0)
+        );
+    }
+
+    // Create parent directory tree if it doesn't exist.
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| anyhow::anyhow!("Could not create parent dirs for '{path}': {e}"))?;
+        }
+    }
+
+    let size = bytes.len();
+    tokio::fs::write(&path, bytes)
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not write '{path}': {e}"))?;
+
+    Ok(text_item(format!("Wrote {size} bytes to '{path}'.")))
+}
+
+// ── Key parsing helper ────────────────────────────────────────────────────────
+
+/// Converts a human-readable key name into an [`enigo::Key`] variant.
+fn parse_key(name: &str) -> anyhow::Result<enigo::Key> {
+    use enigo::Key;
+    let k = match name {
+        // Modifiers
+        "Control" | "Ctrl"  => Key::Control,
+        "Shift"             => Key::Shift,
+        "Alt" | "Option"    => Key::Alt,
+        "Meta" | "Cmd" | "Super" | "Win" => Key::Meta,
+        // Navigation
+        "Return" | "Enter"  => Key::Return,
+        "Backspace"         => Key::Backspace,
+        "Tab"               => Key::Tab,
+        "Escape" | "Esc"    => Key::Escape,
+        "Space"             => Key::Space,
+        "Delete" | "Del"    => Key::Delete,
+        "Home"              => Key::Home,
+        "End"               => Key::End,
+        "PageUp"            => Key::PageUp,
+        "PageDown"          => Key::PageDown,
+        "UpArrow"   | "Up"    => Key::UpArrow,
+        "DownArrow" | "Down"  => Key::DownArrow,
+        "LeftArrow" | "Left"  => Key::LeftArrow,
+        "RightArrow"| "Right" => Key::RightArrow,
+        // Function keys
+        "F1"  => Key::F1,  "F2"  => Key::F2,  "F3"  => Key::F3,  "F4"  => Key::F4,
+        "F5"  => Key::F5,  "F6"  => Key::F6,  "F7"  => Key::F7,  "F8"  => Key::F8,
+        "F9"  => Key::F9,  "F10" => Key::F10, "F11" => Key::F11, "F12" => Key::F12,
+        // Single character — delegate to Unicode key
+        s if s.chars().count() == 1 => {
+            Key::Unicode(s.chars().next().unwrap())
+        }
+        other => bail!("Unknown key name: '{other}'. Check the tool schema for valid values."),
+    };
+    Ok(k)
 }

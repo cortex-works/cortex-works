@@ -29,6 +29,29 @@ futures-util  = { workspace = true }
 # ── Error handling ─────────────────────────────────────────────────────────
 anyhow        = { workspace = true }
 
+# ── CLI ────────────────────────────────────────────────────────────────────
+clap          = { workspace = true }
+
+# ── Identifiers (token generation + job IDs) ───────────────────────────────
+uuid          = { workspace = true }
+
+# ── Background job registry ─────────────────────────────────────────────────
+dashmap       = "6"
+
+# ── Node identity ───────────────────────────────────────────────────────────
+whoami        = { workspace = true }
+
+# ── Computer Use — screen capture ──────────────────────────────────────────
+xcap          = "0.3"
+image         = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64        = "0.22"
+
+# ── Computer Use — mouse / keyboard injection ───────────────────────────────
+enigo         = "0.2"
+
+# ── Reverse WebSocket tunnel ───────────────────────────────────────────────
+tokio-tungstenite = { workspace = true }
+
 # ── Observability ─────────────────────────────────────────────────────────
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
