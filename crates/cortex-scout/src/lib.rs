@@ -1,3 +1,4 @@
+pub mod cdp;
 pub mod core;
 pub mod features;
 pub mod history;
@@ -12,15 +13,13 @@ pub mod tools;
 pub mod scout;
 
 // --- Primary core exports ---
+pub use core::AppState;
 pub use core::content_quality;
 pub use core::types;
 pub use core::types::*;
-pub use core::AppState;
 
 // --- Backwards-compatible module paths ---
-pub use features::{
-    antibot, non_robot_search, proxy_grabber, proxy_manager, visual_scout,
-};
+pub use features::{antibot, non_robot_search, proxy_grabber, proxy_manager, visual_scout};
 pub use mcp::handlers as mcp_handlers;
 // stdio removed — cortex-mcp uses its own protocol loop; standalone scout uses bin/scout.rs
 pub use mcp::tooling as mcp_tooling;

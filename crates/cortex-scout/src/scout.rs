@@ -62,6 +62,7 @@ async fn shared_state() -> Arc<AppState> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub const TOOL_NAMES: &[&str] = &[
+    // ── Stateless research tools (original 7) ────────────────────────────
     "cortex_scout_fetch",
     "cortex_scout_web_search",
     "cortex_scout_visual",
@@ -69,6 +70,12 @@ pub const TOOL_NAMES: &[&str] = &[
     "cortex_scout_proxy",
     "cortex_scout_crawl",
     "cortex_scout_deep_research",
+    // ── Stateful interactive browser tools (Phase 17) ────────────────────
+    "scout_browser_navigate",
+    "scout_browser_snapshot",
+    "scout_browser_action",
+    "scout_browser_eval",
+    "scout_browser_close",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -102,7 +109,6 @@ pub fn tools() -> Vec<Value> {
                 "required": []
             }
         }),
-
         // ── 2. cortex_scout_web_search ───────────────────────────────────────
         json!({
             "name": "cortex_scout_web_search",
@@ -123,7 +129,6 @@ pub fn tools() -> Vec<Value> {
                 "required": ["query"]
             }
         }),
-
         // ── 3. cortex_scout_visual ───────────────────────────────────────────
         json!({
             "name": "cortex_scout_visual",
@@ -140,7 +145,6 @@ pub fn tools() -> Vec<Value> {
                 "required": ["url"]
             }
         }),
-
         // ── 4. cortex_scout_human_auth ───────────────────────────────────────
         json!({
             "name": "cortex_scout_human_auth",
@@ -162,7 +166,6 @@ pub fn tools() -> Vec<Value> {
                 "required": ["url"]
             }
         }),
-
         // ── 5. cortex_scout_proxy ────────────────────────────────────────────
         json!({
             "name": "cortex_scout_proxy",
@@ -185,7 +188,6 @@ pub fn tools() -> Vec<Value> {
                 "required": ["action"]
             }
         }),
-
         // ── 6. cortex_scout_crawl ────────────────────────────────────────────
         json!({
             "name": "cortex_scout_crawl",
@@ -207,7 +209,6 @@ pub fn tools() -> Vec<Value> {
                 "required": ["url"]
             }
         }),
-
         // ── 7. cortex_scout_deep_research ────────────────────────────────────
         json!({
             "name": "cortex_scout_deep_research",
@@ -225,6 +226,64 @@ pub fn tools() -> Vec<Value> {
                     "use_proxy":            { "type": "boolean", "default": false }
                 },
                 "required": ["query"]
+            }
+        }),
+        // ── 8. scout_browser_navigate ─────────────────────────────────────────
+        json!({
+            "name": "scout_browser_navigate",
+            "description": "Open a persistent Chrome/Brave browser (headless, stealth) and navigate to a URL. Waits for network idle. The browser stays alive between calls — use snapshot/action/eval on the same session. Call scout_browser_close when done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "The URL to navigate to." }
+                },
+                "required": ["url"]
+            }
+        }),
+        // ── 9. scout_browser_snapshot ─────────────────────────────────────────
+        json!({
+            "name": "scout_browser_snapshot",
+            "description": "Return a compact JSON snapshot of the current page DOM — title, URL, and up to 300 visible interactive elements (links, buttons, inputs) and headings with their CSS selectors. Use this to see what is on screen and which selectors to target with scout_browser_action.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }),
+        // ── 10. scout_browser_action ──────────────────────────────────────────
+        json!({
+            "name": "scout_browser_action",
+            "description": "Interact with a DOM element in the active browser session using a CSS selector. Supports click, hover, type (sets input value, React-compatible), and clear. Always call scout_browser_snapshot first to find the correct selector.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action":   { "type": "string", "enum": ["click", "hover", "type", "clear"], "description": "The interaction to perform." },
+                    "selector": { "type": "string", "description": "CSS selector for the target element (from scout_browser_snapshot)." },
+                    "text":     { "type": "string", "description": "Text to type (required when action=type)." }
+                },
+                "required": ["action", "selector"]
+            }
+        }),
+        // ── 11. scout_browser_eval ────────────────────────────────────────────
+        json!({
+            "name": "scout_browser_eval",
+            "description": "Execute arbitrary JavaScript in the live page context and return the JSON-serialised result. Ideal for assertions: e.g. \"return document.title;\" or \"return document.querySelector('.price').innerText;\"",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "javascript": { "type": "string", "description": "JS expression or IIFE to evaluate. The return value is JSON-serialised." }
+                },
+                "required": ["javascript"]
+            }
+        }),
+        // ── 12. scout_browser_close ───────────────────────────────────────────
+        json!({
+            "name": "scout_browser_close",
+            "description": "Gracefully close the persistent browser session and free resources. Call this when you are done with interactive testing to avoid leaving zombie Chromium processes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": []
             }
         }),
     ]
@@ -269,7 +328,9 @@ fn scout_runtime() -> &'static tokio::runtime::Runtime {
                         _ = sigterm.recv() => {}
                         _ = tokio::signal::ctrl_c() => {}
                     },
-                    Err(_) => { let _ = tokio::signal::ctrl_c().await; }
+                    Err(_) => {
+                        let _ = tokio::signal::ctrl_c().await;
+                    }
                 }
             }
             #[cfg(not(unix))]
@@ -277,8 +338,12 @@ fn scout_runtime() -> &'static tokio::runtime::Runtime {
                 let _ = tokio::signal::ctrl_c().await;
             }
             tracing::info!("[scout] shutdown signal — killing zombie browser processes");
-            let _ = std::process::Command::new("pkill").args(["-f", "chromium"]).status();
-            let _ = std::process::Command::new("pkill").args(["-f", "chrome"]).status();
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", "chromium"])
+                .status();
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", "chrome"])
+                .status();
         });
 
         rt
@@ -289,13 +354,19 @@ async fn dispatch_async(tool_name: &str, args: &Value) -> Result<String> {
     let state = shared_state().await;
 
     let result = match tool_name {
-        "cortex_scout_fetch"         => run_fetch(&state, args).await,
-        "cortex_scout_web_search"    => run_web_search(&state, args).await,
-        "cortex_scout_visual"        => run_visual(args).await,
-        "cortex_scout_human_auth"    => run_human_auth(&state, args).await,
-        "cortex_scout_proxy"         => run_proxy(&state, args).await,
-        "cortex_scout_crawl"         => run_crawl(&state, args).await,
+        "cortex_scout_fetch" => run_fetch(&state, args).await,
+        "cortex_scout_web_search" => run_web_search(&state, args).await,
+        "cortex_scout_visual" => run_visual(args).await,
+        "cortex_scout_human_auth" => run_human_auth(&state, args).await,
+        "cortex_scout_proxy" => run_proxy(&state, args).await,
+        "cortex_scout_crawl" => run_crawl(&state, args).await,
         "cortex_scout_deep_research" => run_deep_research(&state, args).await,
+        // ── Stateful interactive browser tools (Phase 17) ────────────────
+        "scout_browser_navigate" => crate::tools::interactive::navigate(args).await,
+        "scout_browser_snapshot" => crate::tools::interactive::snapshot(args).await,
+        "scout_browser_action"   => crate::tools::interactive::browser_action(args).await,
+        "scout_browser_eval"     => crate::tools::interactive::browser_eval(args).await,
+        "scout_browser_close"    => crate::tools::interactive::browser_close(args).await,
         other => anyhow::bail!("Unknown scout tool: '{}'", other),
     };
 
@@ -333,8 +404,8 @@ async fn dispatch_async(tool_name: &str, args: &Value) -> Result<String> {
             tokio::task::spawn(async move {
                 match cortex_db::LanceDb::open_default().await {
                     Ok(db) => {
-                        let id  = uuid::Uuid::new_v4().to_string();
-                        let ts  = chrono::Utc::now().to_rfc3339();
+                        let id = uuid::Uuid::new_v4().to_string();
+                        let ts = chrono::Utc::now().to_rfc3339();
                         let payload = serde_json::json!({
                             "intent":     intent,
                             "decision":   snippet,
@@ -380,36 +451,83 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
         if urls.is_empty() {
             anyhow::bail!("'urls' array is empty");
         }
-        let max_concurrent = args.get("max_concurrent").and_then(|v| v.as_u64()).unwrap_or(3) as usize;
-        let max_chars     = args.get("max_chars").and_then(|v| v.as_u64()).map(|n| n as usize);
-        let use_proxy = args.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false);
+        let max_concurrent = args
+            .get("max_concurrent")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3) as usize;
+        let max_chars = args
+            .get("max_chars")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize);
+        let use_proxy = args
+            .get("use_proxy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let quality_mode = parse_quality_mode_opt(args);
-        let results = scrape_batch(state, urls, max_concurrent, max_chars, use_proxy, quality_mode).await?;
+        let results = scrape_batch(
+            state,
+            urls,
+            max_concurrent,
+            max_chars,
+            use_proxy,
+            quality_mode,
+        )
+        .await?;
         return Ok(serde_json::to_string_pretty(&results)?);
     }
 
     // ── Single mode ──────────────────────────────────────────────────────────
-    let url = args.get("url").and_then(|v| v.as_str())
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'url' or 'urls' required"))?;
 
     let extraction_schema = args.get("extraction_schema").cloned();
 
     let opts = ScrapeUrlOptions {
-        use_proxy:               args.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false),
-        quality_mode:            parse_quality_mode_opt(args),
-        query:                   args.get("query").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        strict_relevance:        args.get("strict_relevance").and_then(|v| v.as_bool()).unwrap_or(false),
-        relevance_threshold:     args.get("relevance_threshold").and_then(|v| v.as_f64()).map(|f| f as f32),
-        extract_app_state:       args.get("extract_app_state").and_then(|v| v.as_bool()).unwrap_or(false),
-        extract_relevant_sections: args.get("extract_relevant_sections").and_then(|v| v.as_bool()).unwrap_or(false),
-        section_limit:           args.get("section_limit").and_then(|v| v.as_u64()).map(|n| n as usize),
-        section_threshold:       args.get("section_threshold").and_then(|v| v.as_f64()).map(|f| f as f32),
+        use_proxy: args
+            .get("use_proxy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        quality_mode: parse_quality_mode_opt(args),
+        query: args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        strict_relevance: args
+            .get("strict_relevance")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        relevance_threshold: args
+            .get("relevance_threshold")
+            .and_then(|v| v.as_f64())
+            .map(|f| f as f32),
+        extract_app_state: args
+            .get("extract_app_state")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        extract_relevant_sections: args
+            .get("extract_relevant_sections")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        section_limit: args
+            .get("section_limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize),
+        section_threshold: args
+            .get("section_threshold")
+            .and_then(|v| v.as_f64())
+            .map(|f| f as f32),
     };
 
     let mut result = scrape_url_full(state, url, opts).await?;
 
     // Apply max_chars truncation
-    let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(10_000);
+    let max_chars = args
+        .get("max_chars")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(10_000);
     if result.clean_content.len() > max_chars {
         result.clean_content.truncate(max_chars);
         result.clean_content.push_str("…");
@@ -419,7 +537,10 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
     if let Some(schema) = extraction_schema {
         use crate::tools::extract::extract_structured;
         let url_str = url.to_string();
-        let use_proxy_flag = args.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false);
+        let use_proxy_flag = args
+            .get("use_proxy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         // Build ExtractField vec from schema's "properties" object if present
         let fields: Option<Vec<crate::core::types::ExtractField>> = schema
             .get("properties")
@@ -428,11 +549,13 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
                 obj.iter()
                     .map(|(k, v)| crate::core::types::ExtractField {
                         name: k.clone(),
-                        description: v.get("description")
+                        description: v
+                            .get("description")
                             .and_then(|d| d.as_str())
                             .unwrap_or("")
                             .to_string(),
-                        field_type: v.get("type")
+                        field_type: v
+                            .get("type")
                             .and_then(|t| t.as_str())
                             .map(|s| s.to_string()),
                         required: Some(true),
@@ -440,8 +563,18 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
                     .collect()
             });
         let extracted = extract_structured(
-            state, &url_str, fields, None, false, None, use_proxy_flag, None, None, None,
-        ).await
+            state,
+            &url_str,
+            fields,
+            None,
+            false,
+            None,
+            use_proxy_flag,
+            None,
+            None,
+            None,
+        )
+        .await
         .unwrap_or_else(|e| crate::core::types::ExtractResponse {
             url: url_str.clone(),
             title: String::new(),
@@ -457,7 +590,10 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
     }
 
     // Format by output_format
-    let fmt = args.get("output_format").and_then(|v| v.as_str()).unwrap_or("json");
+    let fmt = args
+        .get("output_format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("json");
     match fmt {
         "text" => Ok(format!(
             "# {}\n\nURL: {}\nStatus: {}\n\n{}\n\nLinks ({}): {}",
@@ -466,7 +602,13 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
             result.status_code,
             result.clean_content,
             result.links.len(),
-            result.links.iter().take(10).map(|l| l.url.as_str()).collect::<Vec<_>>().join(", ")
+            result
+                .links
+                .iter()
+                .take(10)
+                .map(|l| l.url.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
         "clean_json" => {
             let clean = json!({
@@ -486,40 +628,80 @@ async fn run_fetch(state: &Arc<AppState>, args: &Value) -> Result<String> {
 // ── cortex_scout_web_search ───────────────────────────────────────────────────
 
 async fn run_web_search(state: &Arc<AppState>, args: &Value) -> Result<String> {
-    use crate::tools::search::{search_web_with_params, SearchParamOverrides};
+    use crate::tools::search::{SearchParamOverrides, search_web_with_params};
 
-    let query = args.get("query").and_then(|v| v.as_str())
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'query' required"))?;
 
     let overrides = SearchParamOverrides {
-        engines:    args.get("engines").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        engines: args
+            .get("engines")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
         categories: None,
-        language:   args.get("language").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        safesearch: args.get("safesearch").and_then(|v| v.as_i64()).and_then(|n| if (0..=2).contains(&n) { Some(n as u8) } else { None }),
-        time_range: args.get("time_range").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        language: args
+            .get("language")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        safesearch: args
+            .get("safesearch")
+            .and_then(|v| v.as_i64())
+            .and_then(|n| {
+                if (0..=2).contains(&n) {
+                    Some(n as u8)
+                } else {
+                    None
+                }
+            }),
+        time_range: args
+            .get("time_range")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
         pageno: None,
     };
 
-    let has_overrides = overrides.engines.is_some() || overrides.language.is_some()
-        || overrides.safesearch.is_some() || overrides.time_range.is_some();
+    let has_overrides = overrides.engines.is_some()
+        || overrides.language.is_some()
+        || overrides.safesearch.is_some()
+        || overrides.time_range.is_some();
 
     let (results, _extras) = search_web_with_params(
-        state, query,
+        state,
+        query,
         if has_overrides { Some(overrides) } else { None },
-    ).await?;
+    )
+    .await?;
 
-    let output_format = args.get("output_format").and_then(|v| v.as_str()).unwrap_or("url_list");
-    let max_results = args.get("max_results").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+    let output_format = args
+        .get("output_format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("url_list");
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10) as usize;
     let results = results.into_iter().take(max_results).collect::<Vec<_>>();
 
     match output_format {
         "json_summary" => Ok(serde_json::to_string_pretty(&results)?),
         _ => {
             // url_list — lean text format
-            let text = results.iter().enumerate().map(|(i, r)| {
-                format!("{}. [{}]({})\n   {}", i + 1, r.title, r.url,
-                    r.content.chars().take(200).collect::<String>())
-            }).collect::<Vec<_>>().join("\n\n");
+            let text = results
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    format!(
+                        "{}. [{}]({})\n   {}",
+                        i + 1,
+                        r.title,
+                        r.url,
+                        r.content.chars().take(200).collect::<String>()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
             Ok(if text.is_empty() {
                 format!("No results found for: {}", query)
             } else {
@@ -537,19 +719,28 @@ async fn run_visual(args: &Value) -> Result<String> {
     // entire browser session in a `spawn` task.  If the task panics, tokio
     // returns JoinError::is_panic() == true and we convert it into a clean
     // JSON error so the MCP server never crashes.
-    let url    = args.get("url").and_then(|v| v.as_str())
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'url' required"))?
         .to_string();
-    let proxy  = args.get("proxy_url").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let width  = args.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
-    let height = args.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
-    let fmt    = args.get("output_format").and_then(|v| v.as_str())
-        .unwrap_or("json").to_string();
+    let proxy = args
+        .get("proxy_url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let width = args.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let height = args
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32);
+    let fmt = args
+        .get("output_format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("json")
+        .to_string();
 
     let task = tokio::task::spawn(async move {
-        crate::features::visual_scout::take_screenshot(
-            &url, proxy.as_deref(), width, height,
-        ).await
+        crate::features::visual_scout::take_screenshot(&url, proxy.as_deref(), width, height).await
     });
 
     // Decode the JoinHandle result: outer Err = panic, inner Err = anyhow error.
@@ -564,7 +755,7 @@ async fn run_visual(args: &Value) -> Result<String> {
                 "error":  reason,
                 "code":   "BROWSER_UNAVAILABLE",
                 "hint":   "Browser runtime missing or crashed on host. Do not retry visual tools."
-            }))?)
+            }))?);
         }
         Ok(Err(e)) => {
             // Normal failure: no browser found, launch failed, etc.
@@ -572,7 +763,7 @@ async fn run_visual(args: &Value) -> Result<String> {
                 "error":  e.to_string(),
                 "code":   "BROWSER_UNAVAILABLE",
                 "hint":   "Browser runtime missing on host. Do not retry visual tools."
-            }))?)
+            }))?);
         }
         Ok(Ok(r)) => r,
     };
@@ -580,8 +771,12 @@ async fn run_visual(args: &Value) -> Result<String> {
     if fmt == "text" {
         Ok(format!(
             "📸 Visual Scout — {}\n\nTitle: {}\nFinal URL: {}\n{}\n\nScreenshot: {} bytes\nPath: {}",
-            screenshot.url, screenshot.page_title, screenshot.url,
-            screenshot.hint, screenshot.screenshot_bytes, screenshot.screenshot_path,
+            screenshot.url,
+            screenshot.page_title,
+            screenshot.url,
+            screenshot.hint,
+            screenshot.screenshot_bytes,
+            screenshot.screenshot_path,
         ))
     } else {
         Ok(serde_json::to_string_pretty(&screenshot)?)
@@ -594,8 +789,8 @@ async fn run_human_auth(state: &Arc<AppState>, args: &Value) -> Result<String> {
     // ── Step 2: Browser panic isolation for HITL sessions ────────────────────
     // non_robot_search (which powers HITL auth) launches a real Chrome window.
     // Wrap in spawn so any panic in the browser driver doesn't propagate.
-    let state_clone  = state.clone();
-    let args_clone   = args.clone();
+    let state_clone = state.clone();
+    let args_clone = args.clone();
 
     let task = tokio::task::spawn(async move {
         crate::mcp::handlers::human_auth_session::handle(state_clone, &args_clone).await
@@ -635,12 +830,16 @@ async fn run_human_auth(state: &Arc<AppState>, args: &Value) -> Result<String> {
 // ── cortex_scout_proxy ────────────────────────────────────────────────────────
 
 async fn run_proxy(state: &Arc<AppState>, args: &Value) -> Result<String> {
-    let handler_result = crate::mcp::handlers::proxy_manager::handle(
-        state.clone(), args,
-    ).await;
+    let handler_result = crate::mcp::handlers::proxy_manager::handle(state.clone(), args).await;
     match handler_result {
         Ok(json_resp) => {
-            let text = json_resp.0.content.into_iter().next().map(|c| c.text).unwrap_or_default();
+            let text = json_resp
+                .0
+                .content
+                .into_iter()
+                .next()
+                .map(|c| c.text)
+                .unwrap_or_default();
             Ok(text)
         }
         Err((_, err_json)) => anyhow::bail!("{}", err_json.0.error),
@@ -650,38 +849,68 @@ async fn run_proxy(state: &Arc<AppState>, args: &Value) -> Result<String> {
 // ── cortex_scout_crawl ────────────────────────────────────────────────────────
 
 async fn run_crawl(state: &Arc<AppState>, args: &Value) -> Result<String> {
-    use crate::tools::crawl::CrawlConfig;
     use crate::scraping::rust_scraper::QualityMode;
+    use crate::tools::crawl::CrawlConfig;
 
-    let url = args.get("url").and_then(|v| v.as_str())
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'url' required"))?;
 
-    let qm = match args.get("quality_mode").and_then(|v| v.as_str()).unwrap_or("balanced") {
+    let qm = match args
+        .get("quality_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("balanced")
+    {
         "aggressive" => QualityMode::Aggressive,
-        "high"       => QualityMode::High,
-        _            => QualityMode::Balanced,
+        "high" => QualityMode::High,
+        _ => QualityMode::Balanced,
     };
 
     let config = CrawlConfig {
         // Clamp at the API layer too (defence-in-depth; crawl.rs enforces the
         // same limits independently in case CrawlConfig is constructed elsewhere).
-        max_depth:      (args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize)
-                            .min(crate::tools::crawl::MAX_DEPTH_HARD_LIMIT),
-        max_pages:      (args.get("max_pages").and_then(|v| v.as_u64()).unwrap_or(50) as usize)
-                            .min(crate::tools::crawl::MAX_PAGES_HARD_LIMIT),
-        max_concurrent:    args.get("max_concurrent").and_then(|v| v.as_u64()).unwrap_or(5) as usize,
-        same_domain_only:  args.get("same_domain_only").and_then(|v| v.as_bool()).unwrap_or(true),
-        include_patterns:  args.get("include_patterns").and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        max_depth: (args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize)
+            .min(crate::tools::crawl::MAX_DEPTH_HARD_LIMIT),
+        max_pages: (args.get("max_pages").and_then(|v| v.as_u64()).unwrap_or(50) as usize)
+            .min(crate::tools::crawl::MAX_PAGES_HARD_LIMIT),
+        max_concurrent: args
+            .get("max_concurrent")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(5) as usize,
+        same_domain_only: args
+            .get("same_domain_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        include_patterns: args
+            .get("include_patterns")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
             .unwrap_or_default(),
-        exclude_patterns:  args.get("exclude_patterns").and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        exclude_patterns: args
+            .get("exclude_patterns")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
             .unwrap_or_default(),
-        max_chars_per_page: args.get("max_chars_per_page").and_then(|v| v.as_u64()).unwrap_or(5000) as usize,
+        max_chars_per_page: args
+            .get("max_chars_per_page")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(5000) as usize,
         quality_mode: qm.as_str().to_string(),
     };
 
-    let use_proxy = args.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false);
+    let use_proxy = args
+        .get("use_proxy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let result = crate::tools::crawl::crawl_website(state, url, config, use_proxy).await?;
     Ok(serde_json::to_string_pretty(&result)?)
@@ -690,20 +919,44 @@ async fn run_crawl(state: &Arc<AppState>, args: &Value) -> Result<String> {
 // ── cortex_scout_deep_research ────────────────────────────────────────────────
 
 async fn run_deep_research(state: &Arc<AppState>, args: &Value) -> Result<String> {
-    use crate::tools::deep_research::{deep_research, DeepResearchConfig};
+    use crate::tools::deep_research::{DeepResearchConfig, deep_research};
 
-    let query = args.get("query").and_then(|v| v.as_str())
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("'query' required"))?
         .to_string();
 
     let config = DeepResearchConfig {
-        depth:               args.get("depth").and_then(|v| v.as_u64()).map(|n| n.clamp(1, 3) as u8).unwrap_or(1),
-        max_sources_per_hop: args.get("max_sources").and_then(|v| v.as_u64()).map(|n| n.clamp(1, 20) as usize).unwrap_or(10),
-        max_chars_per_source: args.get("max_chars_per_source").and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(20_000),
-        max_concurrent:      args.get("max_concurrent").and_then(|v| v.as_u64()).map(|n| n.clamp(1, 10) as usize).unwrap_or(3),
-        use_proxy:           args.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false),
-        quality_mode:        parse_quality_mode_opt(args),
-        relevance_threshold: args.get("relevance_threshold").and_then(|v| v.as_f64()).map(|f| f.clamp(0.0, 1.0) as f32),
+        depth: args
+            .get("depth")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.clamp(1, 3) as u8)
+            .unwrap_or(1),
+        max_sources_per_hop: args
+            .get("max_sources")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.clamp(1, 20) as usize)
+            .unwrap_or(10),
+        max_chars_per_source: args
+            .get("max_chars_per_source")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(20_000),
+        max_concurrent: args
+            .get("max_concurrent")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.clamp(1, 10) as usize)
+            .unwrap_or(3),
+        use_proxy: args
+            .get("use_proxy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        quality_mode: parse_quality_mode_opt(args),
+        relevance_threshold: args
+            .get("relevance_threshold")
+            .and_then(|v| v.as_f64())
+            .map(|f| f.clamp(0.0, 1.0) as f32),
     };
 
     let result = deep_research(state.clone(), query, config).await?;
@@ -718,8 +971,8 @@ fn parse_quality_mode_opt(args: &Value) -> Option<crate::scraping::rust_scraper:
     use crate::scraping::rust_scraper::QualityMode;
     match args.get("quality_mode").and_then(|v| v.as_str()) {
         Some("aggressive") => Some(QualityMode::Aggressive),
-        Some("high")       => Some(QualityMode::High),
-        Some("balanced")   => Some(QualityMode::Balanced),
-        _                  => None,
+        Some("high") => Some(QualityMode::High),
+        Some("balanced") => Some(QualityMode::Balanced),
+        _ => None,
     }
 }
