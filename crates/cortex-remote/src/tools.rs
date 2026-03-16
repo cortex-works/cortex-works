@@ -40,6 +40,7 @@ use base64::{Engine, engine::general_purpose};
 use dashmap::DashMap;
 use serde_json::{json, Value};
 use tokio::process::Command as TokioCommand;
+use cortex_ast::server::ServerState as AstState;
 
 // ── Background job registry ───────────────────────────────────────────────────
 
@@ -290,6 +291,159 @@ pub fn list() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        // ── Code Intelligence: AST read-only tools ──────────────────────────
+        json!({
+            "name": "cortex_code_explorer",
+            "description": "Map an unfamiliar repo, inspect workspace topology, deep-slice relevant files, or emit a signatures-only skeleton. Start with workspace_topology or map_overview for orientation; use deep_slice when you need bodies.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["workspace_topology", "map_overview", "deep_slice", "skeleton"], "description": "workspace_topology: low-token workspace summary. map_overview: symbol map of one or more dirs. deep_slice: token-budgeted XML with bodies. skeleton: signatures-only YAML." },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root on the remote machine." },
+                    "target_dirs": { "type": "array", "items": { "type": "string" }, "description": "(map_overview, skeleton) One or more directories to analyze." },
+                    "target_dir": { "type": "string", "description": "Deprecated singular form of target_dirs." },
+                    "search_filter": { "type": "string", "description": "(map_overview) Case-insensitive substring filter." },
+                    "max_chars": { "type": "integer", "description": "Max output chars. Default 8000." },
+                    "ignore_gitignore": { "type": "boolean", "description": "(map_overview) Include git-ignored files." },
+                    "exclude": { "type": "array", "items": { "type": "string" }, "description": "Directory names to skip." },
+                    "target": { "type": "string", "description": "(deep_slice) Relative path to file or directory." },
+                    "budget_tokens": { "type": "integer", "description": "(deep_slice) Token budget. Default 32000." },
+                    "skeleton_only": { "type": "boolean", "description": "(deep_slice) Strip function bodies, return signatures only." },
+                    "query": { "type": "string", "description": "(deep_slice) Semantic query for vector-ranked file selection." },
+                    "single_file": { "type": "boolean", "description": "(deep_slice) Return only the exact target file." },
+                    "only_dirs": { "type": "array", "items": { "type": "string" }, "description": "(deep_slice) Restrict semantic search to these dirs." },
+                    "max_files": { "type": "integer", "description": "(skeleton) Max source files to include." },
+                    "extensions": { "type": "array", "items": { "type": "string" }, "description": "(skeleton) File extensions to include (e.g. ['rs','ts'])." }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "cortex_symbol_analyzer",
+            "description": "Exact symbol analysis: read source, find usages, find implementations, blast radius, and propagation checklist. Use when you know the symbol name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["read_source", "find_usages", "find_implementations", "blast_radius", "propagation_checklist"], "description": "read_source: read symbol body. find_usages: scan for callsites. find_implementations: locate trait/interface impls. blast_radius: change impact before rename/delete. propagation_checklist: shared type update plan." },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root on the remote machine." },
+                    "symbol_name": { "type": "string", "description": "Target symbol name (exact, no regex)." },
+                    "path": { "type": "string", "description": "(read_source) Source file path. Required." },
+                    "symbol_names": { "type": "array", "items": { "type": "string" }, "description": "(read_source) Batch: extract multiple symbols from path." },
+                    "target_dir": { "type": "string", "description": "Scope directory ('.' = whole repo). Required for find_usages/blast_radius." },
+                    "skeleton_only": { "type": "boolean", "description": "(read_source) Return signatures only." },
+                    "max_chars": { "type": "integer", "description": "Max output chars. Default 8000." },
+                    "aliases": { "type": "array", "items": { "type": "string" }, "description": "(propagation_checklist) Alternative names across language boundaries." },
+                    "only_dir": { "type": "string", "description": "(propagation_checklist) Restrict scan to this subdir." }
+                },
+                "required": ["action"]
+            }
+        }),
+        // ── Code Intelligence: ACT mutating tools ───────────────────────────
+        json!({
+            "name": "cortex_act_edit_ast",
+            "description": "Edit Rust, TypeScript, or Python by symbol name instead of line number. Replaces or deletes whole symbols such as functions, structs, classes, or methods.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Absolute path to the source file on the remote machine." },
+                    "edits": {
+                        "type": "array",
+                        "description": "Edits to apply.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "Symbol name or 'kind:name' (e.g. 'login' or 'function:login')." },
+                                "action": { "type": "string", "enum": ["replace", "delete"] },
+                                "code":   { "type": "string", "description": "Full replacement source (required for replace)." }
+                            },
+                            "required": ["target", "action"]
+                        }
+                    },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root. Used to resolve workspace-relative paths." }
+                },
+                "required": ["file", "edits"]
+            }
+        }),
+        json!({
+            "name": "cortex_act_edit_data_graph",
+            "description": "Structural JSON and YAML edits via JSONPath-like targets. Preserves surrounding formatting/comments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Absolute path to the JSON or YAML file." },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "JSONPath-like target (e.g. '$.key[0].nested')." },
+                                "action": { "type": "string", "enum": ["set", "delete", "replace"] },
+                                "value":  { "type": "string", "description": "New value (required for set/replace)." }
+                            },
+                            "required": ["target", "action"]
+                        }
+                    },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root." }
+                },
+                "required": ["file", "edits"]
+            }
+        }),
+        json!({
+            "name": "cortex_act_edit_markup",
+            "description": "Structural Markdown, HTML, and XML edits by section or node target.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Absolute path to the markup file." },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "Type:Value target (e.g. 'heading:Setup', 'tag:div', 'id:app')." },
+                                "action": { "type": "string", "enum": ["replace", "delete", "insert_before", "insert_after"] },
+                                "code":   { "type": "string", "description": "Content to insert or replace with." }
+                            },
+                            "required": ["target", "action"]
+                        }
+                    },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root." }
+                },
+                "required": ["file", "edits"]
+            }
+        }),
+        json!({
+            "name": "cortex_act_shell_exec",
+            "description": "Run a bounded shell command synchronously on the remote machine with optional compiler diagnostics. For long-running processes use cortex_remote_spawn_background instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command":         { "type": "string",  "description": "Shell command to run." },
+                    "cwd":             { "type": "string",  "description": "Absolute working directory on the remote machine." },
+                    "timeout_secs":    { "type": "integer", "description": "Hard timeout in seconds. Default 30.", "default": 30 },
+                    "run_diagnostics": { "type": "boolean", "description": "When true, auto-detect manifest and run the correct compiler check (cargo/tsc/etc). Ignores command.", "default": false },
+                    "problem_matcher": { "type": "string",  "description": "Named error extractor (e.g. 'cargo', 'tsc'). Returns structured JSON on failure." },
+                    "repoPath":        { "type": "string",  "description": "Absolute path to the project root." }
+                }
+            }
+        }),
+        json!({
+            "name": "cortex_fs_manage",
+            "description": "Write, patch, create, delete, rename, move, or copy files and directories on the remote machine.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action":   { "type": "string", "enum": ["write", "patch", "mkdir", "delete", "rename", "move", "copy"], "description": "Operation to perform." },
+                    "paths":    { "type": "array", "items": { "type": "string" }, "description": "Absolute paths. For write/patch use paths[0]. For rename/move/copy use paths[0]=source, paths[1]=destination. For delete/mkdir pass multiple paths." },
+                    "content":  { "type": "string", "description": "File content (required for write)." },
+                    "type":     { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value format (required for patch)." },
+                    "target":   { "type": "string", "description": "Key name to modify (required for patch)." },
+                    "value":    { "description": "New value (required for patch action=set)." },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root." }
+                },
+                "required": ["action"]
+            }
+        }),
     ]
 }
 
@@ -309,6 +463,15 @@ pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
         "cortex_remote_fs_write"           => fs_write(arguments).await,
         "cortex_remote_capture_sequence"   => capture_sequence(arguments).await,
         "cortex_remote_get_profile"        => get_profile(arguments).await,
+        // ── Code Intelligence: routed to embedded AST / ACT engines ────────
+        "cortex_code_explorer"
+        | "cortex_symbol_analyzer"
+        | "cortex_chronos" => ast_tool_call(name, arguments).await,
+        "cortex_act_edit_ast"
+        | "cortex_act_edit_data_graph"
+        | "cortex_act_edit_markup"
+        | "cortex_act_shell_exec"
+        | "cortex_fs_manage" => act_tool_call(name, arguments).await,
         other => bail!("Unknown tool: {other}"),
     }
 }
@@ -1029,6 +1192,68 @@ async fn fs_write(arguments: &Value) -> Result<Vec<Value>> {
 // ── Key parsing helper ────────────────────────────────────────────────────────
 
 /// Converts a human-readable key name into an [`enigo::Key`] variant.
+// ── Code Intelligence dispatchers ───────────────────────────────────────────
+
+/// Dispatches to the embedded cortex-ast engine.
+/// A fresh, cheap `ServerState` (two `Vec<PathBuf>` fields) is created per call.
+async fn ast_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
+    let name_owned = name.to_string();
+    let args = arguments.clone();
+    let rpc = tokio::task::spawn_blocking(move || {
+        let mut state = AstState::default();
+        // Seed workspace root from repoPath or target_dir; otherwise the
+        // ServerState heuristics (env vars, find-up) handle the rest.
+        let init = match (
+            args.get("repoPath").and_then(|v| v.as_str()),
+            args.get("target_dir").and_then(|v| v.as_str()),
+        ) {
+            (Some(r), _) | (_, Some(r)) => json!({ "rootUri": r }),
+            _ => json!({}),
+        };
+        state.capture_init_root(&init);
+        state.tool_call(Value::Null, &json!({ "name": name_owned, "arguments": args }))
+    })
+    .await?;
+
+    let content = rpc
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    if content.is_empty() {
+        Ok(text_item("(no output)"))
+    } else {
+        Ok(content)
+    }
+}
+
+/// Dispatches to the embedded cortex-act engine (`execute_single` is synchronous).
+async fn act_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
+    let name_owned = name.to_string();
+    let args = arguments.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let root = args
+            .get("repoPath")
+            .and_then(|v| v.as_str())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let ws_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace")
+            .to_string();
+        cortex_act::act::dispatch::execute_single(&name_owned, &args, &[root], &[ws_name])
+    })
+    .await?;
+    match outcome {
+        Ok(text) => Ok(text_item(text)),
+        Err(e) => bail!(e),
+    }
+}
+
 fn parse_key(name: &str) -> anyhow::Result<enigo::Key> {
     use enigo::Key;
     let k = match name {
