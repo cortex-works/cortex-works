@@ -97,6 +97,50 @@ pub static NODE_REGISTRY: LazyLock<DashMap<String, RemoteNode>> = LazyLock::new(
 pub static PENDING_REQUESTS: LazyLock<DashMap<String, std::sync::mpsc::Sender<String>>> =
     LazyLock::new(DashMap::new);
 
+// ── Phase 34: Distributed Cron Engine — Job Registry ─────────────────────────
+
+/// Metadata for a single recurring scheduled task.
+pub struct JobInfo {
+    /// Unique job identifier (UUID v4).
+    pub id: String,
+    /// The cron expression that drives the schedule (5-field or 6-field with seconds).
+    pub cron_expr: String,
+    /// Hostname of the target node in `NODE_REGISTRY`.
+    pub target_node: String,
+    /// Remote tool name to invoke on each tick.
+    pub tool_name: String,
+    /// Arguments forwarded to the remote tool unchanged on every invocation.
+    pub args: serde_json::Value,
+}
+
+/// Global registry of active scheduled jobs, keyed by job ID (UUID string).
+///
+/// Entries are inserted when a job is registered and removed when its
+/// per-job sleep-loop task exits (cron exhausted or job removed externally).
+pub static SCHEDULED_JOBS: LazyLock<DashMap<String, JobInfo>> = LazyLock::new(DashMap::new);
+
+/// Inbound channel: the synchronous MCP dispatch thread sends `JobInfo` values
+/// here; the fleet tokio runtime receives them and spawns per-job loop tasks.
+static SCHEDULER_TX: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<JobInfo>> =
+    std::sync::OnceLock::new();
+
+/// Register a new scheduled job from a non-async context (e.g. the sync MCP
+/// main thread). The job is forwarded to the fleet runtime via an unbounded
+/// channel where it is stored in `SCHEDULED_JOBS` and a sleep-loop task is
+/// spawned.
+///
+/// # Errors
+/// Returns `Err` if the scheduler was never initialized or the channel closed.
+pub fn register_scheduled_job(info: JobInfo) -> Result<(), String> {
+    SCHEDULER_TX
+        .get()
+        .ok_or_else(|| {
+            "Fleet scheduler not yet initialized — fleet runtime may not be ready".to_string()
+        })?
+        .send(info)
+        .map_err(|_| "Fleet scheduler channel closed".to_string())
+}
+
 // ── Mirror Mesh registry ──────────────────────────────────────────────────────
 
 /// A mirror link: maps a local workspace root to a remote fleet node.
@@ -564,6 +608,177 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+// ── Phase 34: Distributed Cron Engine — Scheduler ──────────────────────────
+
+/// Validate a cron expression string without scheduling anything.
+///
+/// Accepts standard 5-field Unix cron (`min hr dom mon dow`) as well as
+/// 6-field with a leading seconds field (`sec min hr dom mon dow`).
+/// Returns `Ok(())` on success or a descriptive `Err` string.
+pub fn validate_cron_expr(expr: &str) -> Result<(), String> {
+    use std::str::FromStr;
+    cron::Schedule::from_str(&normalize_cron_expr(expr))
+        .map(|_| ())
+        .map_err(|e| format!("invalid cron expression '{expr}': {e}"))
+}
+
+/// Normalise a potentially 5-field Unix cron expression to the 6-field
+/// (seconds + 5-field) format expected by the `cron` crate.
+fn normalize_cron_expr(expr: &str) -> String {
+    if expr.split_whitespace().count() == 5 {
+        format!("0 {expr}")
+    } else {
+        expr.to_string()
+    }
+}
+
+/// Initialize the fleet cron scheduler inside a tokio async context.
+///
+/// Creates the job-registration channel, stores the sender in `SCHEDULER_TX`,
+/// and spawns the dispatcher task that receives new `JobInfo` values and
+/// starts per-job async sleep-loop tasks.
+///
+/// **Must be called from within a tokio async context** (inside the fleet
+/// thread's `block_on` closure).
+pub fn init_scheduler() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<JobInfo>();
+    let _ = SCHEDULER_TX.set(tx);
+
+    tokio::spawn(async move {
+        while let Some(info) = rx.recv().await {
+            let id          = info.id.clone();
+            let cron_expr   = info.cron_expr.clone();
+            let target_node = info.target_node.clone();
+            let tool_name   = info.tool_name.clone();
+            let args        = info.args.clone();
+            SCHEDULED_JOBS.insert(id.clone(), info);
+            tokio::spawn(run_job_loop(id, cron_expr, target_node, tool_name, args));
+        }
+    });
+
+    tracing::info!(
+        target: "cortex_fleet",
+        "Fleet cron scheduler initialized"
+    );
+}
+
+/// Per-job async sleep loop.
+///
+/// Wakes at each cron-expression tick, fires the job on the target node in
+/// a background OS thread (so the tokio executor is never blocked by the
+/// synchronous WebSocket channel operations), then sleeps until the next tick.
+///
+/// Exits when the job is removed from `SCHEDULED_JOBS` or the schedule is
+/// exhausted.
+async fn run_job_loop(
+    id: String,
+    cron_expr: String,
+    target_node: String,
+    tool_name: String,
+    args: serde_json::Value,
+) {
+    use std::str::FromStr;
+
+    let schedule = match cron::Schedule::from_str(&normalize_cron_expr(&cron_expr)) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(
+                target: "cortex_fleet",
+                job_id = %id,
+                expr   = %cron_expr,
+                "cron loop startup: invalid expression — {e}"
+            );
+            SCHEDULED_JOBS.remove(&id);
+            return;
+        }
+    };
+
+    loop {
+        let now  = chrono::Utc::now();
+        let Some(next_fire) = schedule.upcoming(chrono::Utc).next() else {
+            tracing::info!(target: "cortex_fleet", job_id = %id, "cron schedule exhausted");
+            break;
+        };
+
+        let wait = (next_fire - now)
+            .to_std()
+            .unwrap_or(std::time::Duration::ZERO);
+        tokio::time::sleep(wait).await;
+
+        // Bail if the job was removed while we were sleeping.
+        if !SCHEDULED_JOBS.contains_key(&id) {
+            break;
+        }
+
+        tracing::info!(
+            target: "cortex_fleet",
+            job_id      = %id,
+            target_node = %target_node,
+            tool        = %tool_name,
+            "scheduled job firing"
+        );
+
+        fire_scheduled_job(id.clone(), target_node.clone(), tool_name.clone(), args.clone());
+    }
+
+    SCHEDULED_JOBS.remove(&id);
+    tracing::info!(target: "cortex_fleet", job_id = %id, "scheduled job loop ended");
+}
+
+/// Dispatch a single cron-job invocation to a remote node in a background OS
+/// thread so the tokio executor is never blocked.
+fn fire_scheduled_job(
+    job_id: String,
+    target_node: String,
+    tool_name: String,
+    args: serde_json::Value,
+) {
+    std::thread::spawn(move || {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id":      request_id,
+            "method":  "tools/call",
+            "params":  { "name": &tool_name, "arguments": &args }
+        });
+        let payload_str = match serde_json::to_string(&payload) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(
+                    target: "cortex_fleet",
+                    job_id = %job_id,
+                    "scheduled job: failed to serialise payload: {e}"
+                );
+                return;
+            }
+        };
+        match send_to_node(&target_node, &request_id, &payload_str) {
+            Err(e) => tracing::warn!(
+                target: "cortex_fleet",
+                job_id      = %job_id,
+                target_node = %target_node,
+                "scheduled job dispatch failed: {e}"
+            ),
+            Ok(rx) => match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+                Ok(resp) => tracing::info!(
+                    target: "cortex_fleet",
+                    job_id      = %job_id,
+                    target_node = %target_node,
+                    tool        = %tool_name,
+                    response    = %resp,
+                    "scheduled job completed"
+                ),
+                Err(e) => tracing::warn!(
+                    target: "cortex_fleet",
+                    job_id      = %job_id,
+                    target_node = %target_node,
+                    "scheduled job response error: {e}"
+                ),
+            },
+        }
+    });
 }
 
 // ── Phase 32: Fleet Health Monitor & Alerting Engine ───────────────────────

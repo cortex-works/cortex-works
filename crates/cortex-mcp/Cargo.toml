@@ -65,4 +65,10 @@ cortex-mesh = { path = "../cortex-mesh" }
 # Package = "cortex-db"   →  project_store + memory_store used directly in main.rs
 cortex-db   = { path = "../cortex-db" }
 
+# ── Phase 34: Distributed Cron Engine ─────────────────────────────────────────
+# `cron`   — parse / validate cron expressions; yields next-fire chrono::DateTime.
+# `chrono` — datetime arithmetic for sleep-until-next-tick calculation.
+cron   = "0.12"
+chrono = { version = "0.4", features = ["clock"] }
+
 

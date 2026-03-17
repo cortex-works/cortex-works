@@ -49,6 +49,9 @@ pub fn fleet_handler(
         "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
         "cortex_fleet_wormhole" => fleet_wormhole(args),
         "cortex_fleet_network_map" => fleet_network_map(),
+        // Phase 34: Distributed Cron Engine
+        "cortex_fleet_schedule_task" => schedule_task(args),
+        "cortex_fleet_list_schedules" => list_schedules(),
         _ => Err(format!("unknown fleet tool: {name}")),
     }
 }
@@ -392,10 +395,6 @@ fn fleet_broadcast(args: &Value) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-// ── Schemas ───────────────────────────────────────────────────────────────────
-
-// ── cortex_fleet_link_mirror ─────────────────────────────────────────────────
-
 fn link_mirror_tool(args: &Value) -> Result<String, String> {
     let local_path = args["local_path"]
         .as_str()
@@ -676,6 +675,75 @@ fn parse_read_chunk_response(raw: &str) -> Result<(String, u64, bool), String> {
     Ok((b64.to_string(), next_offset, eof))
 }
 
+// ── Phase 34: Distributed Cron Engine ─────────────────────────────────────────
+
+/// Schedule a recurring cron task on a specific fleet node.
+fn schedule_task(args: &Value) -> Result<String, String> {
+    let cron_expr = args["cron_expr"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'cron_expr' is required")?;
+    let target_node = args["target_node"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'target_node' is required")?;
+    let tool_name = args["tool_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'tool_name' is required")?;
+    let job_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
+
+    // Validate the cron expression before registering anything.
+    fleet::validate_cron_expr(cron_expr)?;
+
+    let job_id = uuid::Uuid::new_v4().to_string();
+
+    fleet::register_scheduled_job(fleet::JobInfo {
+        id:          job_id.clone(),
+        cron_expr:   cron_expr.to_string(),
+        target_node: target_node.to_string(),
+        tool_name:   tool_name.to_string(),
+        args:        job_args,
+    })?;
+
+    tracing::info!(
+        target:      "cortex_fleet",
+        job_id       = %job_id,
+        cron_expr    = %cron_expr,
+        target_node  = %target_node,
+        tool_name    = %tool_name,
+        "Scheduled new cron task"
+    );
+
+    serde_json::to_string_pretty(&json!({
+        "job_id":      job_id,
+        "cron_expr":   cron_expr,
+        "target_node": target_node,
+        "tool_name":   tool_name,
+        "status":      "scheduled",
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// List all currently active scheduled jobs.
+fn list_schedules() -> Result<String, String> {
+    let jobs: Vec<serde_json::Value> = fleet::SCHEDULED_JOBS
+        .iter()
+        .map(|e| {
+            json!({
+                "job_id":      e.id,
+                "cron_expr":   e.cron_expr,
+                "target_node": e.target_node,
+                "tool_name":   e.tool_name,
+                "args":        e.args,
+            })
+        })
+        .collect();
+
+    serde_json::to_string_pretty(&json!({ "count": jobs.len(), "jobs": jobs }))
+        .map_err(|e| e.to_string())
+}
+
 /// All fleet tool schemas, returned by `tools/list`.
 pub fn register_tools() -> Vec<CortexTool> {
     vec![
@@ -921,6 +989,62 @@ Parent directories are created automatically if they do not exist."
             handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
             is_mutation: true,
+        },
+        // ── Phase 34: cortex_fleet_schedule_task ────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_schedule_task".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_schedule_task",
+                "description": "Schedule a recurring cron task to run a tool on a specific remote fleet node. \
+The task fires on the cron schedule until the process restarts or the job is removed. \
+Use standard 5-field Unix cron syntax (min hr dom mon dow) or 6-field with leading seconds. \
+Examples: '*/5 * * * *' (every 5 minutes), '0 2 * * *' (daily at 02:00 UTC). \
+Returns the generated job_id which can be used to identify the job in cortex_fleet_list_schedules.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cron_expr": {
+                            "type": "string",
+                            "description": "Cron expression defining the schedule. 5-field Unix format: 'min hr dom mon dow', \
+or 6-field with leading seconds: 'sec min hr dom mon dow'. Special values (* /n) supported."
+                        },
+                        "target_node": {
+                            "type": "string",
+                            "description": "Hostname of the fleet node that will execute the tool on each tick (from cortex_fleet_list_nodes)."
+                        },
+                        "tool_name": {
+                            "type": "string",
+                            "description": "The remote tool to invoke on each cron tick, e.g. 'cortex_act_shell_exec'."
+                        },
+                        "args": {
+                            "type": "object",
+                            "description": "Arguments forwarded to the tool unchanged on every invocation.",
+                            "default": {}
+                        }
+                    },
+                    "required": ["cron_expr", "target_node", "tool_name"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
+        },
+        // ── Phase 34: cortex_fleet_list_schedules ───────────────────────────
+        CortexTool {
+            name: "cortex_fleet_list_schedules".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_list_schedules",
+                "description": "List all currently active scheduled cron jobs in the fleet. \
+Returns each job's id, cron expression, target node, tool name, and arguments.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: false,
         },
     ]
 }

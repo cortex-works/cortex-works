@@ -156,6 +156,9 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
                     // Phase 32: start the watchdog before accepting connections
                     // so the timer baseline is established on day 0.
                     fleet::spawn_health_watchdog();
+                    // Phase 34: initialize the distributed cron scheduler so
+                    // that schedule_task registrations can be dispatched.
+                    fleet::init_scheduler();
                     if let Err(e) = fleet::run_fleet_server().await {
                         tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
                     }
