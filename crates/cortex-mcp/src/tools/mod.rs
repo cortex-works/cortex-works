@@ -318,8 +318,8 @@ const AUTO_INGEST_TOOLS: &[&str] = &["cortex_act_shell_exec", "cortex_act_edit_a
 /// Fire-and-forget background memory ingestion.
 ///
 /// When a high-value tool succeeds, builds a concise memory fragment and stores
-/// it via [`crate::memory::memory()`] on a background OS thread so the MCP
-/// response is never blocked.  Failures are logged as warnings and discarded.
+/// it via [`crate::memory::memory()`] on `crate::GLOBAL_RUNTIME` so the MCP
+/// response is never blocked. Failures are logged as warnings and discarded.
 fn maybe_ingest_memory(name: &str, args: &Value, result: &Result<String, String>) {
     let output = match result {
         Ok(o) => o,
@@ -347,11 +347,11 @@ fn maybe_ingest_memory(name: &str, args: &Value, result: &Result<String, String>
 
     let key = uuid::Uuid::new_v4().to_string();
     let tool_name = name.to_string();
+    let mem = crate::memory::memory();
+    let tags = vec!["auto-ingested".to_string(), tool_name.clone()];
 
-    std::thread::spawn(move || {
-        let mem = crate::memory::memory();
-        let tags = vec!["auto-ingested".to_string(), tool_name.clone()];
-        match mem.set(&key, &fragment, &tags) {
+    crate::GLOBAL_RUNTIME.spawn(async move {
+        match mem.set_async(&key, &fragment, &tags).await {
             Ok(()) => tracing::debug!(
                 target: "cortex_memory",
                 key = %key,
