@@ -23,9 +23,7 @@ struct InferenceSettings {
 }
 
 pub fn delegate(req: DelegateRequest<'_>) -> Result<String, String> {
-    let rt = tokio::runtime::Runtime::new()
-        .map_err(|e| format!("swarm: failed to create tokio runtime: {e}"))?;
-    rt.block_on(delegate_async(req))
+    crate::GLOBAL_RUNTIME.block_on(delegate_async(req))
 }
 
 async fn delegate_async(req: DelegateRequest<'_>) -> Result<String, String> {

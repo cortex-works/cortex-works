@@ -5,19 +5,21 @@
 //!
 //! ## Runtime design (avoiding the async trap)
 //!
-//! | Thread       | Role                                          |
-//! |--------------|-----------------------------------------------|
-//! | **main**     | Synchronous `std::io` readline MCP loop.      |
-//! | **sync**     | Dedicated tokio runtime for `cortex_sync`     |
-//!                  daemon (file watchers + axum HTTP API).        |
+//! | Thread / Static   | Role                                                         |
+//! |-------------------|--------------------------------------------------------------|
+//! | **main**          | Synchronous `std::io` readline MCP loop.                     |
+//! | **GLOBAL_RUNTIME**| Shared multi-thread tokio runtime for per-tool async bridges.|
+//! | **sync thread**   | Dedicated tokio runtime for `cortex_sync` daemon.            |
+//! | **fleet thread**  | Dedicated tokio runtime for fleet WebSocket + REST server.   |
 //!
 //! The MCP loop itself is **fully synchronous** (`std::io::BufRead`) — no
-//! tokio context on the main thread.  This means `cortex_act` and
-//! `cortex_mesh` dispatch functions (which are also synchronous) can never
-//! accidentally block a tokio executor.
+//! tokio context on the main thread.  Per-tool async bridges (swarm HTTP,
+//! vector-memory LanceDB + model2vec) use `GLOBAL_RUNTIME.block_on(...)`,
+//! a single shared runtime that amortises thread-pool startup cost across
+//! all tool calls instead of allocating a new runtime per invocation.
 //!
-//! `cortex_sync::run_daemon` runs in a *separate* thread that owns its own
-//! `tokio::Runtime`, guaranteeing the two systems never interfere.
+//! The cortex-sync and fleet runtimes are **intentionally separate**: they
+//! are long-running services that must not contend with tool-call traffic.
 //!
 //! ## Highlander Pattern (Leader Election)
 //! Only **one** `cortex-mcp` instance hosts the live `cortex-sync` daemon
@@ -43,10 +45,28 @@ use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 use std::sync::{
     Arc,
+    LazyLock,
     atomic::{AtomicBool, Ordering},
 };
 
 use tracing_subscriber::{EnvFilter, fmt};
+
+/// Shared multi-thread Tokio runtime for all per-tool-call async bridging.
+///
+/// Intentionally separate from the dedicated runtimes owned by:
+/// - the `cortex-sync` daemon thread (long-running file watchers + axum API)
+/// - the fleet-commander thread (long-running WebSocket + REST server)
+///
+/// Those services need isolation guarantees. `GLOBAL_RUNTIME` is for
+/// short-lived, latency-sensitive operations like swarm delegation and
+/// vector-memory queries — amortising runtime initialisation across all calls.
+pub static GLOBAL_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .thread_name("cortex-mcp-rt")
+        .enable_all()
+        .build()
+        .expect("Failed to initialize global cortex-mcp tokio runtime")
+});
 
 fn main() -> anyhow::Result<()> {
     if std::env::var("CORTEX_WORKER_MODE").ok().as_deref() != Some("1") {

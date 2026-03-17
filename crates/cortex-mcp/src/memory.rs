@@ -382,16 +382,20 @@ fn esc(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Bridge from synchronous tool handlers (MCP main thread, no tokio context)
+/// to async LanceDB / model2vec operations.
+///
+/// * If called from **within** a tokio context (e.g. fleet thread) — use
+///   `block_in_place` so the current worker yields correctly.
+/// * If called from **outside** any runtime (MCP main thread, auto-ingestion
+///   background threads) — delegate to `crate::GLOBAL_RUNTIME` instead of
+///   spinning up a fresh current-thread runtime on each call.
 fn run_sync<F, T>(f: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => tokio::task::block_in_place(|| handle.block_on(f)),
-        Err(_) => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("cortex-memory: failed to build Tokio runtime")
-            .block_on(f),
+        Err(_) => crate::GLOBAL_RUNTIME.block_on(f),
     }
 }
