@@ -436,8 +436,8 @@ pub fn os_take_screenshot(args: &Value) -> Result<String, String> {
     );
 
     let content = json!([
-        {{ "type": "image", "data": encoded, "mimeType": "image/jpeg" }},
-        {{ "type": "text",  "text": summary }}
+        { "type": "image", "data": encoded, "mimeType": "image/jpeg" },
+        { "type": "text",  "text": summary }
     ]);
     serde_json::to_string(&content).map_err(|e| format!("JSON encode failed: {e}"))
 }

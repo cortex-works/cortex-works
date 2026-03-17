@@ -48,15 +48,6 @@ fn get_registry() -> &'static (HashMap<String, CortexTool>, Vec<String>) {
 
 // ── Handler shims (stateless; capture no state) ───────────────────────────────
 
-fn scout_handler(
-    name: &str,
-    args: &Value,
-    _workspace_roots: &[PathBuf],
-    _workspace_names: &[String],
-) -> Result<String, String> {
-    cortex_scout::scout::dispatch(name, args).map_err(|e| e.to_string())
-}
-
 fn compressor_handler(
     _name: &str,
     args: &Value,
@@ -114,26 +105,7 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
         map.insert(tool.name.clone(), tool);
     }
 
-    // ── Scout tools (external crate — cannot add register_tools() there) ──
-    for schema in cortex_scout::scout::tools() {
-        let name = schema["name"].as_str().unwrap_or("").to_string();
-        if name.is_empty() {
-            continue;
-        }
-        order.push(name.clone());
-        map.insert(
-            name.clone(),
-            CortexTool {
-                name,
-                schema,
-                handler: ToolHandler::Sync(scout_handler),
-                is_rules_reader: false,
-                is_mutation: false,
-            },
-        );
-    }
-
-    // NOTE: Obsolete compat shims removed.
+    // NOTE: cortex-scout decoupled into standalone project — no scout tools here.
 
     // ── Fleet Commander tools ────────────────────────────────────────────
     for tool in fleet::register_tools() {

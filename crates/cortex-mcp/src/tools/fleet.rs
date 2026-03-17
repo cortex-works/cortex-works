@@ -46,6 +46,7 @@ pub fn fleet_handler(
         "cortex_fleet_broadcast" => fleet_broadcast(args),
         "cortex_fleet_link_mirror" => link_mirror_tool(args),
         "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
+        "cortex_fleet_wormhole" => fleet_wormhole(args),
         _ => Err(format!("unknown fleet tool: {name}")),
     }
 }
@@ -392,6 +393,254 @@ fn unlink_mirror_tool(args: &Value) -> Result<String, String> {
     Ok(fleet::unlink_mirror(local_path))
 }
 
+// ── cortex_fleet_wormhole ─────────────────────────────────────────────────────
+
+/// Chunk size used by the relay loop: 512 KiB balances latency vs. overhead.
+const WORMHOLE_CHUNK_BYTES: u64 = 512 * 1024;
+/// Per-chunk timeout when waiting for a remote read/write acknowledgement.
+const WORMHOLE_CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn fleet_wormhole(args: &Value) -> Result<String, String> {
+    let source_node = args["source_node"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'source_node' is required")?;
+    let source_path = args["source_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'source_path' is required")?;
+    let target_node = args["target_node"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'target_node' is required")?;
+    let target_path = args["target_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'target_path' is required")?;
+
+    // Validate both nodes are currently connected before touching anything.
+    if !fleet::NODE_REGISTRY.contains_key(source_node) {
+        return Err(format!(
+            "source node '{source_node}' is not currently connected \
+             — run cortex_fleet_list_nodes to see available nodes"
+        ));
+    }
+    if !fleet::NODE_REGISTRY.contains_key(target_node) {
+        return Err(format!(
+            "target node '{target_node}' is not currently connected \
+             — run cortex_fleet_list_nodes to see available nodes"
+        ));
+    }
+
+    // Clone all strings before moving into the background thread.
+    let src_node  = source_node.to_string();
+    let src_path  = source_path.to_string();
+    let tgt_node  = target_node.to_string();
+    let tgt_path  = target_path.to_string();
+
+    std::thread::spawn(move || {
+        wormhole_relay_loop(&src_node, &src_path, &tgt_node, &tgt_path);
+    });
+
+    Ok(format!(
+        "Wormhole transfer initiated in the background \
+         from '{source_node}:{source_path}' to '{target_node}:{target_path}'."
+    ))
+}
+
+/// Background relay loop — reads chunks from `source_node` and streams each
+/// one directly to `target_node` without ever touching the LLM context window.
+///
+/// Called inside a plain `std::thread` so `blocking_send` on tokio channels is
+/// permitted (tokio docs: blocking_send panics only inside async tasks).
+fn wormhole_relay_loop(
+    source_node: &str,
+    source_path: &str,
+    target_node: &str,
+    target_path: &str,
+) {
+    let mut offset: u64 = 0;
+    let mut chunk_index: u64 = 0;
+
+    loop {
+        // ── 1. Read next chunk from source ───────────────────────────────────
+        let read_id = uuid::Uuid::new_v4().to_string();
+        let read_payload = json!({
+            "jsonrpc": "2.0",
+            "id":      read_id,
+            "method":  "tools/call",
+            "params": {
+                "name": "cortex_remote_fs_read_chunk",
+                "arguments": {
+                    "path":       source_path,
+                    "offset":     offset,
+                    "chunk_size": WORMHOLE_CHUNK_BYTES,
+                }
+            }
+        });
+        let read_str = match serde_json::to_string(&read_payload) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(
+                    source_node, source_path, offset,
+                    "wormhole: failed to serialise read request: {e}"
+                );
+                return;
+            }
+        };
+
+        let read_rx = match fleet::send_to_node(source_node, &read_id, &read_str) {
+            Ok(rx) => rx,
+            Err(e) => {
+                tracing::error!(
+                    source_node, source_path, offset,
+                    "wormhole: send_to_node (read) failed: {e}"
+                );
+                return;
+            }
+        };
+
+        let read_raw = match read_rx.recv_timeout(WORMHOLE_CHUNK_TIMEOUT) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(
+                    source_node, source_path, offset,
+                    "wormhole: timeout/disconnect waiting for read chunk #{chunk_index}: {e}"
+                );
+                fleet::PENDING_REQUESTS.remove(&read_id);
+                return;
+            }
+        };
+
+        let (content_b64, next_offset, eof) =
+            match parse_read_chunk_response(&read_raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(
+                        source_node, source_path, offset,
+                        "wormhole: could not parse read response for chunk #{chunk_index}: {e}"
+                    );
+                    return;
+                }
+            };
+
+        // ── 2. Write chunk to target ─────────────────────────────────────────
+        let write_id = uuid::Uuid::new_v4().to_string();
+        let write_payload = json!({
+            "jsonrpc": "2.0",
+            "id":      write_id,
+            "method":  "tools/call",
+            "params": {
+                "name": "cortex_remote_fs_write_chunk",
+                "arguments": {
+                    "path":           target_path,
+                    "content_base64": content_b64,
+                    // First chunk truncates/creates the file; subsequent chunks append.
+                    "append":         chunk_index > 0,
+                }
+            }
+        });
+        let write_str = match serde_json::to_string(&write_payload) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(
+                    target_node, target_path, offset,
+                    "wormhole: failed to serialise write request for chunk #{chunk_index}: {e}"
+                );
+                return;
+            }
+        };
+
+        let write_rx = match fleet::send_to_node(target_node, &write_id, &write_str) {
+            Ok(rx) => rx,
+            Err(e) => {
+                tracing::error!(
+                    target_node, target_path, offset,
+                    "wormhole: send_to_node (write) failed for chunk #{chunk_index}: {e}"
+                );
+                return;
+            }
+        };
+
+        if let Err(e) = write_rx.recv_timeout(WORMHOLE_CHUNK_TIMEOUT) {
+            tracing::error!(
+                target_node, target_path, offset,
+                "wormhole: timeout/disconnect waiting for write ack for chunk #{chunk_index}: {e}"
+            );
+            fleet::PENDING_REQUESTS.remove(&write_id);
+            return;
+        }
+
+        tracing::debug!(
+            source_node, source_path, target_node, target_path,
+            chunk = chunk_index, offset,
+            "wormhole: chunk relayed"
+        );
+
+        if eof {
+            tracing::info!(
+                source_node, source_path, target_node, target_path,
+                chunks = chunk_index + 1,
+                "wormhole: transfer complete"
+            );
+            return;
+        }
+
+        offset = next_offset;
+        chunk_index += 1;
+    }
+}
+
+/// Extract `(content_base64, next_offset, eof)` from a raw `cortex_remote_fs_read_chunk`
+/// JSON-RPC response frame.
+///
+/// The remote tool wraps its result as:
+/// `{ "result": { "content": [{ "type": "text", "text": "<json>" }] } }`
+/// where the inner JSON contains `content_base64`, `next_offset`, and `eof`.
+fn parse_read_chunk_response(raw: &str) -> Result<(String, u64, bool), String> {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid JSON-RPC frame: {e}"))?;
+
+    if let Some(err) = val.get("error") {
+        return Err(format!("remote RPC error: {err}"));
+    }
+
+    // content[0].text is a pretty-printed JSON string of the chunk metadata.
+    let text = val
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or("response missing /result/content/0/text")?;
+
+    let inner: Value =
+        serde_json::from_str(text).map_err(|e| format!("inner JSON parse failed: {e}"))?;
+
+    // Check whether the remote reported an error via isError.
+    if val
+        .pointer("/result/isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err(format!("remote tool error: {text}"));
+    }
+
+    let b64 = inner
+        .get("content_base64")
+        .and_then(Value::as_str)
+        .ok_or("chunk response missing 'content_base64'")?;
+
+    let next_offset = inner
+        .get("next_offset")
+        .and_then(Value::as_u64)
+        .ok_or("chunk response missing 'next_offset'")?;
+
+    let eof = inner
+        .get("eof")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    Ok((b64.to_string(), next_offset, eof))
+}
+
 /// All fleet tool schemas, returned by `tools/list`.
 pub fn register_tools() -> Vec<CortexTool> {
     vec![
@@ -579,6 +828,45 @@ After this call, mutation tools targeting files under local_path will no longer 
             handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
             is_mutation: false,
+        },
+        // ── cortex_fleet_wormhole ────────────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_wormhole".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_wormhole",
+                "description": "Transfer a file directly from one remote node to another. \
+This bypasses the LLM context completely, saving tokens and allowing large file transfers. \
+The relay runs entirely in the background — this tool returns immediately with a confirmation \
+while the transfer proceeds chunk-by-chunk over the fleet WebSocket connections. \
+Use this to move build artifacts, logs, databases, or any binary across your fleet \
+without hitting token limits.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "source_node": {
+                            "type": "string",
+                            "description": "Hostname of the node where the file currently exists (from cortex_fleet_list_nodes)."
+                        },
+                        "source_path": {
+                            "type": "string",
+                            "description": "Absolute path to the file on the source node."
+                        },
+                        "target_node": {
+                            "type": "string",
+                            "description": "Hostname of the destination node (from cortex_fleet_list_nodes)."
+                        },
+                        "target_path": {
+                            "type": "string",
+                            "description": "Absolute path where the file should be saved on the destination node. \
+Parent directories are created automatically if they do not exist."
+                        }
+                    },
+                    "required": ["source_node", "source_path", "target_node", "target_path"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
         },
     ]
 }
