@@ -900,6 +900,12 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
                     state.status = "FAILED".to_string();
                 }
+                super::os::send_notification(
+                    &format!("Pipeline \"{}\" Failed", pipeline_name),
+                    &format!("Step {} \"{}\" — payload serialisation error",
+                             idx + 1, step.step_name),
+                    true,
+                );
                 return;
             }
         };
@@ -927,6 +933,12 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
                     state.status = "FAILED".to_string();
                 }
+                super::os::send_notification(
+                    &format!("Pipeline \"{}\" Failed", pipeline_name),
+                    &format!("Step {} \"{}\" — could not reach node '{}': {}",
+                             idx + 1, step.step_name, step.target_node, e),
+                    true,
+                );
                 return;
             }
         };
@@ -951,6 +963,11 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                     if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
                         state.status = "FAILED".to_string();
                     }
+                    super::os::send_notification(
+                        &format!("Pipeline \"{}\" Failed", pipeline_name),
+                        &format!("Halted at step {} \"{}\" (isError=true)", idx + 1, step.step_name),
+                        true,
+                    );
                     return;
                 }
 
@@ -975,6 +992,12 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
                     state.status = "FAILED".to_string();
                 }
+                super::os::send_notification(
+                    &format!("Pipeline \"{}\" Failed", pipeline_name),
+                    &format!("Step {} \"{}\" timed out after {}s",
+                             idx + 1, step.step_name, EXECUTE_TIMEOUT.as_secs()),
+                    true,
+                );
                 return;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -989,6 +1012,12 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
                     state.status = "FAILED".to_string();
                 }
+                super::os::send_notification(
+                    &format!("Pipeline \"{}\" Failed", pipeline_name),
+                    &format!("Step {} \"{}\" — node disconnected before responding",
+                             idx + 1, step.step_name),
+                    true,
+                );
                 return;
             }
         }
@@ -1004,6 +1033,11 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
         state.current_step = steps.len();
         state.status = "COMPLETED".to_string();
     }
+    super::os::send_notification(
+        &format!("Pipeline \"{}\" Completed", pipeline_name),
+        &format!("All {} step(s) finished successfully.", steps.len()),
+        false,
+    );
 }
 
 /// All fleet tool schemas, returned by `tools/list`.

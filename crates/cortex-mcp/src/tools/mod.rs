@@ -15,6 +15,7 @@ pub mod act;
 pub mod fleet;
 pub mod memory;
 pub mod mesh;
+pub mod os;
 pub mod registry;
 
 mod compressor;
@@ -116,6 +117,12 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
 
     // ── Memory Core tools (Phase 37) ─────────────────────────────────────
     for tool in memory::register_tools() {
+        order.push(tool.name.clone());
+        map.insert(tool.name.clone(), tool);
+    }
+
+    // ── OS Intercom tools (Phase 38) ─────────────────────────────────────
+    for tool in os::register_tools() {
         order.push(tool.name.clone());
         map.insert(tool.name.clone(), tool);
     }

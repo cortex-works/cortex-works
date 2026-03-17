@@ -2223,6 +2223,7 @@ dependencies = [
  "dashmap",
  "dirs 6.0.0",
  "futures-util",
+ "notify-rust",
  "rusqlite",
  "serde",
  "serde_json",

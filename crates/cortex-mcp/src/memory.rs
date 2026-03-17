@@ -79,9 +79,18 @@ impl CortexMemory {
         let conn = Connection::open(&db_path)
             .map_err(|e| format!("Cannot open memory database at {}: {e}", db_path.display()))?;
 
-        // Enable WAL mode for better concurrent read performance.
-        conn.execute_batch("PRAGMA journal_mode=WAL;")
-            .map_err(|e| format!("Failed to set WAL mode: {e}"))?;
+        // WAL + concurrency tuning.
+        // - WAL mode: readers never block writers; safe for concurrent tool calls.
+        // - synchronous=NORMAL: flush on checkpoint rather than every write —
+        //   dramatically faster while still crash-safe (no data lost on OS crash).
+        // - busy_timeout=5000: wait up to 5 s before returning SQLITE_BUSY so
+        //   bursty parallel tool calls don't immediately error with lock failures.
+        conn.execute_batch(
+            "PRAGMA journal_mode  = WAL;
+             PRAGMA synchronous   = NORMAL;
+             PRAGMA busy_timeout  = 5000;",
+        )
+        .map_err(|e| format!("Failed to apply SQLite performance pragmas: {e}"))?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS memory (

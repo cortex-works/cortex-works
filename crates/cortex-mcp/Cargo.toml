@@ -76,4 +76,7 @@ chrono = { version = "0.4", features = ["clock"] }
 # Use the workspace version (0.32 + bundled) to avoid duplicate libsqlite3-sys.
 rusqlite.workspace = true
 
+# ── Phase 38: OS Intercom — native desktop notifications ─────────────────────
+notify-rust = "4"
+
 
