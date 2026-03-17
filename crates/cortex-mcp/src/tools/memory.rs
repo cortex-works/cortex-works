@@ -8,6 +8,7 @@
 //! | `cortex_memory_delete`  | Remove an entry by key.                             |
 //! | `cortex_memory_list`    | List all stored entries for inspection.             |
 //! | `cortex_memory_semantic_search` | ANN search over value embeddings.          |
+//! | `cortex_context_preflight` | Pull relevant prior context at task start.      |
 
 use std::path::PathBuf;
 
@@ -25,6 +26,7 @@ pub fn memory_handler(
     _workspace_names: &[String],
 ) -> Result<String, String> {
     match name {
+        "cortex_context_preflight" => context_preflight(args),
         "cortex_memory_store"    => store(args),
         "cortex_memory_retrieve" => retrieve(args),
         "cortex_memory_search"   => search(args),
@@ -36,6 +38,49 @@ pub fn memory_handler(
 }
 
 // ── Tool implementations ──────────────────────────────────────────────────────
+
+fn context_preflight(args: &Value) -> Result<String, String> {
+    let current_task = args["current_task"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'current_task' is required and must be a non-empty string")?;
+
+    let mem = memory::memory();
+    let results = mem.semantic_search(current_task, 5)?;
+
+    if results.is_empty() {
+        return Ok("No relevant prior context found. Proceed with standard instructions.".to_string());
+    }
+
+    let rendered = results
+        .iter()
+        .enumerate()
+        .map(|(index, (key, value, distance))| {
+            let tags = mem
+                .get(key)
+                .ok()
+                .flatten()
+                .map(|entry| render_tags(&entry.tags))
+                .unwrap_or_default();
+
+            format!(
+                "{}. {}{}\n   Similarity distance: {:.4}\n   {}",
+                index + 1,
+                key,
+                tags,
+                distance,
+                trim_memory_value(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    Ok(format!(
+        "Found {} relevant memories for the current task:\n\n{}",
+        results.len(),
+        rendered
+    ))
+}
 
 fn store(args: &Value) -> Result<String, String> {
     let key = args["key"]
@@ -159,10 +204,54 @@ fn list() -> Result<String, String> {
         .map_err(|e| format!("Serialisation error: {e}"))
 }
 
+fn render_tags(tags: &[String]) -> String {
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", tags.join(", "))
+    }
+}
+
+fn trim_memory_value(value: &str) -> String {
+    const MAX_CHARS: usize = 280;
+
+    let compact = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let char_count = compact.chars().count();
+
+    if char_count <= MAX_CHARS {
+        compact
+    } else {
+        let truncated: String = compact.chars().take(MAX_CHARS).collect();
+        format!("{}...", truncated.trim_end())
+    }
+}
+
 // ── Schemas ───────────────────────────────────────────────────────────────────
 
 pub fn register_tools() -> Vec<CortexTool> {
     vec![
+        // ── cortex_context_preflight ─────────────────────────────────────
+        CortexTool {
+            name: "cortex_context_preflight".to_string(),
+            schema: json!({
+                "name": "cortex_context_preflight",
+                "description": "ALWAYS CALL THIS TOOL FIRST at the start of a new task or conversation. It retrieves relevant long-term memory, architectural constraints, and recent context for the current workspace based on the user's initial task description.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "current_task": {
+                            "type": "string",
+                            "description": "The user's initial prompt, task description, or current objective so memory retrieval can find semantically relevant prior context."
+                        }
+                    },
+                    "required": ["current_task"]
+                }
+            }),
+            handler:       ToolHandler::Sync(memory_handler),
+            is_mutation:   false,
+            is_rules_reader: false,
+        },
+
         // ── cortex_memory_store ───────────────────────────────────────────
         CortexTool {
             name: "cortex_memory_store".to_string(),
@@ -254,7 +343,7 @@ pub fn register_tools() -> Vec<CortexTool> {
             name: "cortex_memory_semantic_search".to_string(),
             schema: json!({
                 "name": "cortex_memory_semantic_search",
-                "description": "Run semantic search over long-term memory using Ollama embeddings and LanceDB ANN. \
+                "description": "Run semantic search over long-term memory using native model2vec embeddings and LanceDB ANN. \
                     Returns the nearest memory entries by embedding distance, which is useful when the exact key \
                     or tag is unknown but the concept is similar.",
                 "inputSchema": {
