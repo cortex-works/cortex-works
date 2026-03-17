@@ -2,6 +2,7 @@
 //!
 //! | Tool                          | What it does                                             |
 //! |-------------------------------|----------------------------------------------------------|
+//! | `cortex_fleet_network_map`    | Real-time topology + mirror link radar for the fleet.  |
 //! | `cortex_fleet_list_nodes`     | Lists all currently connected remote nodes.            |
 //! | `cortex_fleet_execute`        | Executes a tool on a specific remote node.             |
 //! | `cortex_fleet_batch_execute`  | Runs operations across multiple nodes in one round-trip.|
@@ -47,8 +48,42 @@ pub fn fleet_handler(
         "cortex_fleet_link_mirror" => link_mirror_tool(args),
         "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
         "cortex_fleet_wormhole" => fleet_wormhole(args),
+        "cortex_fleet_network_map" => fleet_network_map(),
         _ => Err(format!("unknown fleet tool: {name}")),
     }
+}
+
+// ── cortex_fleet_network_map ─────────────────────────────────────────────────
+
+fn fleet_network_map() -> Result<String, String> {
+    let nodes: Vec<String> = fleet::NODE_REGISTRY
+        .iter()
+        .map(|e| e.key().clone())
+        .collect();
+
+    let active_mirrors: Vec<Value> = fleet::MIRROR_LINKS
+        .iter()
+        .map(|e| {
+            let mut obj = json!({
+                "local_workspace": e.key().as_str(),
+                "target_node":     e.remote_node.as_str(),
+            });
+            if let Some(rp) = &e.remote_path {
+                obj["target_path"] = Value::String(rp.clone());
+            }
+            obj
+        })
+        .collect();
+
+    let fleet_status = if nodes.is_empty() { "OFFLINE" } else { "ONLINE" };
+
+    serde_json::to_string_pretty(&json!({
+        "fleet_status":        fleet_status,
+        "active_nodes_count":  nodes.len(),
+        "nodes":               nodes,
+        "active_mirrors":      active_mirrors,
+    }))
+    .map_err(|e| e.to_string())
 }
 
 // ── cortex_fleet_list_nodes ───────────────────────────────────────────────────
@@ -644,6 +679,25 @@ fn parse_read_chunk_response(raw: &str) -> Result<(String, u64, bool), String> {
 /// All fleet tool schemas, returned by `tools/list`.
 pub fn register_tools() -> Vec<CortexTool> {
     vec![
+        // ── cortex_fleet_network_map ─────────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_network_map".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_network_map",
+                "description": "Retrieve the real-time topology and telemetry of the entire Cortex Fleet. \
+Returns a list of all currently connected remote nodes, their availability, and any active real-time \
+Mirror Links. Always use this tool to survey the network before executing fleet broadcasts, \
+wormhole transfers, or linking new mirrors.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: false,
+        },
         // ── cortex_fleet_list_nodes ──────────────────────────────────────
         CortexTool {
             name: "cortex_fleet_list_nodes".to_string(),
