@@ -100,6 +100,7 @@ pub static PENDING_REQUESTS: LazyLock<DashMap<String, std::sync::mpsc::Sender<St
 // ── Phase 34: Distributed Cron Engine — Job Registry ─────────────────────────
 
 /// Metadata for a single recurring scheduled task.
+#[derive(serde::Serialize, Clone)]
 pub struct JobInfo {
     /// Unique job identifier (UUID v4).
     pub id: String,
@@ -118,6 +119,33 @@ pub struct JobInfo {
 /// Entries are inserted when a job is registered and removed when its
 /// per-job sleep-loop task exits (cron exhausted or job removed externally).
 pub static SCHEDULED_JOBS: LazyLock<DashMap<String, JobInfo>> = LazyLock::new(DashMap::new);
+
+// ── Phase 36: Pipeline State Tracker ─────────────────────────────────────────
+
+/// Live state snapshot for a running or completed pipeline.
+///
+/// Inserted into `ACTIVE_PIPELINES` when a pipeline is initiated;
+/// updated in-place as each step completes; status set to `"COMPLETED"`
+/// or `"FAILED"` when the background thread finishes.
+#[derive(serde::Serialize, Clone)]
+pub struct PipelineState {
+    /// UUID generated at pipeline invocation time.
+    pub id:           String,
+    /// Human-readable pipeline name from the tool call.
+    pub name:         String,
+    /// Total number of steps in this pipeline.
+    pub total_steps:  usize,
+    /// 0-based index of the step currently executing (or the last one attempted).
+    pub current_step: usize,
+    /// One of `"RUNNING"`, `"COMPLETED"`, or `"FAILED"`.
+    pub status:       String,
+}
+
+/// Global registry of all pipelines that have been started, indexed by
+/// pipeline UUID.  Entries remain after completion so the UI can show
+/// a recent-run history without a separate log.
+pub static ACTIVE_PIPELINES: LazyLock<DashMap<String, PipelineState>> =
+    LazyLock::new(DashMap::new);
 
 /// Inbound channel: the synchronous MCP dispatch thread sends `JobInfo` values
 /// here; the fleet tokio runtime receives them and spawns per-job loop tasks.
@@ -392,6 +420,32 @@ async fn network_map_handler() -> impl IntoResponse {
         })
         .collect();
 
+    let schedules: Vec<serde_json::Value> = SCHEDULED_JOBS
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "job_id":      e.id,
+                "cron_expr":   e.cron_expr,
+                "target_node": e.target_node,
+                "tool_name":   e.tool_name,
+                "args":        e.args,
+            })
+        })
+        .collect();
+
+    let pipelines: Vec<serde_json::Value> = ACTIVE_PIPELINES
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "id":           e.id,
+                "name":         e.name,
+                "total_steps":  e.total_steps,
+                "current_step": e.current_step,
+                "status":       e.status,
+            })
+        })
+        .collect();
+
     let fleet_status = if nodes.is_empty() { "OFFLINE" } else { "ONLINE" };
 
     let body = serde_json::json!({
@@ -399,6 +453,8 @@ async fn network_map_handler() -> impl IntoResponse {
         "active_nodes_count": nodes.len(),
         "nodes":              nodes,
         "active_mirrors":     active_mirrors,
+        "schedules":          schedules,
+        "pipelines":          pipelines,
     });
 
     axum::Json(body)

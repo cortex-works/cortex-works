@@ -17,11 +17,28 @@ interface ActiveMirror {
   target_path?: string;
 }
 
+interface ScheduledJob {
+  job_id: string;
+  cron_expr: string;
+  target_node: string;
+  tool_name: string;
+}
+
+interface ActivePipeline {
+  id: string;
+  name: string;
+  total_steps: number;
+  current_step: number;
+  status: "RUNNING" | "COMPLETED" | "FAILED";
+}
+
 interface FleetNetworkMap {
   fleet_status: "ONLINE" | "OFFLINE";
   active_nodes_count: number;
   nodes: FleetNode[];
   active_mirrors: ActiveMirror[];
+  schedules: ScheduledJob[];
+  pipelines: ActivePipeline[];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -129,6 +146,61 @@ function StatCard({ label, value, sub }: { label: string; value: string | number
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Scheduled Tasks table
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ScheduleRow({ job, index }: { job: ScheduledJob; index: number }) {
+  return (
+    <tr className={["text-[12px]", index % 2 === 0 ? "bg-surface-2" : "bg-surface-1"].join(" ")}>
+      <td className="px-4 py-2.5 font-mono text-zinc-500 text-[11px] max-w-[180px] truncate" title={job.job_id}>
+        {job.job_id.slice(0, 8)}…
+      </td>
+      <td className="px-4 py-2.5 font-medium text-zinc-200 truncate">{job.target_node}</td>
+      <td className="px-4 py-2.5 font-mono text-zinc-300 truncate">{job.tool_name}</td>
+      <td className="px-4 py-2.5 font-mono text-zinc-400 text-[11px]">{job.cron_expr}</td>
+    </tr>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Active Pipelines table
+// ─────────────────────────────────────────────────────────────────────────────
+
+function PipelineStatusBadge({ status }: { status: ActivePipeline["status"] }) {
+  const cfg = {
+    RUNNING:   { dot: "bg-yellow-400 animate-pulse", text: "text-yellow-400", ring: "ring-yellow-500/25", bg: "bg-yellow-500/10" },
+    COMPLETED: { dot: "bg-emerald-500", text: "text-emerald-400", ring: "ring-emerald-500/25", bg: "bg-emerald-500/10" },
+    FAILED:    { dot: "bg-red-500", text: "text-red-400", ring: "ring-red-500/25", bg: "bg-red-500/10" },
+  }[status];
+
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold select-none ring-1 ${cfg.bg} ${cfg.text} ${cfg.ring}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${cfg.dot}`} />
+      {status}
+    </span>
+  );
+}
+
+function PipelineRow({ pipeline, index }: { pipeline: ActivePipeline; index: number }) {
+  const progress = pipeline.status === "COMPLETED"
+    ? `${pipeline.total_steps} / ${pipeline.total_steps}`
+    : `Step ${pipeline.current_step + 1} of ${pipeline.total_steps}`;
+
+  return (
+    <tr className={["text-[12px]", index % 2 === 0 ? "bg-surface-2" : "bg-surface-1"].join(" ")}>
+      <td className="px-4 py-2.5 font-mono text-zinc-500 text-[11px] max-w-[180px] truncate" title={pipeline.id}>
+        {pipeline.id.slice(0, 8)}…
+      </td>
+      <td className="px-4 py-2.5 font-medium text-zinc-200 truncate">{pipeline.name}</td>
+      <td className="px-4 py-2.5">
+        <PipelineStatusBadge status={pipeline.status} />
+      </td>
+      <td className="px-4 py-2.5 text-zinc-400 tabular-nums">{progress}</td>
+    </tr>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // FleetPage
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -232,7 +304,7 @@ export default function FleetPage() {
       </div>
 
       {/* ── Stat cards row ───────────────────────────────────────────────── */}
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-4 gap-3">
         <div className="flex flex-col gap-1 px-5 py-4 rounded-xl border border-border bg-surface-2">
           <span className="text-[11px] font-semibold uppercase tracking-widest text-zinc-600">Fleet Status</span>
           <div className="mt-1">
@@ -245,9 +317,14 @@ export default function FleetPage() {
           sub={isOnline ? "connected to hub" : "no nodes connected"}
         />
         <StatCard
-          label="Mirror Links"
-          value={data.active_mirrors.length}
-          sub={data.active_mirrors.length === 0 ? "no active mirrors" : "real-time AST sync active"}
+          label="Scheduled Jobs"
+          value={data.schedules.length}
+          sub={data.schedules.length === 0 ? "no jobs scheduled" : "cron jobs active"}
+        />
+        <StatCard
+          label="Pipelines"
+          value={data.pipelines.length}
+          sub={data.pipelines.filter(p => p.status === "RUNNING").length + " running"}
         />
       </div>
 
@@ -313,6 +390,74 @@ export default function FleetPage() {
               <tbody>
                 {data.active_mirrors.map((mirror, i) => (
                   <MirrorRow key={mirror.local_workspace} mirror={mirror} index={i} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* ── Scheduled Tasks ──────────────────────────────────────────────── */}
+      <section>
+        <h2 className="text-[13px] font-semibold text-zinc-300 mb-3">
+          Scheduled Tasks
+          <span className="ml-2 text-[11px] text-zinc-600 font-normal">({data.schedules.length})</span>
+        </h2>
+
+        {data.schedules.length === 0 ? (
+          <div className="flex items-center gap-3 px-4 py-3 rounded-lg border border-dashed border-zinc-800 bg-surface-2 text-zinc-600 text-[12px]">
+            No recurring jobs scheduled. Use{" "}
+            <code className="px-1 bg-zinc-800 rounded text-zinc-400 text-[10px]">cortex_fleet_schedule_task</code>
+            {" "}to set up cron-based automation.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border overflow-hidden">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-surface-3">
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Job ID</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Target Node</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Tool</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Cron</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.schedules.map((job, i) => (
+                  <ScheduleRow key={job.job_id} job={job} index={i} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* ── Active Pipelines ─────────────────────────────────────────────── */}
+      <section>
+        <h2 className="text-[13px] font-semibold text-zinc-300 mb-3">
+          Active Pipelines
+          <span className="ml-2 text-[11px] text-zinc-600 font-normal">({data.pipelines.length})</span>
+        </h2>
+
+        {data.pipelines.length === 0 ? (
+          <div className="flex items-center gap-3 px-4 py-3 rounded-lg border border-dashed border-zinc-800 bg-surface-2 text-zinc-600 text-[12px]">
+            No pipelines have been run. Use{" "}
+            <code className="px-1 bg-zinc-800 rounded text-zinc-400 text-[10px]">cortex_fleet_run_pipeline</code>
+            {" "}to orchestrate multi-step fleet workflows.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border overflow-hidden">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-surface-3">
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Pipeline ID</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Name</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Status</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Progress</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.pipelines.map((pipeline, i) => (
+                  <PipelineRow key={pipeline.id} pipeline={pipeline} index={i} />
                 ))}
               </tbody>
             </table>

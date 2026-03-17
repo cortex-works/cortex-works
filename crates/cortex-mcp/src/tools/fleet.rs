@@ -831,14 +831,28 @@ fn run_pipeline(args: &Value) -> Result<String, String> {
 
     let n_steps = pipeline_steps.len();
     let name = pipeline_name.to_string();
+    let pipeline_id = uuid::Uuid::new_v4().to_string();
 
+    // Insert initial state so the UI can observe the pipeline immediately.
+    fleet::ACTIVE_PIPELINES.insert(
+        pipeline_id.clone(),
+        fleet::PipelineState {
+            id:           pipeline_id.clone(),
+            name:         name.clone(),
+            total_steps:  n_steps,
+            current_step: 0,
+            status:       "RUNNING".to_string(),
+        },
+    );
+
+    let id_for_thread = pipeline_id.clone();
     std::thread::spawn(move || {
-        execute_pipeline_steps(&name, pipeline_steps);
+        execute_pipeline_steps(&id_for_thread, &name, pipeline_steps);
     });
 
     Ok(format!(
-        "Pipeline '{}' initiated in the background with {} step(s).",
-        pipeline_name, n_steps
+        "Pipeline '{}' initiated (id: {}) with {} step(s).",
+        pipeline_name, pipeline_id, n_steps
     ))
 }
 
@@ -851,15 +865,20 @@ struct PipelineStep {
 }
 
 /// Sequentially execute all steps; halt on the first error.
-fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
+fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<PipelineStep>) {
     tracing::info!(
         target: "cortex_fleet",
         pipeline = %pipeline_name,
+        id       = %pipeline_id,
         steps    = steps.len(),
         "Pipeline started"
     );
 
     for (idx, step) in steps.iter().enumerate() {
+        // Advance current_step before executing so the UI shows which step is active.
+        if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+            state.current_step = idx;
+        }
         let request_id = uuid::Uuid::new_v4().to_string();
         let payload = json!({
             "jsonrpc": "2.0",
@@ -878,6 +897,9 @@ fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
                     step_name = %step.step_name,
                     "Pipeline halted: failed to serialise payload: {e}"
                 );
+                if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+                    state.status = "FAILED".to_string();
+                }
                 return;
             }
         };
@@ -902,6 +924,9 @@ fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
                     step_name = %step.step_name,
                     "Pipeline halted: could not reach node: {e}"
                 );
+                if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+                    state.status = "FAILED".to_string();
+                }
                 return;
             }
         };
@@ -923,6 +948,9 @@ fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
                         response  = %response,
                         "Pipeline halted: step returned an error"
                     );
+                    if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+                        state.status = "FAILED".to_string();
+                    }
                     return;
                 }
 
@@ -944,6 +972,9 @@ fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
                     "Pipeline halted: step timed out after {}s",
                     EXECUTE_TIMEOUT.as_secs()
                 );
+                if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+                    state.status = "FAILED".to_string();
+                }
                 return;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -955,6 +986,9 @@ fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
                     step_name = %step.step_name,
                     "Pipeline halted: node disconnected before responding"
                 );
+                if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+                    state.status = "FAILED".to_string();
+                }
                 return;
             }
         }
@@ -966,6 +1000,10 @@ fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
         steps    = steps.len(),
         "Pipeline completed successfully"
     );
+    if let Some(mut state) = fleet::ACTIVE_PIPELINES.get_mut(pipeline_id) {
+        state.current_step = steps.len();
+        state.status = "COMPLETED".to_string();
+    }
 }
 
 /// All fleet tool schemas, returned by `tools/list`.
