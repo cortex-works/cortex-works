@@ -38,6 +38,7 @@
 //! **stderr** (stdout is the MCP channel and must remain clean JSON-RPC).
 
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use anyhow::Result;
 use axum::{
@@ -70,6 +71,10 @@ pub struct RemoteNode {
     /// Send a serialised JSON-RPC request string down to this node.
     /// The WebSocket driver forwards it as a `Text` frame.
     pub tx: mpsc::Sender<String>,
+    /// Timestamp of the last inbound message received from this node.
+    /// Updated by `drive_socket` on every `Text` or `Ping` frame; used by
+    /// `spawn_health_watchdog` to detect stale/disconnected nodes.
+    pub last_seen: Instant,
 }
 
 /// Global map of active nodes, keyed by hostname.
@@ -375,6 +380,7 @@ async fn handle_node(socket: WebSocket, hostname: String, os: String, arch: Stri
             os: os.clone(),
             arch: arch.clone(),
             tx,
+            last_seen: Instant::now(),
         },
     );
 
@@ -422,6 +428,10 @@ async fn drive_socket(socket: WebSocket, mut rx: mpsc::Receiver<String>, hostnam
             frame = stream.next() => {
                 match frame {
                     Some(Ok(Message::Text(text))) => {
+                        // Refresh the heartbeat timestamp for this node.
+                        if let Some(mut node) = NODE_REGISTRY.get_mut(hostname) {
+                            node.last_seen = Instant::now();
+                        }
                         // Route response to a waiting cortex_fleet_execute call.
                         let routed = if let Ok(val) =
                             serde_json::from_str::<serde_json::Value>(text.as_ref())
@@ -449,6 +459,10 @@ async fn drive_socket(socket: WebSocket, mut rx: mpsc::Receiver<String>, hostnam
                         }
                     }
                     Some(Ok(Message::Ping(data))) => {
+                        // A Ping means the node is alive — refresh its heartbeat.
+                        if let Some(mut node) = NODE_REGISTRY.get_mut(hostname) {
+                            node.last_seen = Instant::now();
+                        }
                         if sink.send(Message::Pong(data)).await.is_err() {
                             break;
                         }
@@ -510,6 +524,83 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+// ── Phase 32: Fleet Health Monitor & Alerting Engine ───────────────────────
+
+/// How often the watchdog wakes up to inspect node health.
+const WATCHDOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// After this long without a message, a node is considered offline.
+const NODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Spawn a background tokio task that periodically checks `NODE_REGISTRY` for
+/// stale nodes and evicts them.
+///
+/// **Must be called from within a tokio async context** (e.g. inside the
+/// `block_on` closure that also runs `run_fleet_server`).
+///
+/// Eviction logic:
+/// 1. Any node whose `last_seen` is older than `NODE_TIMEOUT` (60 s) is
+///    removed from `NODE_REGISTRY` and logged at `WARN` level.
+/// 2. Any `MIRROR_LINKS` that pointed at the evicted node are also removed
+///    so dangling mirror entries never accumulate.
+pub fn spawn_health_watchdog() {
+    tokio::spawn(async {
+        let mut ticker = tokio::time::interval(WATCHDOG_INTERVAL);
+        // The first tick fires immediately; skip it so we don't run a check on
+        // startup before any node has had a chance to connect.
+        ticker.tick().await;
+
+        loop {
+            ticker.tick().await;
+
+            let now = Instant::now();
+
+            // Collect stale hostnames without holding DashMap iterators while
+            // mutating — collect-then-remove avoids potential deadlocks.
+            let stale: Vec<String> = NODE_REGISTRY
+                .iter()
+                .filter(|e| now.duration_since(e.last_seen) > NODE_TIMEOUT)
+                .map(|e| e.key().clone())
+                .collect();
+
+            for hostname in stale {
+                if NODE_REGISTRY.remove(&hostname).is_some() {
+                    tracing::warn!(
+                        target: "cortex_fleet",
+                        hostname = %hostname,
+                        timeout_secs = NODE_TIMEOUT.as_secs(),
+                        "watchdog: node timed out — evicted from registry"
+                    );
+
+                    // Bonus: remove any mirror links that targeted this node.
+                    let broken: Vec<String> = MIRROR_LINKS
+                        .iter()
+                        .filter(|e| e.remote_node == hostname)
+                        .map(|e| e.key().clone())
+                        .collect();
+
+                    for local_path in broken {
+                        MIRROR_LINKS.remove(&local_path);
+                        tracing::warn!(
+                            target: "cortex_fleet",
+                            local_path = %local_path,
+                            node = %hostname,
+                            "watchdog: removed broken mirror link for offline node"
+                        );
+                    }
+                }
+            }
+        }
+    });
+
+    tracing::info!(
+        target: "cortex_fleet",
+        interval_secs = WATCHDOG_INTERVAL.as_secs(),
+        timeout_secs  = NODE_TIMEOUT.as_secs(),
+        "Fleet health watchdog spawned"
+    );
 }
 
 /// Constant-time comparison to prevent timing side-channel attacks on tokens.

@@ -153,6 +153,9 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
                 .build()
                 .expect("failed to create tokio runtime for fleet server")
                 .block_on(async {
+                    // Phase 32: start the watchdog before accepting connections
+                    // so the timer baseline is established on day 0.
+                    fleet::spawn_health_watchdog();
                     if let Err(e) = fleet::run_fleet_server().await {
                         tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
                     }
