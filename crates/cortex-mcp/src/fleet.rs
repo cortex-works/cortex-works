@@ -257,6 +257,7 @@ pub async fn run_fleet_server() -> Result<()> {
 
     let app = Router::new()
         .route("/node/register", get(register_handler))
+        .route("/fleet/network-map", get(network_map_handler))
         .with_state(state);
 
     tracing::info!(
@@ -267,6 +268,60 @@ pub async fn run_fleet_server() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+// ── Public REST: fleet topology ───────────────────────────────────────────────
+
+/// `GET /fleet/network-map`
+///
+/// Returns real-time fleet topology as JSON — no auth required since this is a
+/// read-only, localhost-only status endpoint consumed by cortex-studio.
+///
+/// Response shape (mirrors the MCP tool `cortex_fleet_network_map`):
+/// ```json
+/// {
+///   "fleet_status":       "ONLINE" | "OFFLINE",
+///   "active_nodes_count": N,
+///   "nodes": [{ "hostname", "os", "arch" }, …],
+///   "active_mirrors":     [{ "local_workspace", "target_node", "target_path?" }, …]
+/// }
+/// ```
+async fn network_map_handler() -> impl IntoResponse {
+    let nodes: Vec<serde_json::Value> = NODE_REGISTRY
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "hostname": e.hostname,
+                "os":       e.os,
+                "arch":     e.arch,
+            })
+        })
+        .collect();
+
+    let active_mirrors: Vec<serde_json::Value> = MIRROR_LINKS
+        .iter()
+        .map(|e| {
+            let mut obj = serde_json::json!({
+                "local_workspace": e.key().as_str(),
+                "target_node":     e.remote_node.as_str(),
+            });
+            if let Some(rp) = &e.remote_path {
+                obj["target_path"] = serde_json::Value::String(rp.clone());
+            }
+            obj
+        })
+        .collect();
+
+    let fleet_status = if nodes.is_empty() { "OFFLINE" } else { "ONLINE" };
+
+    let body = serde_json::json!({
+        "fleet_status":       fleet_status,
+        "active_nodes_count": nodes.len(),
+        "nodes":              nodes,
+        "active_mirrors":     active_mirrors,
+    });
+
+    axum::Json(body)
 }
 
 // ── Upgrade handler ───────────────────────────────────────────────────────────

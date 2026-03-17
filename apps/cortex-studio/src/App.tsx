@@ -18,6 +18,7 @@ import SettingsPage from "./pages/SettingsPage";
 import IdeSettingsPage from "./pages/IdeSettingsPage";
 import ProjectMapPage from "./pages/ProjectMapPage";
 import CodeIndexPage from "./pages/CodeIndexPage";
+import FleetPage from "./pages/FleetPage";
 
 export default function App() {
   return (
@@ -46,6 +47,9 @@ export default function App() {
           <Route path="/ast/rules" element={<RulesEnginePage />} />
           <Route path="/tool-stats" element={<ToolStatsPage />} />
           <Route path="/code-index" element={<CodeIndexPage />} />
+
+          {/* ── Fleet ───────────────────────────────── */}
+          <Route path="/fleet" element={<FleetPage />} />
 
           {/* ── Settings ─────────────────────────────── */}
           <Route path="/settings" element={<SettingsPage />} />

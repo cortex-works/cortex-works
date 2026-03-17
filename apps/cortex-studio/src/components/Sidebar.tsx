@@ -104,6 +104,17 @@ const IconCodeIndex = () => (
     <path d="M14.4 13l1.1 1" strokeWidth="1.6" />
   </svg>
 );
+const IconFleet = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+    strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="2" />
+    <circle cx="2.5" cy="3.5" r="1.5" />
+    <circle cx="13.5" cy="3.5" r="1.5" />
+    <circle cx="2.5" cy="12.5" r="1.5" />
+    <circle cx="13.5" cy="12.5" r="1.5" />
+    <path d="M4 3.5h8M4 12.5h8M2.5 5v6M13.5 5v6M6.2 6.4l-2.2-1.4M9.8 6.4l2.2-1.4M6.2 9.6l-2.2 1.4M9.8 9.6l2.2 1.4" />
+  </svg>
+);
 const IconChevron = ({ open }: { open: boolean }) => (
   <svg
     className={`w-3 h-3 flex-shrink-0 transition-transform duration-200 ${open ? "rotate-90" : ""}`}
@@ -343,6 +354,10 @@ export default function Sidebar() {
           <NavItem to="/ast/rules" icon={<IconRules />} label="Rules Engine" />
           <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" />
           <NavItem to="/code-index" icon={<IconCodeIndex />} label="Code Index" />
+        </Section>
+
+        <Section label="Fleet">
+          <NavItem to="/fleet" icon={<IconFleet />} label="Command Dashboard" />
         </Section>
 
         {/* ── Bottom divider + Settings ───────────────────────────────── */}

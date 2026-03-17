@@ -1804,6 +1804,33 @@ fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
 // Entry point
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Fleet Command Center
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Fetch real-time fleet topology from the cortex-mcp Fleet Commander.
+///
+/// Calls `GET http://127.0.0.1:47476/fleet/network-map` — the read-only REST
+/// endpoint served by the fleet Axum server inside the cortex-mcp process.
+///
+/// Returns the raw JSON value on success, or an error string when cortex-mcp
+/// is not running / the fleet server is not yet listening.
+#[tauri::command]
+fn get_fleet_network_map() -> Result<serde_json::Value, String> {
+    const FLEET_URL: &str = "http://127.0.0.1:47476/fleet/network-map";
+
+    ureq::get(FLEET_URL)
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Transport(t) => {
+                format!("Fleet server unavailable (is cortex-mcp running?): {t}")
+            }
+            other => format!("Fleet request failed: {other}"),
+        })?
+        .into_json::<serde_json::Value>()
+        .map_err(|e| format!("Failed to parse fleet response: {e}"))
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -1843,6 +1870,7 @@ fn main() {
             get_studio_settings,
             set_studio_settings,
             reset_adapter_states,
+            get_fleet_network_map,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {
