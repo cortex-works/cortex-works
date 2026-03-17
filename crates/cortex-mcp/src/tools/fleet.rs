@@ -45,6 +45,7 @@ pub fn fleet_handler(
         "cortex_fleet_execute" => fleet_execute(args),
         "cortex_fleet_batch_execute" => fleet_batch_execute(args),
         "cortex_fleet_broadcast" => fleet_broadcast(args),
+        "cortex_fleet_ota_update" => ota_update(args),
         "cortex_fleet_link_mirror" => link_mirror_tool(args),
         "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
         "cortex_fleet_wormhole" => fleet_wormhole(args),
@@ -396,6 +397,169 @@ fn fleet_broadcast(args: &Value) -> Result<String, String> {
     let ordered = fan_out(pre_errors, specs);
     serde_json::to_string_pretty(&json!({ "total": total, "results": ordered }))
         .map_err(|e| e.to_string())
+}
+
+fn ota_update(args: &Value) -> Result<String, String> {
+    let download_url_template = args["download_url_template"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'download_url_template' is required")?;
+
+    let nodes: Vec<(String, String, String)> = fleet::NODE_REGISTRY
+        .iter()
+        .map(|entry| (
+            entry.hostname.clone(),
+            entry.os.clone(),
+            entry.arch.clone(),
+        ))
+        .collect();
+
+    if nodes.is_empty() {
+        return serde_json::to_string_pretty(&json!({
+            "total_nodes": 0,
+            "signaled_nodes": 0,
+            "results": [],
+            "message": "No nodes currently connected. Use cortex_fleet_list_nodes to check fleet status."
+        }))
+        .map_err(|e| e.to_string());
+    }
+
+    let mut specs: Vec<DispatchSpec> = Vec::with_capacity(nodes.len());
+    let mut meta: Vec<(String, String, String, String)> = Vec::with_capacity(nodes.len());
+
+    for (idx, (hostname, os, arch)) in nodes.into_iter().enumerate() {
+        let resolved_url = resolve_download_url(download_url_template, &os, &arch);
+        let command = build_ota_command(&os, &resolved_url);
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id":      request_id,
+            "method":  "tools/call",
+            "params": {
+                "name": "cortex_remote_spawn_background",
+                "arguments": {
+                    "command": command,
+                }
+            }
+        });
+        let payload_str = serde_json::to_string(&payload)
+            .map_err(|e| format!("OTA serialisation error for node '{hostname}': {e}"))?;
+
+        specs.push(DispatchSpec {
+            idx,
+            target: hostname.clone(),
+            tool_name: "cortex_remote_spawn_background".to_string(),
+            request_id,
+            payload_str,
+        });
+        meta.push((hostname, os, arch, resolved_url));
+    }
+
+    let ordered = fan_out(Vec::new(), specs);
+    let mut results = Vec::with_capacity(ordered.len());
+    let mut signaled_nodes = 0usize;
+
+    for result in ordered {
+        let idx = result["index"].as_u64().unwrap_or(0) as usize;
+        let (hostname, os, arch, resolved_url) = meta
+            .get(idx)
+            .cloned()
+            .ok_or_else(|| format!("OTA internal error: missing metadata for result index {idx}"))?;
+
+        let mut entry = json!({
+            "target_node": hostname,
+            "os": os,
+            "arch": arch,
+            "download_url": resolved_url,
+        });
+
+        let send_ok = result["ok"].as_bool().unwrap_or(false);
+        if !send_ok {
+            entry["signaled"] = Value::Bool(false);
+            entry["error"] = result["error"].clone();
+            results.push(entry);
+            continue;
+        }
+
+        let response = result["response"].as_str().unwrap_or_default();
+        if let Some(error) = remote_rpc_error(response) {
+            entry["signaled"] = Value::Bool(false);
+            entry["error"] = Value::String(error);
+        } else {
+            signaled_nodes += 1;
+            entry["signaled"] = Value::Bool(true);
+            entry["response"] = Value::String(response.to_string());
+        }
+        results.push(entry);
+    }
+
+    serde_json::to_string_pretty(&json!({
+        "total_nodes": nodes_count(&results),
+        "signaled_nodes": signaled_nodes,
+        "results": results,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+fn nodes_count(results: &[Value]) -> usize {
+    results.len()
+}
+
+fn resolve_download_url(template: &str, os: &str, arch: &str) -> String {
+    template
+        .replace("{os}", os)
+        .replace("{arch}", arch)
+}
+
+fn shell_single_quote(value: &str) -> String {
+    value.replace('\'', r#"'\''"#)
+}
+
+fn powershell_single_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn build_ota_command(os: &str, download_url: &str) -> String {
+    if os.eq_ignore_ascii_case("windows") {
+        build_windows_ota_command(download_url)
+    } else {
+        build_unix_ota_command(download_url)
+    }
+}
+
+fn build_unix_ota_command(download_url: &str) -> String {
+    let url = shell_single_quote(download_url);
+    format!(
+        "TMP_DIR=\"$(mktemp -d)\" && ARCHIVE=\"$TMP_DIR/cortex-remote.tar.gz\" && EXTRACT_DIR=\"$TMP_DIR/extract\" && mkdir -p \"$EXTRACT_DIR\" && if command -v curl >/dev/null 2>&1; then curl -fsSL '{url}' -o \"$ARCHIVE\"; elif command -v wget >/dev/null 2>&1; then wget -q -O \"$ARCHIVE\" '{url}'; else echo 'Neither curl nor wget found' >&2; exit 1; fi && tar -xzf \"$ARCHIVE\" -C \"$EXTRACT_DIR\" && BIN=\"$(find \"$EXTRACT_DIR\" -type f -name cortex-remote | head -n 1)\" && [ -n \"$BIN\" ] && DEST=\"$(command -v cortex-remote || printf '%s' /usr/local/bin/cortex-remote)\" && mkdir -p \"$(dirname \"$DEST\")\" && install -m 755 \"$BIN\" \"$DEST\" && (systemctl --user restart cortex-remote.service >/dev/null 2>&1 || systemctl restart cortex-remote.service >/dev/null 2>&1 || launchctl kickstart -k \"gui/$(id -u)/com.cortex.remote\" >/dev/null 2>&1 || launchctl kickstart -k system/com.cortex.remote >/dev/null 2>&1 || true)"
+    )
+}
+
+fn build_windows_ota_command(download_url: &str) -> String {
+    let url = powershell_single_quote(download_url);
+    let ps = format!(
+        "$url = '{url}'; $tmp = Join-Path $env:TEMP ('cortex-ota-' + [guid]::NewGuid().ToString()); New-Item -ItemType Directory -Path $tmp -Force | Out-Null; $archive = Join-Path $tmp 'cortex-remote.zip'; Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing -TimeoutSec 180; Expand-Archive -Path $archive -DestinationPath $tmp -Force; $bin = Get-ChildItem -Path $tmp -Filter 'cortex-remote.exe' -Recurse | Select-Object -First 1; if (-not $bin) {{ throw 'cortex-remote.exe not found in archive' }}; $existing = (Get-Command cortex-remote.exe -ErrorAction SilentlyContinue).Source; if (-not $existing) {{ $existing = 'C:\\Program Files\\Cortex\\cortex-remote.exe' }}; New-Item -ItemType Directory -Path ([System.IO.Path]::GetDirectoryName($existing)) -Force | Out-Null; Copy-Item -Path $bin.FullName -Destination $existing -Force; if (Get-Service -Name CortexRemote -ErrorAction SilentlyContinue) {{ Restart-Service -Name CortexRemote -Force }}"
+    );
+    format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
+        ps.replace('"', "\\\"")
+    )
+}
+
+fn remote_rpc_error(raw: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+
+    if let Some(message) = value.pointer("/error/message").and_then(Value::as_str) {
+        return Some(message.to_string());
+    }
+
+    if value.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(text) = value.pointer("/result/content/0/text").and_then(Value::as_str) {
+            return Some(text.to_string());
+        }
+        return Some("remote node reported an error".to_string());
+    }
+
+    None
 }
 
 fn link_mirror_tool(args: &Value) -> Result<String, String> {
@@ -1182,6 +1346,26 @@ for that node only. Example: {\"win-node\": {\"command\": \"dir\"}} while base h
                         }
                     },
                     "required": ["tool_name"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
+        },
+        CortexTool {
+            name: "cortex_fleet_ota_update".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_ota_update",
+                "description": "Broadcast an Over-The-Air update command to all connected remote nodes. Each node downloads the latest cortex-remote artifact for its OS and architecture in the background, replaces the installed binary, and attempts to restart its daemon/service.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "download_url_template": {
+                            "type": "string",
+                            "description": "Download URL template for the OTA artifact. The placeholders {os} and {arch} are replaced per node before dispatch, for example 'https://github.com/cortex-works/releases/latest/download/cortex-remote-{os}-{arch}'."
+                        }
+                    },
+                    "required": ["download_url_template"]
                 }
             }),
             handler: ToolHandler::Sync(fleet_handler),

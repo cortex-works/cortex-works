@@ -56,6 +56,7 @@ use axum::{
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
+use tower_http::services::ServeDir;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -353,6 +354,13 @@ fn resolve_fleet_secret() -> Option<String> {
     None
 }
 
+fn artifacts_root() -> Result<std::path::PathBuf> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Could not resolve home directory"))?;
+    let root = home.join(".cortex-works").join("workspaces");
+    std::fs::create_dir_all(&root)?;
+    Ok(root)
+}
+
 /// Start the Fleet Commander HTTP/WebSocket server.
 ///
 /// Blocks until the listener exits (i.e. forever under normal operation).
@@ -362,15 +370,23 @@ pub async fn run_fleet_server() -> Result<()> {
     let state = FleetState {
         secret: resolve_fleet_secret(),
     };
+    let artifacts_dir = artifacts_root()?;
 
     let app = Router::new()
         .route("/node/register", get(register_handler))
         .route("/fleet/network-map", get(network_map_handler))
+        .nest_service("/artifacts", ServeDir::new(artifacts_dir.clone()))
         .with_state(state);
 
     tracing::info!(
         port = FLEET_PORT,
         "Fleet Commander listening — remote nodes connect here"
+    );
+    tracing::info!(
+        target: "cortex_fleet",
+        route = "/artifacts",
+        path = %artifacts_dir.display(),
+        "Artifact gateway mounted"
     );
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
