@@ -191,6 +191,29 @@ Cargo aliases still available in `.cargo/config.toml`:
 
 `cortex-remote` is the fleet node agent. It connects back to `cortex-mcp` over a WebSocket and lets the hub orchestrate shell commands, file transfers, wormhole relays, AST mirrors, and embedded scout browsing on any registered host — without VPN access.
 
+### Security: Zero-Trust PSK Authentication (Phase 33)
+
+> **Important for production deployments.** The fleet WebSocket endpoint (`port 47476`) enables Remote Code Execution on every connected node. Protect it with a Pre-Shared Key.
+
+Set `CORTEX_FLEET_SECRET` to the **same** strong random value on both the hub and every remote node:
+
+```bash
+# Hub (cortex-mcp)
+export CORTEX_FLEET_SECRET="$(openssl rand -hex 32)"
+
+# Every node (cortex-remote) — same value
+export CORTEX_FLEET_SECRET="<same secret as hub>"
+```
+
+Behaviour:
+
+| `CORTEX_FLEET_SECRET` on hub | Result |
+|------------------------------|--------|
+| **Set** | Zero-Trust mode — hub enforces `Authorization: Bearer <SECRET>`; any node omitting or mismatching the header receives **HTTP 401** and is disconnected immediately. |
+| **Not set** | ⚠ Insecure mode — a loud `WARN` banner is emitted at startup and on every incoming connection. Allowed only for local development; **never** expose port 47476 to a network in this state. |
+
+Legacy variable names (`CORTEX_FLEET_AUTH_TOKEN` on the hub, `CORTEX_REMOTE_AUTH_TOKEN` on nodes) are still accepted as a fallback so existing deployments keep working while migrating.
+
 ### One-liner installers
 
 **Linux / macOS** (requires `curl` or `wget`; `sudo` needed for system-wide service):

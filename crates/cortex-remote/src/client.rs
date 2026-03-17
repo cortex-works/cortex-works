@@ -10,11 +10,11 @@
 //!
 //! ## Auth
 //!
-//! In active/dial-out mode the bearer token goes *outbound*: it identifies
-//! this node to the central commander.  The token is read from
-//! `CORTEX_REMOTE_AUTH_TOKEN`.  If the variable is absent, a warning is
-//! logged and the connection attempt proceeds without a credential (the
-//! commander is expected to reject it with 401, triggering a reconnect loop).
+//! Set `CORTEX_FLEET_SECRET` to the same pre-shared key as the hub.
+//! `CORTEX_REMOTE_AUTH_TOKEN` is retained as a legacy fallback so existing
+//! deployments keep working while migrating to the new variable name.
+//! If neither variable is set the connection proceeds without a credential;
+//! the hub will either accept it (insecure mode) or reject it with 401.
 //!
 //! ## Message framing
 //!
@@ -41,20 +41,34 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// Returns the bearer token for outbound authentication.
 ///
-/// Unlike passive mode, no auto-generation banner is printed here — in
-/// dial-out mode the token must be pre-shared with the commander, so an
-/// auto-generated one would always cause a 401.
+/// Priority:
+///   1. `CORTEX_FLEET_SECRET`       — new unified PSK variable
+///   2. `CORTEX_REMOTE_AUTH_TOKEN`  — legacy fallback
+///
+/// Returns an empty string when neither is set; the hub will either accept
+/// the connection (insecure mode) or reject it with 401 + reconnect.
 fn auth_token() -> String {
-    match std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
-        Ok(t) if !t.is_empty() => t,
-        _ => {
-            tracing::warn!(
-                "CORTEX_REMOTE_AUTH_TOKEN is not set; \
-                 the Fleet Commander will likely reject the connection (401)."
-            );
-            String::new()
+    // New canonical variable.
+    if let Ok(s) = std::env::var("CORTEX_FLEET_SECRET") {
+        if !s.trim().is_empty() {
+            return s.trim().to_string();
         }
     }
+    // Legacy fallback.
+    if let Ok(s) = std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
+        if !s.trim().is_empty() {
+            tracing::warn!(
+                "CORTEX_REMOTE_AUTH_TOKEN is set but CORTEX_FLEET_SECRET is not; \
+                 consider migrating to CORTEX_FLEET_SECRET for Phase 33 Zero-Trust auth."
+            );
+            return s.trim().to_string();
+        }
+    }
+    tracing::warn!(
+        "Neither CORTEX_FLEET_SECRET nor CORTEX_REMOTE_AUTH_TOKEN is set; \
+         the Fleet Commander may reject the connection (401) if it has a PSK configured."
+    );
+    String::new()
 }
 
 // ── Single-session logic ──────────────────────────────────────────────────────

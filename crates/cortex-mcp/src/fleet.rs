@@ -33,9 +33,14 @@
 //!
 //! ## Auth
 //!
-//! The expected token is read from `CORTEX_FLEET_AUTH_TOKEN`.  If the variable
-//! is absent a cryptographically random token is generated and printed to
-//! **stderr** (stdout is the MCP channel and must remain clean JSON-RPC).
+//! Set `CORTEX_FLEET_SECRET` to the **same** pre-shared key on every node and on
+//! the hub.  The hub enforces `Authorization: Bearer <SECRET>` on
+//! every WebSocket upgrade request.  If the variable is **not** set on the hub,
+//! a loud `tracing::warn!` banner is emitted and connections are allowed from
+//! any caller — this insecure-mode exists only for local development and MUST
+//! NOT be used in production.  Formerly the hub also accepted
+//! `CORTEX_FLEET_AUTH_TOKEN`; that variable is retained as a fallback so
+//! existing deployments keep working while migrating to the new name.
 
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -212,42 +217,68 @@ fn translate_paths(
     out
 }
 
-// ── Token resolution ──────────────────────────────────────────────────────────
-
-fn resolve_fleet_token() -> String {
-    match std::env::var("CORTEX_FLEET_AUTH_TOKEN") {
-        Ok(t) if !t.is_empty() => {
-            tracing::info!("Using fleet auth token from CORTEX_FLEET_AUTH_TOKEN");
-            t
-        }
-        _ => {
-            let token = format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            );
-            // Print to stderr — stdout is the MCP JSON-RPC channel.
-            eprintln!();
-            eprintln!("╔══════════════════════════════════════════════════════════════════╗");
-            eprintln!("║   cortex-mcp Fleet Commander: CORTEX_FLEET_AUTH_TOKEN not set    ║");
-            eprintln!("║   Auto-generated token — set this on every cortex-remote node:   ║");
-            eprintln!("║                                                                  ║");
-            eprintln!("║   {token}   ║");
-            eprintln!("║                                                                  ║");
-            eprintln!("║   export CORTEX_FLEET_AUTH_TOKEN=<token above>                   ║");
-            eprintln!("║   export CORTEX_REMOTE_AUTH_TOKEN=<same token on nodes>          ║");
-            eprintln!("╚══════════════════════════════════════════════════════════════════╝");
-            eprintln!();
-            token
-        }
-    }
-}
+// ── Token resolution (REMOVED — see resolve_fleet_secret above) ──────────────
+// The old `resolve_fleet_token()` function has been replaced by
+// `resolve_fleet_secret()` as part of the Phase 33 Zero-Trust security
+// hardening.  Both `CORTEX_FLEET_SECRET` and the legacy
+// `CORTEX_FLEET_AUTH_TOKEN` are supported.
 
 // ── Axum server ───────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct FleetState {
-    token: String,
+    /// None  → insecure mode (no PSK configured); warn but allow any connection.
+    /// Some  → Zero-Trust PSK mode; reject non-matching Bearer tokens with 401.
+    secret: Option<String>,
+}
+
+/// Resolve the server-side PSK from environment variables.
+///
+/// Priority:
+///   1. `CORTEX_FLEET_SECRET`   — new unified name
+///   2. `CORTEX_FLEET_AUTH_TOKEN` — legacy fallback for existing deployments
+///
+/// Returns `None` when neither variable is set, triggering insecure mode.
+fn resolve_fleet_secret() -> Option<String> {
+    // Check the new canonical variable first.
+    if let Ok(s) = std::env::var("CORTEX_FLEET_SECRET") {
+        if !s.trim().is_empty() {
+            tracing::info!(
+                target: "cortex_fleet",
+                "Fleet PSK loaded from CORTEX_FLEET_SECRET — Zero-Trust mode active"
+            );
+            return Some(s.trim().to_string());
+        }
+    }
+    // Legacy fallback.
+    if let Ok(s) = std::env::var("CORTEX_FLEET_AUTH_TOKEN") {
+        if !s.trim().is_empty() {
+            tracing::info!(
+                target: "cortex_fleet",
+                "Fleet PSK loaded from CORTEX_FLEET_AUTH_TOKEN (legacy) — consider migrating to CORTEX_FLEET_SECRET"
+            );
+            return Some(s.trim().to_string());
+        }
+    }
+
+    // Neither variable is set — warn loudly and enter insecure mode.
+    tracing::warn!(
+        target: "cortex_fleet",
+        ""
+    );
+    tracing::warn!(target: "cortex_fleet", "╔══════════════════════════════════════════════════════════╗");
+    tracing::warn!(target: "cortex_fleet", "║  ⚠  FLEET RUNNING IN INSECURE MODE  ⚠                   ║");
+    tracing::warn!(target: "cortex_fleet", "║                                                          ║");
+    tracing::warn!(target: "cortex_fleet", "║  CORTEX_FLEET_SECRET is not set.                         ║");
+    tracing::warn!(target: "cortex_fleet", "║  ANY host that can reach port 47476 can register         ║");
+    tracing::warn!(target: "cortex_fleet", "║  as a fleet node and receive Remote Code Execution.      ║");
+    tracing::warn!(target: "cortex_fleet", "║                                                          ║");
+    tracing::warn!(target: "cortex_fleet", "║  Set the same value on hub and every node:               ║");
+    tracing::warn!(target: "cortex_fleet", "║    export CORTEX_FLEET_SECRET=<strong-random-secret>     ║");
+    tracing::warn!(target: "cortex_fleet", "║                                                          ║");
+    tracing::warn!(target: "cortex_fleet", "║  DO NOT run this configuration in production!            ║");
+    tracing::warn!(target: "cortex_fleet", "╚══════════════════════════════════════════════════════════╝");
+    None
 }
 
 /// Start the Fleet Commander HTTP/WebSocket server.
@@ -257,7 +288,7 @@ struct FleetState {
 pub async fn run_fleet_server() -> Result<()> {
     let addr = format!("0.0.0.0:{FLEET_PORT}");
     let state = FleetState {
-        token: resolve_fleet_token(),
+        secret: resolve_fleet_secret(),
     };
 
     let app = Router::new()
@@ -341,22 +372,31 @@ async fn register_handler(
     State(state): State<FleetState>,
 ) -> Response {
     // ── Auth ──────────────────────────────────────────────────────────────
-    let provided = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "));
-
-    let authed = provided
-        .map(|t| constant_time_eq(t.as_bytes(), state.token.as_bytes()))
-        .unwrap_or(false);
-
-    if !authed {
-        tracing::warn!("Fleet: rejected node connection — invalid or missing Bearer token");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: valid Bearer token required",
-        )
-            .into_response();
+    match &state.secret {
+        Some(expected) => {
+            // Zero-Trust mode: strict Bearer match required.
+            let provided = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|h| h.strip_prefix("Bearer "));
+            let authed = provided
+                .map(|t| constant_time_eq(t.as_bytes(), expected.as_bytes()))
+                .unwrap_or(false);
+            if !authed {
+                tracing::warn!(
+                    target: "cortex_fleet",
+                    "Fleet: rejected node connection — invalid or missing Bearer token (Zero-Trust PSK enforcement)"
+                );
+                return (StatusCode::UNAUTHORIZED, "Unauthorized: valid Bearer token required").into_response();
+            }
+        }
+        None => {
+            // Insecure mode: no PSK configured — allow but emit per-connection warning.
+            tracing::warn!(
+                target: "cortex_fleet",
+                "Fleet: accepting unauthenticated node connection (INSECURE MODE — set CORTEX_FLEET_SECRET to harden)"
+            );
+        }
     }
 
     // ── Identity ──────────────────────────────────────────────────────────
