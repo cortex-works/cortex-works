@@ -52,6 +52,9 @@ pub fn fleet_handler(
         // Phase 34: Distributed Cron Engine
         "cortex_fleet_schedule_task" => schedule_task(args),
         "cortex_fleet_list_schedules" => list_schedules(),
+        // Phase 35: Scheduler Fix & Fleet Orchestrator
+        "cortex_fleet_cancel_schedule" => cancel_schedule(args),
+        "cortex_fleet_run_pipeline" => run_pipeline(args),
         _ => Err(format!("unknown fleet tool: {name}")),
     }
 }
@@ -744,6 +747,227 @@ fn list_schedules() -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+// ── Phase 35: Scheduler Fix & Fleet Orchestrator ───────────────────────────
+
+/// Cancel a previously scheduled cron job by its job ID.
+///
+/// Removing the entry from `SCHEDULED_JOBS` is sufficient: the async
+/// `run_job_loop` checks for the key before each tick and exits cleanly.
+fn cancel_schedule(args: &Value) -> Result<String, String> {
+    let job_id = args["job_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'job_id' is required")?;
+
+    match fleet::SCHEDULED_JOBS.remove(job_id) {
+        Some(_) => {
+            tracing::info!(
+                target: "cortex_fleet",
+                job_id = %job_id,
+                "Scheduled job cancelled"
+            );
+            serde_json::to_string_pretty(&json!({
+                "job_id": job_id,
+                "status": "cancelled",
+            }))
+            .map_err(|e| e.to_string())
+        }
+        None => Err(format!(
+            "no scheduled job found with id '{}'. \
+             Use cortex_fleet_list_schedules to see active jobs.",
+            job_id
+        )),
+    }
+}
+
+/// Execute a sequential pipeline of tools across multiple remote nodes.
+///
+/// Returns immediately with a confirmation; the pipeline runs in a background
+/// OS thread so the synchronous MCP main loop is never blocked.  Steps execute
+/// in order: Step N+1 does not start until Step N's response is received.  Any
+/// step failure halts the entire pipeline.
+fn run_pipeline(args: &Value) -> Result<String, String> {
+    let pipeline_name = args["pipeline_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'pipeline_name' is required")?;
+    let steps = args
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
+        .ok_or("'steps' must be a non-empty array")?;
+
+    // Validate each step and build a clean owned list before spawning.
+    let mut pipeline_steps: Vec<PipelineStep> = Vec::with_capacity(steps.len());
+    for (i, step) in steps.iter().enumerate() {
+        let step_name = step["step_name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("steps[{i}]: 'step_name' is required"))?;
+        let target_node = step["target_node"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("steps[{i}]: 'target_node' is required"))?;
+        let tool_name = step["tool_name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("steps[{i}]: 'tool_name' is required"))?;
+
+        // Validate that the target node is online before committing.
+        if !fleet::NODE_REGISTRY.contains_key(target_node) {
+            return Err(format!(
+                "steps[{i}] '{step_name}': node '{target_node}' is not currently connected — \
+                 run cortex_fleet_list_nodes to see available nodes"
+            ));
+        }
+
+        pipeline_steps.push(PipelineStep {
+            step_name:   step_name.to_string(),
+            target_node: target_node.to_string(),
+            tool_name:   tool_name.to_string(),
+            args:        step.get("args").cloned().unwrap_or_else(|| json!({})),
+        });
+    }
+
+    let n_steps = pipeline_steps.len();
+    let name = pipeline_name.to_string();
+
+    std::thread::spawn(move || {
+        execute_pipeline_steps(&name, pipeline_steps);
+    });
+
+    Ok(format!(
+        "Pipeline '{}' initiated in the background with {} step(s).",
+        pipeline_name, n_steps
+    ))
+}
+
+/// Serializable step used inside the pipeline background thread.
+struct PipelineStep {
+    step_name:   String,
+    target_node: String,
+    tool_name:   String,
+    args:        Value,
+}
+
+/// Sequentially execute all steps; halt on the first error.
+fn execute_pipeline_steps(pipeline_name: &str, steps: Vec<PipelineStep>) {
+    tracing::info!(
+        target: "cortex_fleet",
+        pipeline = %pipeline_name,
+        steps    = steps.len(),
+        "Pipeline started"
+    );
+
+    for (idx, step) in steps.iter().enumerate() {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id":      &request_id,
+            "method":  "tools/call",
+            "params":  { "name": &step.tool_name, "arguments": &step.args }
+        });
+
+        let payload_str = match serde_json::to_string(&payload) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(
+                    target: "cortex_fleet",
+                    pipeline  = %pipeline_name,
+                    step      = idx,
+                    step_name = %step.step_name,
+                    "Pipeline halted: failed to serialise payload: {e}"
+                );
+                return;
+            }
+        };
+
+        tracing::info!(
+            target: "cortex_fleet",
+            pipeline    = %pipeline_name,
+            step        = idx,
+            step_name   = %step.step_name,
+            target_node = %step.target_node,
+            tool        = %step.tool_name,
+            "Executing pipeline step"
+        );
+
+        let rx = match fleet::send_to_node(&step.target_node, &request_id, &payload_str) {
+            Ok(rx) => rx,
+            Err(e) => {
+                tracing::error!(
+                    target: "cortex_fleet",
+                    pipeline  = %pipeline_name,
+                    step      = idx,
+                    step_name = %step.step_name,
+                    "Pipeline halted: could not reach node: {e}"
+                );
+                return;
+            }
+        };
+
+        match rx.recv_timeout(EXECUTE_TIMEOUT) {
+            Ok(response) => {
+                // Check whether the remote reported isError=true.
+                let is_error = serde_json::from_str::<Value>(&response)
+                    .ok()
+                    .and_then(|v| v.pointer("/result/isError").and_then(Value::as_bool))
+                    .unwrap_or(false);
+
+                if is_error {
+                    tracing::error!(
+                        target: "cortex_fleet",
+                        pipeline  = %pipeline_name,
+                        step      = idx,
+                        step_name = %step.step_name,
+                        response  = %response,
+                        "Pipeline halted: step returned an error"
+                    );
+                    return;
+                }
+
+                tracing::info!(
+                    target: "cortex_fleet",
+                    pipeline  = %pipeline_name,
+                    step      = idx,
+                    step_name = %step.step_name,
+                    "Pipeline step completed successfully"
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                fleet::PENDING_REQUESTS.remove(&request_id);
+                tracing::error!(
+                    target: "cortex_fleet",
+                    pipeline  = %pipeline_name,
+                    step      = idx,
+                    step_name = %step.step_name,
+                    "Pipeline halted: step timed out after {}s",
+                    EXECUTE_TIMEOUT.as_secs()
+                );
+                return;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                fleet::PENDING_REQUESTS.remove(&request_id);
+                tracing::error!(
+                    target: "cortex_fleet",
+                    pipeline  = %pipeline_name,
+                    step      = idx,
+                    step_name = %step.step_name,
+                    "Pipeline halted: node disconnected before responding"
+                );
+                return;
+            }
+        }
+    }
+
+    tracing::info!(
+        target: "cortex_fleet",
+        pipeline = %pipeline_name,
+        steps    = steps.len(),
+        "Pipeline completed successfully"
+    );
+}
+
 /// All fleet tool schemas, returned by `tools/list`.
 pub fn register_tools() -> Vec<CortexTool> {
     vec![
@@ -1045,6 +1269,82 @@ Returns each job's id, cron expression, target node, tool name, and arguments.",
             handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
             is_mutation: false,
+        },
+        // ── Phase 35: cortex_fleet_cancel_schedule ──────────────────────────
+        CortexTool {
+            name: "cortex_fleet_cancel_schedule".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_cancel_schedule",
+                "description": "Cancel a previously scheduled recurring cron job. \
+The job will stop firing after the current tick (if one is in progress) and be removed from \
+cortex_fleet_list_schedules. Use cortex_fleet_list_schedules to find the job_id.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "job_id": {
+                            "type": "string",
+                            "description": "The UUID job identifier returned by cortex_fleet_schedule_task."
+                        }
+                    },
+                    "required": ["job_id"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
+        },
+        // ── Phase 35: cortex_fleet_run_pipeline ────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_run_pipeline".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_run_pipeline",
+                "description": "Execute a sequential pipeline of tools across multiple remote fleet nodes. \
+Each step runs on a specific node and must succeed before the next step begins. \
+The pipeline runs in the background — this tool returns immediately. \
+Use this to orchestrate complex workflows, e.g. build on Linux, transfer artifact to Windows, \
+then run tests. All target nodes must be online when the pipeline is submitted.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "pipeline_name": {
+                            "type": "string",
+                            "description": "Human-readable name for this pipeline run, used in logs."
+                        },
+                        "steps": {
+                            "type": "array",
+                            "description": "Ordered list of steps. Steps execute sequentially; any failure halts the pipeline.",
+                            "minItems": 1,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "step_name": {
+                                        "type": "string",
+                                        "description": "Human-readable label for this step, used in logs."
+                                    },
+                                    "target_node": {
+                                        "type": "string",
+                                        "description": "Hostname of the fleet node to run this step on (from cortex_fleet_list_nodes)."
+                                    },
+                                    "tool_name": {
+                                        "type": "string",
+                                        "description": "The remote tool to invoke on this node."
+                                    },
+                                    "args": {
+                                        "type": "object",
+                                        "description": "Arguments for the tool call.",
+                                        "default": {}
+                                    }
+                                },
+                                "required": ["step_name", "target_node", "tool_name"]
+                            }
+                        }
+                    },
+                    "required": ["pipeline_name", "steps"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
         },
     ]
 }
