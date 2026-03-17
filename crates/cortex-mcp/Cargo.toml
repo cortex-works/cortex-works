@@ -71,4 +71,9 @@ cortex-db   = { path = "../cortex-db" }
 cron   = "0.12"
 chrono = { version = "0.4", features = ["clock"] }
 
+# ── Phase 37: Cortex Memory Core ──────────────────────────────────────────────
+# Bundled SQLite — zero-setup embedded database for the long-term memory store.
+# Use the workspace version (0.32 + bundled) to avoid duplicate libsqlite3-sys.
+rusqlite.workspace = true
+
 

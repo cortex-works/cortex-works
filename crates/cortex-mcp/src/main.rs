@@ -35,6 +35,7 @@
 
 mod config;
 mod fleet;
+mod memory;
 mod tools;
 
 use std::io::{BufRead, Write};
@@ -143,6 +144,12 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // Runs in its own thread + dedicated tokio runtime so it never shares
     // the MCP thread's synchronous context.  Failure to bind is non-fatal:
     // we log and continue — the node registry simply stays empty.
+
+    // ── Phase 37: Initialise long-term memory DB on the main thread ──────
+    // `memory::memory()` opens ~/.cortex-works/memory.sqlite via OnceLock
+    // on first call.  Calling it here ensures the file is created and the
+    // schema is ready before any tool request arrives.
+    let _ = memory::memory();
     std::thread::Builder::new()
         .name("cortex-fleet".into())
         .spawn(move || {

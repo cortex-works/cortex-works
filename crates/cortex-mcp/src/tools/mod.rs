@@ -13,6 +13,7 @@
 
 pub mod act;
 pub mod fleet;
+pub mod memory;
 pub mod mesh;
 pub mod registry;
 
@@ -109,6 +110,12 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
 
     // ── Fleet Commander tools ────────────────────────────────────────────
     for tool in fleet::register_tools() {
+        order.push(tool.name.clone());
+        map.insert(tool.name.clone(), tool);
+    }
+
+    // ── Memory Core tools (Phase 37) ─────────────────────────────────────
+    for tool in memory::register_tools() {
         order.push(tool.name.clone());
         map.insert(tool.name.clone(), tool);
     }
