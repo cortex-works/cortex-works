@@ -1,230 +1,271 @@
-//! # memory — Cortex Long-Term Memory Core (Phase 37)
+//! # memory — Cortex Agent Long-Term Memory (Phase 44: LanceDB Migration)
 //!
-//! SQLite-backed persistent key-value / document store that survives context
-//! window resets.  The agent can store architectural decisions, user
-//! preferences, and successful shell commands here and recall them in future
-//! sessions.
+//! Apache Arrow / LanceDB–backed persistent key-value store that reuses the
+//! existing `cortex-db` infrastructure.  Replaces the Phase 37 SQLite
+//! implementation; no separate `.sqlite` file needed — all agent memory lives
+//! in the shared LanceDB store at `~/.cortexast/data/cortex_lance/`, table
+//! `cortex_agent_memory`.
 //!
-//! ## Database layout
+//! ## Table schema
 //!
-//! File: `~/.cortex-works/memory.sqlite`
-//!
-//! ```sql
-//! CREATE TABLE memory (
-//!     key        TEXT PRIMARY KEY,
-//!     value      TEXT NOT NULL,
-//!     tags       TEXT NOT NULL DEFAULT '',
-//!     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-//! );
-//! ```
-//!
-//! `tags` is stored as a JSON array string (e.g. `'["rust","decision"]'`) so
-//! queries can use `LIKE '%"<tag>"%'` without a normalisation schema.
+//! | Column     | Arrow type | Nullable | Notes                        |
+//! |------------|------------|----------|------------------------------|
+//! | key        | Utf8       | false    | Unique identifier            |
+//! | value      | Utf8       | false    | Stored content               |
+//! | tags       | Utf8       | true     | JSON array `["tag1","tag2"]` |
+//! | updated_at | Int64      | true     | Unix epoch milliseconds      |
 //!
 //! ## Thread safety
 //!
-//! `rusqlite::Connection` is `!Send + !Sync`, so the connection is wrapped in
-//! `std::sync::Mutex<Connection>`.  Every public method locks the mutex for
-//! the duration of its SQLite operation — operations are short and
-//! non-blocking from the caller's perspective.
+//! `LanceDb` is cheaply cloneable (`Arc<lancedb::Connection>` internally).
+//! The singleton lives in `OnceLock<CortexMemory>` — no extra mutex required.
+//! Each public method calls the local `run_sync` bridge, which uses
+//! `block_in_place` when called from a tokio worker thread and spawns a
+//! fresh `current_thread` runtime when called from the synchronous MCP stdio
+//! loop.
 
-use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 
-use rusqlite::{Connection, params};
+use arrow_array::{Array, Int64Array, RecordBatch, RecordBatchIterator, StringArray};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use cortex_db::LanceDb;
+use futures_util::TryStreamExt;
+use lancedb::query::{ExecutableQuery, QueryBase};
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Global singleton
+// Constants & singleton
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Global `CortexMemory` instance initialised once at process startup.
-///
-/// Access via [`memory()`] rather than taking the `OnceLock` directly.
-static MEMORY: std::sync::OnceLock<CortexMemory> = std::sync::OnceLock::new();
+const TABLE: &str = "cortex_agent_memory";
+
+static MEMORY: OnceLock<CortexMemory> = OnceLock::new();
 
 /// Return the global memory instance, initialising it on first call.
 ///
-/// Panics if the database cannot be opened — this is intentional; a failed
-/// memory store is a fatal misconfiguration rather than a recoverable error.
+/// Panics on database failure — a broken memory store is a fatal
+/// misconfiguration, not a recoverable error.
 pub fn memory() -> &'static CortexMemory {
     MEMORY.get_or_init(|| {
-        CortexMemory::new().expect("Failed to initialise Cortex long-term memory database")
+        CortexMemory::new().expect("Failed to initialise Cortex agent memory (LanceDB)")
     })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Arrow schema — zero-copy columnar layout
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Build the Arrow schema for the `cortex_agent_memory` table.
+///
+/// Extensible: a `vector` column for ANN search can be appended in a future
+/// migration without breaking existing rows.
+fn kv_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("key",        DataType::Utf8,  false),
+        Field::new("value",      DataType::Utf8,  false),
+        Field::new("tags",       DataType::Utf8,  true),
+        Field::new("updated_at", DataType::Int64, true),
+    ]))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Core struct
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Persistent long-term memory store backed by an embedded SQLite database.
+/// Persistent long-term memory store backed by LanceDB / Apache Arrow.
 pub struct CortexMemory {
-    conn: Mutex<Connection>,
+    db: LanceDb,
 }
 
 impl CortexMemory {
-    /// Open (or create) the SQLite database and ensure the schema exists.
-    ///
-    /// Database path: `~/.cortex-works/memory.sqlite`
-    ///
-    /// Creates the parent directory if it does not already exist.
+    /// Open the shared LanceDB store and provision the `cortex_agent_memory`
+    /// table if it does not already exist.
     pub fn new() -> Result<Self, String> {
-        let db_path = {
-            let home = dirs::home_dir()
-                .ok_or_else(|| "Cannot determine home directory".to_string())?;
-            let dir = home.join(".cortex-works");
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| format!("Cannot create ~/.cortex-works: {e}"))?;
-            dir.join("memory.sqlite")
-        };
+        let db = LanceDb::open_default_sync()
+            .map_err(|e| format!("Cannot open LanceDB for agent memory: {e}"))?;
 
-        let conn = Connection::open(&db_path)
-            .map_err(|e| format!("Cannot open memory database at {}: {e}", db_path.display()))?;
-
-        // WAL + concurrency tuning.
-        // - WAL mode: readers never block writers; safe for concurrent tool calls.
-        // - synchronous=NORMAL: flush on checkpoint rather than every write —
-        //   dramatically faster while still crash-safe (no data lost on OS crash).
-        // - busy_timeout=5000: wait up to 5 s before returning SQLITE_BUSY so
-        //   bursty parallel tool calls don't immediately error with lock failures.
-        conn.execute_batch(
-            "PRAGMA journal_mode  = WAL;
-             PRAGMA synchronous   = NORMAL;
-             PRAGMA busy_timeout  = 5000;",
-        )
-        .map_err(|e| format!("Failed to apply SQLite performance pragmas: {e}"))?;
-
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS memory (
-                key        TEXT PRIMARY KEY,
-                value      TEXT NOT NULL,
-                tags       TEXT NOT NULL DEFAULT '[]',
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            );",
-        )
-        .map_err(|e| format!("Failed to initialise memory schema: {e}"))?;
+        // Eagerly provision the table so the first write never pays the cost.
+        run_sync(ensure_table(&db))
+            .map_err(|e| format!("Cannot provision agent memory table: {e}"))?;
 
         tracing::info!(
             target: "cortex_memory",
-            path = %db_path.display(),
-            "Cortex long-term memory database ready"
+            table = TABLE,
+            "Cortex agent memory table ready (LanceDB/Arrow)"
         );
-
-        Ok(Self {
-            conn: Mutex::new(conn),
-        })
+        Ok(Self { db })
     }
 
     // ── Write ─────────────────────────────────────────────────────────────
 
-    /// Insert or replace a memory entry.
-    ///
-    /// `tags` is serialised to a JSON array string for storage.
+    /// Insert or replace a memory entry (upsert semantics — delete-then-add).
     pub fn set(&self, key: &str, value: &str, tags: &[String]) -> Result<(), String> {
-        let tags_json = serde_json::to_string(tags)
-            .map_err(|e| format!("Failed to serialise tags: {e}"))?;
-
-        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
-        conn.execute(
-            "INSERT INTO memory (key, value, tags, updated_at)
-             VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
-             ON CONFLICT(key) DO UPDATE SET
-                 value      = excluded.value,
-                 tags       = excluded.tags,
-                 updated_at = CURRENT_TIMESTAMP",
-            params![key, value, tags_json],
-        )
-        .map_err(|e| format!("Failed to store memory entry '{key}': {e}"))?;
-
-        tracing::debug!(target: "cortex_memory", key = %key, "memory entry stored");
-        Ok(())
+        run_sync(set_async(&self.db, key, value, tags))
+            .map_err(|e| e.to_string())
     }
 
-    /// Delete a memory entry.  Returns `true` if a row was deleted.
+    /// Delete a memory entry.  Returns `true` if a row was found and deleted.
     pub fn delete(&self, key: &str) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
-        let n = conn
-            .execute("DELETE FROM memory WHERE key = ?1", params![key])
-            .map_err(|e| format!("Failed to delete memory entry '{key}': {e}"))?;
-        Ok(n > 0)
+        run_sync(delete_async(&self.db, key))
+            .map_err(|e| e.to_string())
     }
 
     // ── Read ──────────────────────────────────────────────────────────────
 
-    /// Retrieve a single memory entry by exact key.
+    /// Retrieve a single entry by exact key.
     ///
     /// Returns `None` if the key does not exist.
     pub fn get(&self, key: &str) -> Result<Option<MemoryEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT key, value, tags, updated_at FROM memory WHERE key = ?1",
-            )
-            .map_err(|e| format!("Failed to prepare get query: {e}"))?;
-
-        let mut rows = stmt
-            .query_map(params![key], row_to_entry)
-            .map_err(|e| format!("Query failed: {e}"))?;
-
-        match rows.next() {
-            Some(Ok(entry)) => Ok(Some(entry)),
-            Some(Err(e))    => Err(format!("Row error: {e}")),
-            None            => Ok(None),
-        }
+        run_sync(get_async(&self.db, key))
+            .map_err(|e| e.to_string())
     }
 
-    /// Search memory entries whose `tags` JSON array contains the given tag.
+    /// Search entries whose `tags` JSON array contains the given tag.
     ///
     /// Uses a LIKE scan on the serialised JSON string — efficient enough for
-    /// the expected number of memory rows (< 10 000) without an index.
+    /// the expected number of memory rows (< 100 000).
     pub fn search_by_tag(&self, tag: &str) -> Result<Vec<MemoryEntry>, String> {
-        // Escape % and _ in the tag string to avoid SQL LIKE mismatches.
-        let escaped = tag.replace('%', "\\%").replace('_', "\\_");
-        let pattern = format!("%\"{escaped}\"%");
-
-        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT key, value, tags, updated_at FROM memory
-                 WHERE tags LIKE ?1 ESCAPE '\\'
-                 ORDER BY updated_at DESC",
-            )
-            .map_err(|e| format!("Failed to prepare search query: {e}"))?;
-
-        let rows = stmt
-            .query_map(params![pattern], row_to_entry)
-            .map_err(|e| format!("Query failed: {e}"))?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Row collect error: {e}"))
+        run_sync(search_by_tag_async(&self.db, tag))
+            .map_err(|e| e.to_string())
     }
 
-    /// Return every entry in the database, ordered by last-updated descending.
+    /// Return every entry in the table, ordered by last-updated descending.
     pub fn list_all(&self) -> Result<Vec<MemoryEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| format!("DB lock poisoned: {e}"))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT key, value, tags, updated_at FROM memory ORDER BY updated_at DESC",
-            )
-            .map_err(|e| format!("Failed to prepare list query: {e}"))?;
-
-        let rows = stmt
-            .query_map([], row_to_entry)
-            .map_err(|e| format!("Query failed: {e}"))?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Row collect error: {e}"))
+        run_sync(list_all_async(&self.db))
+            .map_err(|e| e.to_string())
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Async implementations (free functions avoid self + async borrow issues)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async fn ensure_table(db: &LanceDb) -> anyhow::Result<()> {
+    get_table(db).await.map(|_| ())
+}
+
+/// Open (or lazily create) the `cortex_agent_memory` LanceDB table.
+async fn get_table(db: &LanceDb) -> anyhow::Result<lancedb::Table> {
+    let schema = kv_schema();
+    match db.conn().open_table(TABLE).execute().await {
+        Ok(t) => Ok(t),
+        Err(_) => {
+            // Table doesn't exist yet — create it with an empty seed batch.
+            let empty  = RecordBatch::new_empty(schema.clone());
+            let reader = RecordBatchIterator::new(vec![Ok(empty)], schema);
+            Ok(db.conn().create_table(TABLE, reader).execute().await?)
+        }
+    }
+}
+
+/// Upsert: first remove any existing row with this key, then insert the new row.
+async fn set_async(
+    db: &LanceDb,
+    key: &str,
+    value: &str,
+    tags: &[String],
+) -> anyhow::Result<()> {
+    let table = get_table(db).await?;
+
+    // Remove stale row first so the key stays unique.
+    table.delete(&format!("key = '{}'", esc(key))).await?;
+
+    let tags_json = serde_json::to_string(tags)?;
+    let now_ms    = chrono::Utc::now().timestamp_millis();
+    let batch     = build_row(key, value, &tags_json, now_ms)?;
+    let schema    = kv_schema();
+    let reader    = RecordBatchIterator::new(vec![Ok(batch)], schema);
+
+    table.add(reader).execute().await?;
+
+    tracing::debug!(target: "cortex_memory", key = %key, "memory entry stored");
+    Ok(())
+}
+
+async fn delete_async(db: &LanceDb, key: &str) -> anyhow::Result<bool> {
+    let table  = get_table(db).await?;
+    let filter = format!("key = '{}'", esc(key));
+
+    // Check existence first — LanceDB `delete` returns `()`, not a row count.
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .only_if(filter.as_str())
+        .limit(1)
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+    let existed = batches.iter().any(|b| b.num_rows() > 0);
+
+    table.delete(&filter).await?;
+    Ok(existed)
+}
+
+async fn get_async(db: &LanceDb, key: &str) -> anyhow::Result<Option<MemoryEntry>> {
+    let table   = get_table(db).await?;
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .only_if(format!("key = '{}'", esc(key)))
+        .limit(1)
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    for batch in &batches {
+        if batch.num_rows() > 0 {
+            return Ok(Some(row_to_entry(batch, 0)));
+        }
+    }
+    Ok(None)
+}
+
+async fn search_by_tag_async(db: &LanceDb, tag: &str) -> anyhow::Result<Vec<MemoryEntry>> {
+    let table   = get_table(db).await?;
+
+    // LIKE filter against the JSON-serialised tags string.
+    // e.g. tag="rust" → filter: tags LIKE '%"rust"%'
+    let escaped = esc(tag);
+    let filter  = format!(r#"tags LIKE '%"{escaped}"%'"#);
+
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .only_if(filter.as_str())
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    let mut entries = batches_to_entries(batches);
+    // ISO 8601 strings are lexicographically ordered — newest-first sort works.
+    entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(entries)
+}
+
+async fn list_all_async(db: &LanceDb) -> anyhow::Result<Vec<MemoryEntry>> {
+    let table   = get_table(db).await?;
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    let mut entries = batches_to_entries(batches);
+    entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(entries)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Data types
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// A single memory entry returned by reads.
+/// A single memory entry returned by read operations.
 #[derive(Debug, serde::Serialize)]
 pub struct MemoryEntry {
     pub key:        String,
     pub value:      String,
     pub tags:       Vec<String>,
+    /// ISO 8601 timestamp string (e.g. `"2024-01-15T12:34:56.789Z"`).
     pub updated_at: String,
 }
 
@@ -232,13 +273,97 @@ pub struct MemoryEntry {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
-    let key:        String = row.get(0)?;
-    let value:      String = row.get(1)?;
-    let tags_json:  String = row.get(2)?;
-    let updated_at: String = row.get(3)?;
-
-    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-
-    Ok(MemoryEntry { key, value, tags, updated_at })
+/// Build a single-row Arrow `RecordBatch` for a KV memory entry.
+fn build_row(
+    key: &str,
+    value: &str,
+    tags_json: &str,
+    updated_at_ms: i64,
+) -> anyhow::Result<RecordBatch> {
+    Ok(RecordBatch::try_new(
+        kv_schema(),
+        vec![
+            Arc::new(StringArray::from(vec![key]))             as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![value]))           as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![Some(tags_json)])) as Arc<dyn Array>,
+            Arc::new(Int64Array::from(vec![Some(updated_at_ms)])) as Arc<dyn Array>,
+        ],
+    )?)
 }
+
+/// Extract a string column value from a `RecordBatch` at the given row index.
+fn read_str(batch: &RecordBatch, col: &str, row: usize) -> String {
+    batch
+        .column_by_name(col)
+        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+        .map(|a| if a.is_null(row) { String::new() } else { a.value(row).to_string() })
+        .unwrap_or_default()
+}
+
+/// Convert a collection of `RecordBatch`es into `MemoryEntry` values (zero-copy
+/// column reads via Arrow's `as_any().downcast_ref` pattern).
+fn batches_to_entries(batches: Vec<RecordBatch>) -> Vec<MemoryEntry> {
+    let mut entries = Vec::new();
+    for batch in &batches {
+        for row in 0..batch.num_rows() {
+            entries.push(row_to_entry(batch, row));
+        }
+    }
+    entries
+}
+
+/// Build a `MemoryEntry` from a single row in a `RecordBatch`.
+fn row_to_entry(batch: &RecordBatch, row: usize) -> MemoryEntry {
+    let key       = read_str(batch, "key",   row);
+    let value     = read_str(batch, "value", row);
+    let tags_json = read_str(batch, "tags",  row);
+
+    let updated_at_ms = batch
+        .column_by_name("updated_at")
+        .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
+        .map(|a| if a.is_null(row) { 0_i64 } else { a.value(row) })
+        .unwrap_or(0);
+
+    let tags:       Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+    let updated_at: String      = ms_to_iso(updated_at_ms);
+
+    MemoryEntry { key, value, tags, updated_at }
+}
+
+/// Format a Unix-epoch-millisecond timestamp as an ISO 8601 string.
+fn ms_to_iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt: chrono::DateTime<chrono::Utc>| dt.to_rfc3339())
+        .unwrap_or_else(|| ms.to_string())
+}
+
+/// Escape a string for safe embedding inside a LanceDB SQL filter expression
+/// (DataFusion dialect — single-quote–only escaping required).
+fn esc(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sync / async bridge
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Run an async future to completion regardless of the calling context.
+///
+/// | Call-site context         | Mechanism                             |
+/// |---------------------------|---------------------------------------|
+/// | Inside multi-thread Tokio | `block_in_place` + `handle.block_on` |
+/// | Outside any Tokio runtime | Fresh `current_thread` runtime        |
+fn run_sync<F, T>(f: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(f)),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("cortex-memory: failed to build Tokio runtime")
+            .block_on(f),
+    }
+}
+

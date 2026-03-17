@@ -72,10 +72,12 @@ cortex-db   = { path = "../cortex-db" }
 cron   = "0.12"
 chrono = { version = "0.4", features = ["clock"] }
 
-# ── Phase 37: Cortex Memory Core ──────────────────────────────────────────────
-# Bundled SQLite — zero-setup embedded database for the long-term memory store.
-# Use the workspace version (0.32 + bundled) to avoid duplicate libsqlite3-sys.
-rusqlite.workspace = true
+# ── Phase 37 → 44: Cortex Memory Core (LanceDB/Arrow — replaces rusqlite) ────
+# Reuse the workspace LanceDB + Arrow stack already present in cortex-db;
+# a separate SQLite file is no longer needed.
+lancedb.workspace     = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
 
 # ── Phase 38: OS Intercom — native desktop notifications ─────────────────────
 notify-rust = "4"

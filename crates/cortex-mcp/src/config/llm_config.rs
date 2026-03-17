@@ -39,6 +39,10 @@
 //! `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `DEEP_RESEARCH_LLM_MODEL`
 //! env vars are used so existing setups are never broken.
 
+// All symbols here are infrastructure for caller use — suppress Rust's
+// dead-code lints for items not yet wired into the hot path.
+#![allow(dead_code)]
+
 // ── Inline implementation (no longer re-exported from cortex-scout) ──────────
 
 use std::collections::HashMap;

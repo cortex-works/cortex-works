@@ -2212,6 +2212,8 @@ name = "cortex-mcp"
 version = "0.2.0-alpha"
 dependencies = [
  "anyhow",
+ "arrow-array",
+ "arrow-schema",
  "axum",
  "chrono",
  "cortex-act",
@@ -2224,9 +2226,9 @@ dependencies = [
  "dirs 6.0.0",
  "flate2",
  "futures-util",
+ "lancedb",
  "notify-rust",
  "reqwest 0.12.28",
- "rusqlite",
  "serde",
  "serde_json",
  "tar",
