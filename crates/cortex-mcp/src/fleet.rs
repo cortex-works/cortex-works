@@ -47,11 +47,12 @@ use std::time::Instant;
 
 use anyhow::Result;
 use axum::{
+    Json,
     Router,
     extract::{State, WebSocketUpgrade, ws::WebSocket},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
@@ -361,6 +362,92 @@ fn artifacts_root() -> Result<std::path::PathBuf> {
     Ok(root)
 }
 
+// ── Artifacts list ────────────────────────────────────────────────────────────
+
+/// `GET /fleet/artifacts`
+///
+/// Returns a JSON array of `.tar.gz` files present in the workspaces root,
+/// each with:
+/// - `filename`    — the bare filename
+/// - `size_bytes`  — file size in bytes
+/// - `download_url` — direct URL served through `/artifacts/<filename>`
+async fn artifacts_list_handler() -> impl IntoResponse {
+    let root = match artifacts_root() {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    };
+
+    let rd = match std::fs::read_dir(&root) {
+        Ok(d) => d,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Could not read artifacts directory: {e}"),
+            )
+                .into_response();
+        }
+    };
+
+    let mut artifacts: Vec<serde_json::Value> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let filename = path.file_name()?.to_str()?.to_string();
+            if !filename.ends_with(".tar.gz") {
+                return None;
+            }
+            let size_bytes = path.metadata().map(|m| m.len()).unwrap_or(0);
+            let download_url =
+                format!("http://127.0.0.1:{FLEET_PORT}/artifacts/{filename}");
+            Some(serde_json::json!({
+                "filename":     filename,
+                "size_bytes":   size_bytes,
+                "download_url": download_url,
+            }))
+        })
+        .collect();
+
+    artifacts.sort_by(|a, b| {
+        a["filename"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["filename"].as_str().unwrap_or(""))
+    });
+
+    Json(artifacts).into_response()
+}
+
+// ── OTA REST trigger ──────────────────────────────────────────────────────────
+
+#[derive(serde::Deserialize)]
+struct OtaRequest {
+    download_url_template: String,
+}
+
+/// `POST /fleet/ota`
+///
+/// Accepts `{ "download_url_template": "…" }` and fans out the OS-appropriate
+/// update command to every connected node, reusing the same dispatch logic as
+/// the `cortex_fleet_ota_update` MCP tool.
+async fn ota_rest_handler(Json(body): Json<OtaRequest>) -> impl IntoResponse {
+    let template = body.download_url_template;
+    if template.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "'download_url_template' must not be empty")
+            .into_response();
+    }
+    match tokio::task::spawn_blocking(move || {
+        crate::tools::fleet::ota_dispatch(&template)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// Start the Fleet Commander HTTP/WebSocket server.
 ///
 /// Blocks until the listener exits (i.e. forever under normal operation).
@@ -375,6 +462,8 @@ pub async fn run_fleet_server() -> Result<()> {
     let app = Router::new()
         .route("/node/register", get(register_handler))
         .route("/fleet/network-map", get(network_map_handler))
+        .route("/fleet/artifacts", get(artifacts_list_handler))
+        .route("/fleet/ota", post(ota_rest_handler))
         .nest_service("/artifacts", ServeDir::new(artifacts_dir.clone()))
         .with_state(state);
 

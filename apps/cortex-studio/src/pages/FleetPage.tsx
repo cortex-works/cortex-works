@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,6 +41,12 @@ interface FleetNetworkMap {
   pipelines: ActivePipeline[];
 }
 
+interface ArtifactEntry {
+  filename: string;
+  size_bytes: number;
+  download_url: string;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -59,6 +65,12 @@ function shortPath(p: string): string {
   const parts = p.split("/").filter(Boolean);
   if (parts.length <= 2) return p;
   return "…/" + parts.slice(-2).join("/");
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -201,6 +213,148 @@ function PipelineRow({ pipeline, index }: { pipeline: ActivePipeline; index: num
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Artifact row
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ArtifactRow({ artifact, index }: { artifact: ArtifactEntry; index: number }) {
+  return (
+    <tr className={["text-[12px]", index % 2 === 0 ? "bg-surface-2" : "bg-surface-1"].join(" ")}>
+      <td className="px-4 py-2.5 font-mono text-zinc-300 truncate max-w-[300px]" title={artifact.filename}>
+        {artifact.filename}
+      </td>
+      <td className="px-4 py-2.5 text-zinc-500 tabular-nums text-right">
+        {formatBytes(artifact.size_bytes)}
+      </td>
+      <td className="px-4 py-2.5">
+        <a
+          href={artifact.download_url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 text-accent text-[11px] font-medium hover:underline"
+        >
+          <svg className="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 2v9M4.5 7.5 8 11l3.5-3.5M2 13h12" />
+          </svg>
+          Download
+        </a>
+      </td>
+    </tr>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OTA dialog
+// ─────────────────────────────────────────────────────────────────────────────
+
+const DEFAULT_OTA_TEMPLATE =
+  "https://github.com/your-org/cortex-remote/releases/latest/download/cortex-remote-{os}-{arch}.tar.gz";
+
+function OtaDialog({
+  onClose,
+}: {
+  onClose: () => void;
+}) {
+  const [template, setTemplate] = useState(DEFAULT_OTA_TEMPLATE);
+  const [loading, setLoading]   = useState(false);
+  const [result, setResult]     = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  const handleBroadcast = async () => {
+    if (!template.trim()) return;
+    setLoading(true);
+    setResult(null);
+    try {
+      const res = await invoke<Record<string, unknown>>("trigger_ota_update", { template });
+      setResult(JSON.stringify(res, null, 2));
+    } catch (err) {
+      setResult(`Error: ${String(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="bg-surface-1 border border-border rounded-2xl p-6 w-[520px] max-w-[95vw] flex flex-col gap-4 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-zinc-100">Broadcast OTA Update</h3>
+            <p className="text-[12px] text-zinc-500 mt-0.5">
+              Sends a download + install + restart command to every connected fleet node.
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1 rounded text-zinc-600 hover:text-zinc-300 hover:bg-surface-3 transition-colors"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+              strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 3l10 10M13 3L3 13" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            Download URL Template
+          </label>
+          <input
+            ref={inputRef}
+            type="text"
+            value={template}
+            onChange={(e) => setTemplate(e.target.value)}
+            placeholder="https://…/cortex-remote-{os}-{arch}.tar.gz"
+            className="w-full px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200 text-[12px] font-mono placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/50"
+          />
+          <p className="text-[11px] text-zinc-600">
+            Use <code className="text-zinc-400 bg-zinc-800 px-1 rounded text-[10px]">{"{os}"}</code> and{" "}
+            <code className="text-zinc-400 bg-zinc-800 px-1 rounded text-[10px]">{"{arch}"}</code> as per-node placeholders.
+          </p>
+        </div>
+
+        {result && (
+          <pre className="max-h-48 overflow-auto text-[11px] font-mono text-zinc-300 bg-surface-3 border border-border rounded-lg p-3 whitespace-pre-wrap break-all">
+            {result}
+          </pre>
+        )}
+
+        <div className="flex gap-2.5 justify-end">
+          <button
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-lg border border-border text-zinc-400 text-[12px] font-medium hover:bg-surface-3 transition-colors"
+          >
+            Close
+          </button>
+          <button
+            onClick={handleBroadcast}
+            disabled={loading || !template.trim()}
+            className="px-4 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-300 text-[12px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+          >
+            {loading ? (
+              <>
+                <span className="w-3 h-3 rounded-full border border-orange-400 border-t-transparent animate-spin" />
+                Sending…
+              </>
+            ) : (
+              "Broadcast Update"
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // FleetPage
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -209,6 +363,8 @@ export default function FleetPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  const [artifacts, setArtifacts]     = useState<ArtifactEntry[]>([]);
+  const [showOtaDialog, setShowOtaDialog] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
@@ -223,18 +379,31 @@ export default function FleetPage() {
     }
   }, []);
 
+  const fetchArtifacts = useCallback(async () => {
+    try {
+      const result = await invoke<ArtifactEntry[]>("get_artifacts");
+      setArtifacts(result);
+    } catch {
+      // Fleet may not be running yet — silently ignore
+    }
+  }, []);
+
   // Initial load + auto-refresh every 5 s
   useEffect(() => {
     let active = true;
     fetchData();
+    fetchArtifacts();
     const id = setInterval(() => {
-      if (active) fetchData();
+      if (active) {
+        fetchData();
+        fetchArtifacts();
+      }
     }, 5000);
     return () => {
       active = false;
       clearInterval(id);
     };
-  }, [fetchData]);
+  }, [fetchData, fetchArtifacts]);
 
   // ── Loading ───────────────────────────────────────────────────────────────
   if (loading) {
@@ -274,6 +443,7 @@ export default function FleetPage() {
 
   return (
     <div className="px-6 py-5 animate-fade-in space-y-6">
+      {showOtaDialog && <OtaDialog onClose={() => setShowOtaDialog(false)} />}
 
       {/* ── Page header ─────────────────────────────────────────────────── */}
       <div className="flex items-start justify-between gap-4">
@@ -289,6 +459,17 @@ export default function FleetPage() {
               Updated {lastRefresh.toLocaleTimeString()}
             </span>
           )}
+          <button
+            onClick={() => setShowOtaDialog(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/25 text-orange-400 text-[12px] font-semibold transition-colors"
+            title="Broadcast an OTA update command to all connected fleet nodes"
+          >
+            <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+              strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 1.5 10.5 6H14l-3 2.5 1.5 4.5L8 10.5l-4.5 2.5 1.5-4.5L2 6h3.5z" />
+            </svg>
+            Broadcast OTA Update
+          </button>
           <button
             onClick={fetchData}
             title="Refresh"
@@ -458,6 +639,44 @@ export default function FleetPage() {
               <tbody>
                 {data.pipelines.map((pipeline, i) => (
                   <PipelineRow key={pipeline.id} pipeline={pipeline} index={i} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* ── Generated Artifacts ──────────────────────────────────────────── */}
+      <section>
+        <h2 className="text-[13px] font-semibold text-zinc-300 mb-3">
+          Generated Artifacts
+          <span className="ml-2 text-[11px] text-zinc-600 font-normal">({artifacts.length})</span>
+        </h2>
+
+        {artifacts.length === 0 ? (
+          <div className="flex items-center gap-3 px-4 py-3 rounded-lg border border-dashed border-zinc-800 bg-surface-2 text-zinc-600 text-[12px]">
+            <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+              strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 13V6l4-4 4 4v7H4z" />
+              <path d="M6 13V9h4v4" />
+            </svg>
+            No packaged workspaces found. Use{" "}
+            <code className="px-1 bg-zinc-800 rounded text-zinc-400 text-[10px]">cortex_os_archive_workspace</code>
+            {" "}to export a workspace as a distributable archive.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border overflow-hidden">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-surface-3">
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">File</th>
+                  <th className="px-4 py-2 text-right text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Size</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {artifacts.map((a, i) => (
+                  <ArtifactRow key={a.filename} artifact={a} index={i} />
                 ))}
               </tbody>
             </table>

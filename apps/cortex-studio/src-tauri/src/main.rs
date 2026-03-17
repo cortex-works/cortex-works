@@ -1808,6 +1808,46 @@ fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
 // Fleet Command Center
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Fetch the list of `.tar.gz` artifacts from the Fleet Commander artifact gateway.
+///
+/// Calls `GET http://127.0.0.1:47476/fleet/artifacts`.
+/// Each entry has `filename`, `size_bytes`, and `download_url`.
+#[tauri::command]
+fn get_artifacts() -> Result<Vec<serde_json::Value>, String> {
+    const ARTIFACTS_URL: &str = "http://127.0.0.1:47476/fleet/artifacts";
+    ureq::get(ARTIFACTS_URL)
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Transport(t) => {
+                format!("Fleet server unavailable (is cortex-mcp running?): {t}")
+            }
+            other => format!("Artifacts request failed: {other}"),
+        })?
+        .into_json::<Vec<serde_json::Value>>()
+        .map_err(|e| format!("Failed to parse artifacts response: {e}"))
+}
+
+/// Trigger a fleet-wide OTA update via the Fleet Commander.
+///
+/// Calls `POST http://127.0.0.1:47476/fleet/ota` with the given URL template.
+/// The template may contain `{os}` and `{arch}` placeholders that are resolved
+/// per-node before the download command is dispatched.
+#[tauri::command]
+fn trigger_ota_update(template: String) -> Result<serde_json::Value, String> {
+    const OTA_URL: &str = "http://127.0.0.1:47476/fleet/ota";
+    ureq::post(OTA_URL)
+        .set("Content-Type", "application/json")
+        .send_json(serde_json::json!({ "download_url_template": template }))
+        .map_err(|e| match e {
+            ureq::Error::Transport(t) => {
+                format!("Fleet server unavailable (is cortex-mcp running?): {t}")
+            }
+            other => format!("OTA request failed: {other}"),
+        })?
+        .into_json::<serde_json::Value>()
+        .map_err(|e| format!("Failed to parse OTA response: {e}"))
+}
+
 /// Fetch real-time fleet topology from the cortex-mcp Fleet Commander.
 ///
 /// Calls `GET http://127.0.0.1:47476/fleet/network-map` — the read-only REST
@@ -1871,6 +1911,8 @@ fn main() {
             set_studio_settings,
             reset_adapter_states,
             get_fleet_network_map,
+            get_artifacts,
+            trigger_ota_update,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {

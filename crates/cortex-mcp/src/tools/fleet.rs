@@ -399,12 +399,9 @@ fn fleet_broadcast(args: &Value) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-fn ota_update(args: &Value) -> Result<String, String> {
-    let download_url_template = args["download_url_template"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("'download_url_template' is required")?;
-
+/// Core OTA dispatch — public so the REST endpoint in `fleet.rs` can reuse
+/// the same logic without going through the MCP argument-parsing layer.
+pub fn ota_dispatch(download_url_template: &str) -> Result<serde_json::Value, String> {
     let nodes: Vec<(String, String, String)> = fleet::NODE_REGISTRY
         .iter()
         .map(|entry| (
@@ -415,13 +412,12 @@ fn ota_update(args: &Value) -> Result<String, String> {
         .collect();
 
     if nodes.is_empty() {
-        return serde_json::to_string_pretty(&json!({
+        return Ok(json!({
             "total_nodes": 0,
             "signaled_nodes": 0,
             "results": [],
             "message": "No nodes currently connected. Use cortex_fleet_list_nodes to check fleet status."
-        }))
-        .map_err(|e| e.to_string());
+        }));
     }
 
     let mut specs: Vec<DispatchSpec> = Vec::with_capacity(nodes.len());
@@ -493,12 +489,20 @@ fn ota_update(args: &Value) -> Result<String, String> {
         results.push(entry);
     }
 
-    serde_json::to_string_pretty(&json!({
+    Ok(json!({
         "total_nodes": nodes_count(&results),
         "signaled_nodes": signaled_nodes,
         "results": results,
     }))
-    .map_err(|e| e.to_string())
+}
+
+fn ota_update(args: &Value) -> Result<String, String> {
+    let download_url_template = args["download_url_template"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'download_url_template' is required")?;
+    let value = ota_dispatch(download_url_template)?;
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
 }
 
 fn nodes_count(results: &[Value]) -> usize {
