@@ -187,6 +187,69 @@ Cargo aliases still available in `.cargo/config.toml`:
 - Keep ignore rules centralized in the root `.gitignore` unless a nested tool truly requires local-only patterns that cannot be expressed from the workspace root.
 - Keep commits scoped by concern: UI, scripts, versioning, docs, runtime behavior.
 
+## Fleet Deployment
+
+`cortex-remote` is the fleet node agent. It connects back to `cortex-mcp` over a WebSocket and lets the hub orchestrate shell commands, file transfers, wormhole relays, AST mirrors, and embedded scout browsing on any registered host — without VPN access.
+
+### One-liner installers
+
+**Linux / macOS** (requires `curl` or `wget`; `sudo` needed for system-wide service):
+
+```bash
+# System-wide  (systemd on Linux, LaunchDaemon on macOS)
+curl -fsSL https://raw.githubusercontent.com/cortex-works/cortex-works/main/scripts/install_remote.sh \
+  | sudo bash -s -- --hub-host <HUB_IP> --hub-port 9100
+
+# User-scoped  (systemd --user on Linux, LaunchAgent on macOS — no sudo)
+curl -fsSL https://raw.githubusercontent.com/cortex-works/cortex-works/main/scripts/install_remote.sh \
+  | bash -s -- --user --hub-host <HUB_IP>
+```
+
+**Windows** (PowerShell 5.1+, self-elevates to Admin):
+
+```powershell
+irm https://raw.githubusercontent.com/cortex-works/cortex-works/main/scripts/install_remote.ps1 `
+  | iex  # uses defaults; add -HubHost and -HubPort as needed
+```
+
+Or download and run directly:
+
+```powershell
+.\install_remote.ps1 -HubHost 10.0.0.5 -HubPort 9100 -NodeName mybox
+```
+
+### Installer CLI reference
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--hub-host HOST` | `hub` | Hostname/IP of the `cortex-mcp` hub |
+| `--hub-port PORT` | `9100` | WebSocket listen port on the hub |
+| `--node-name NAME` | `hostname` | Node identifier shown in fleet topology |
+| `--install-dir DIR` | `/usr/local/bin` | Where to place the binary |
+| `--version TAG` | `latest` | GitHub release tag (e.g. `v0.3.0`) |
+| `--user` | (off) | User-scoped service (no root required) |
+| `--skip-service` | (off) | Binary install only; skip service creation |
+
+Windows equivalent flags use `-HubHost`, `-HubPort`, `-NodeName`, `-InstallDir`, `-Version`, `-SkipService`.
+
+### What the installer does
+
+1. Detects OS+arch and downloads the matching release archive from GitHub.
+2. Installs the binary to the chosen `install-dir`.
+3. Creates and starts a persistent service:
+   - **Linux** — `systemd` unit (`/etc/systemd/system/cortex-remote.service` or `~/.config/systemd/user/`)
+   - **macOS** — `launchd` plist (`/Library/LaunchDaemons/` or `~/Library/LaunchAgents/`)
+   - **Windows** — Windows Service `CortexRemote` with failure-recovery restart policy
+
+### Verifying connectivity
+
+Once installed, the node appears in `cortex_fleet_list_nodes` within a few seconds of the service starting. Use `cortex_fleet_network_map` to visualize the full topology including active mirror links.
+
+```
+cortex_fleet_list_nodes {}
+cortex_fleet_network_map {}
+```
+
 ## Related docs
 
 - [README.md](README.md)
