@@ -13,8 +13,8 @@
 //! ## System prompt source
 //! Rules with `scope = "compressor"` are loaded live from the `agent_rules`
 //! LanceDB table (managed in cortex-studio UI via `cortex_learn_rule`).
-use serde_json::Value;
 use super::db_rules;
+use serde_json::Value;
 
 // ─── Inference-settings resolver ─────────────────────────────────────────────
 
@@ -24,12 +24,16 @@ use super::db_rules;
 /// port probe on 8080–8089 for backward compatibility.
 fn resolve_llm_endpoint() -> Option<(String, String)> {
     // 1. Read inference settings file
-    if let Some(settings_path) = dirs::home_dir()
-        .map(|h| h.join(".cortex").join("inference_settings.json"))
+    if let Some(settings_path) =
+        dirs::home_dir().map(|h| h.join(".cortex").join("inference_settings.json"))
     {
         if let Ok(raw) = std::fs::read_to_string(&settings_path) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                let base = v["url"].as_str().unwrap_or("").trim_end_matches('/').to_string();
+                let base = v["url"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim_end_matches('/')
+                    .to_string();
                 let api_key = v["api_key"].as_str().unwrap_or("").to_string();
                 if !base.is_empty() {
                     let url = if base.ends_with("/v1") || base.contains("/v1/") {
@@ -50,7 +54,10 @@ fn resolve_llm_endpoint() -> Option<(String, String)> {
         )
         .is_ok()
         {
-            return Some((format!("http://127.0.0.1:{port}/v1/chat/completions"), String::new()));
+            return Some((
+                format!("http://127.0.0.1:{port}/v1/chat/completions"),
+                String::new(),
+            ));
         }
     }
     None
@@ -75,12 +82,10 @@ pub fn run(args: &Value) -> Result<String, String> {
         return call_endpoint(&url, &api_key, &system_prompt, user_prompt, 0.1, 512);
     }
 
-    Err(
-        "⚠️ Robot Language engine unavailable — no LLM configured. \
+    Err("⚠️ Robot Language engine unavailable — no LLM configured. \
          Configure via POST http://127.0.0.1:47474/api/inference/settings, then retry. \
          Raw prompt forwarded for this turn."
-            .into(),
-    )
+        .into())
 }
 
 // ─── Shared HTTP call helper ──────────────────────────────────────────────────

@@ -153,7 +153,10 @@ mod tests {
         let project = env::var("CORTEX_RULES_PUSH_SMOKE_PATH")
             .expect("set CORTEX_RULES_PUSH_SMOKE_PATH to a real project path");
         let project_path = Path::new(&project);
-        assert!(project_path.exists(), "project path does not exist: {project}");
+        assert!(
+            project_path.exists(),
+            "project path does not exist: {project}"
+        );
 
         let out_path = project_path.join(".cursorrules");
         let backup_path: PathBuf = project_path.join(".cursorrules.cortex-smoke-backup");

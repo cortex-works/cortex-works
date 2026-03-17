@@ -46,8 +46,8 @@ static EMBEDDER: OnceLock<Option<CachedEmbedder>> = OnceLock::new();
 fn get_embedder() -> Option<&'static CachedEmbedder> {
     EMBEDDER
         .get_or_init(|| {
-            let model_id = std::env::var("CORTEX_MODEL_ID")
-                .unwrap_or_else(|_| DEFAULT_MODEL_ID.to_string());
+            let model_id =
+                std::env::var("CORTEX_MODEL_ID").unwrap_or_else(|_| DEFAULT_MODEL_ID.to_string());
 
             match StaticModel::from_pretrained(&model_id, None, None, None) {
                 Ok(model) => {

@@ -145,7 +145,7 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
             // ── Graceful close from server ────────────────────────────────
             Message::Close(frame) => {
                 tracing::info!(
-                    code   = frame.as_ref().map(|f| f.code.into()).unwrap_or(0u16),
+                    code = frame.as_ref().map(|f| f.code.into()).unwrap_or(0u16),
                     reason = frame.as_ref().map(|f| f.reason.as_ref()).unwrap_or(""),
                     "WS server sent Close frame"
                 );

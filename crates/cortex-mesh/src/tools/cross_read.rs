@@ -109,8 +109,6 @@ pub fn run(args: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(&result).map_err(|e| format!("JSON serialization failed: {e}"))
 }
 
-
-
 // ─── Core extractor ──────────────────────────────────────────────────────────
 
 /// Extract all top-level public items from Rust source.

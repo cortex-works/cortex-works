@@ -145,9 +145,9 @@ fn targets_for_ide(project_root: &Path, ide: Option<&str>) -> Vec<PathBuf> {
     let key = ide.unwrap_or("").trim().to_lowercase();
     match key.as_str() {
         "cursor" => vec![project_root.join(".cursorrules")],
-        "vscode" | "vscodecopilot" => vec![
-            project_root.join(".github").join("copilot-instructions.md"),
-        ],
+        "vscode" | "vscodecopilot" => {
+            vec![project_root.join(".github").join("copilot-instructions.md")]
+        }
         "windsurf" => vec![project_root.join(".windsurfrules")],
         // Claude Code reads CLAUDE.md at the project root (official name).
         "claude" | "claudecode" => vec![project_root.join("CLAUDE.md")],
@@ -161,7 +161,10 @@ fn targets_for_ide(project_root: &Path, ide: Option<&str>) -> Vec<PathBuf> {
         "antigravity" => vec![project_root.join(".antigravityrules")],
         // Trae IDE stores rules at .trae/rules/project_rules.md.
         "trae" => vec![
-            project_root.join(".trae").join("rules").join("project_rules.md"),
+            project_root
+                .join(".trae")
+                .join("rules")
+                .join("project_rules.md"),
         ],
         // Generic fallback: write all common standard files.
         _ => vec![
@@ -321,7 +324,6 @@ fn decode_uri_component(s: &str) -> String {
 /// bootstrap writes → `FileModified` event → clear_cache → bootstrap →
 /// file already has header → skip → loop breaks.
 fn prepend_payload_if_missing(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-
     if let Some(parent) = path.parent() {
         if !parent.exists() {
             std::fs::create_dir_all(parent)?;

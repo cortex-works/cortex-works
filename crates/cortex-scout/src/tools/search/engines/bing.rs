@@ -2,7 +2,7 @@ use crate::types::SearchResult;
 use base64::Engine as _;
 use scraper::{Html, Selector};
 
-use super::{fetch_serp_html, EngineError};
+use super::{EngineError, fetch_serp_html};
 
 fn normalize_bing_href(href: &str) -> Option<String> {
     let href = href.trim();

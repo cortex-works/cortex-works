@@ -45,7 +45,9 @@ impl ShadowDeepResearchConfig {
             return Some(k);
         }
         // 3. Legacy env var fallback.
-        std::env::var("OPENAI_API_KEY").ok().filter(|v| !v.trim().is_empty())
+        std::env::var("OPENAI_API_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
     }
 
     /// LLM base URL: JSON field → unified `~/.cortex/llm_config.json` → `OPENAI_BASE_URL`
@@ -149,25 +151,20 @@ pub fn load_shadow_config() -> ShadowConfig {
 
     for path in &candidates {
         match std::fs::read_to_string(path) {
-            Ok(contents) => {
-                match serde_json::from_str::<ShadowConfig>(&contents) {
-                    Ok(cfg) => {
-                        tracing::info!(
-                            "cortex-scout.json loaded from {}",
-                            path.display()
-                        );
-                        return cfg;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "cortex-scout.json parse error at {}: {} — using defaults",
-                            path.display(),
-                            e
-                        );
-                        return ShadowConfig::default();
-                    }
+            Ok(contents) => match serde_json::from_str::<ShadowConfig>(&contents) {
+                Ok(cfg) => {
+                    tracing::info!("cortex-scout.json loaded from {}", path.display());
+                    return cfg;
                 }
-            }
+                Err(e) => {
+                    tracing::warn!(
+                        "cortex-scout.json parse error at {}: {} — using defaults",
+                        path.display(),
+                        e
+                    );
+                    return ShadowConfig::default();
+                }
+            },
             Err(_) => continue, // file not found at this path — try next
         }
     }

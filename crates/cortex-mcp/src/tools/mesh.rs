@@ -3,8 +3,8 @@
 //! Schemas and handlers co-located in [`register_tools`] — no separate
 //! `TOOL_NAMES` const array.
 
-use serde_json::{Value, json};
 use super::registry::{CortexTool, ToolHandler};
+use serde_json::{Value, json};
 
 /// Synchronous handler shared by all cortex-mesh tools.
 fn mesh_handler(

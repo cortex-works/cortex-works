@@ -9,13 +9,13 @@ use uuid::Uuid;
 use arrow_array::Array;
 use arrow_array::RecordBatchIterator;
 use arrow_array::{
-    types::Float32Type, FixedSizeListArray, Float32Array, Int64Array, RecordBatch, StringArray,
+    FixedSizeListArray, Float32Array, Int64Array, RecordBatch, StringArray, types::Float32Type,
 };
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
 use lancedb::{
-    query::{ExecutableQuery, QueryBase},
     Table,
+    query::{ExecutableQuery, QueryBase},
 };
 
 /// Entry type for history records

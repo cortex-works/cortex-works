@@ -2020,12 +2020,15 @@ name = "cortex-act"
 version = "0.2.0-alpha"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "cortex-db",
  "cortexast",
  "dirs 6.0.0",
+ "enigo",
  "glob",
  "ignore",
+ "image",
  "regex",
  "serde",
  "serde_json",
@@ -2044,6 +2047,7 @@ dependencies = [
  "tree-sitter-xml",
  "tree-sitter-yaml",
  "ureq",
+ "xcap",
 ]
 
 [[package]]
@@ -2075,12 +2079,12 @@ dependencies = [
  "cortex-act",
  "cortex-db",
  "cortex-mesh",
- "cortex-scout",
  "cortex_sync",
  "cortexast",
  "dashmap",
  "dirs 6.0.0",
  "futures-util",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

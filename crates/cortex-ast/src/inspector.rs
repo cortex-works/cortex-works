@@ -4350,7 +4350,8 @@ pub fn run_diagnostics(repo_root: &Path) -> Result<String> {
     let has_package_json = abs_root.join("package.json").exists();
     let has_go = abs_root.join("go.mod").exists();
     let has_pom = abs_root.join("pom.xml").exists();
-    let has_gradle = abs_root.join("build.gradle").exists() || abs_root.join("build.gradle.kts").exists();
+    let has_gradle =
+        abs_root.join("build.gradle").exists() || abs_root.join("build.gradle.kts").exists();
 
     if !has_cargo && !has_package_json && !has_go && !has_pom && !has_gradle {
         return Ok(format!(
@@ -4395,7 +4396,12 @@ pub fn run_diagnostics(repo_root: &Path) -> Result<String> {
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        Ok(format_generic_diagnostics("go build ./...", output.status.code().unwrap_or(-1), &stdout, &stderr))
+        Ok(format_generic_diagnostics(
+            "go build ./...",
+            output.status.code().unwrap_or(-1),
+            &stdout,
+            &stderr,
+        ))
     } else if has_pom {
         let (cmd, args) = if abs_root.join("mvnw").exists() {
             ("./mvnw", vec!["compile", "-q"])

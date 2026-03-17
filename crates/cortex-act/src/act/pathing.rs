@@ -96,9 +96,10 @@ pub fn resolve_path_from_root(repo_root: &Path, workspace_roots: &[PathBuf], raw
                 .unwrap_or("")
                 .trim_start_matches('/');
 
-            if let Some(root) = root_for_alias(folder_name)
-                .filter(|root| workspace_roots.is_empty() || workspace_roots.iter().any(|candidate| candidate == root))
-            {
+            if let Some(root) = root_for_alias(folder_name).filter(|root| {
+                workspace_roots.is_empty()
+                    || workspace_roots.iter().any(|candidate| candidate == root)
+            }) {
                 return if subpath.is_empty() {
                     root
                 } else {

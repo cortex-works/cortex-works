@@ -1,11 +1,11 @@
 pub mod engines;
 mod service;
 
+use crate::AppState;
 use crate::query_rewriter::{QueryRewriteResult, QueryRewriter};
 use crate::rerank::Reranker;
 use crate::types::*;
-use crate::AppState;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -119,7 +119,7 @@ impl InternalSearchService {
         query: &str,
         max_results: usize,
     ) -> Option<Vec<SearchResult>> {
-        use crate::features::non_robot_search::{execute_non_robot_search, NonRobotSearchConfig};
+        use crate::features::non_robot_search::{NonRobotSearchConfig, execute_non_robot_search};
         use crate::rust_scraper::QualityMode;
 
         // Best-effort: only when explicitly enabled (to avoid unexpected HITL prompts).
@@ -758,9 +758,9 @@ pub async fn search_web_with_params(
                     };
 
                     duplicate_warning = Some(format!(
-                    "⚠️ Similar search found from {} (similarity: {:.2}). Consider checking history first.",
-                    time_str, score
-                ));
+                        "⚠️ Similar search found from {} (similarity: {:.2}). Consider checking history first.",
+                        time_str, score
+                    ));
                     warn!(
                         "Duplicate search detected: {} ({} ago)",
                         entry.query, time_str

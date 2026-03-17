@@ -35,8 +35,6 @@ pub fn run(args: &Value) -> Result<String, String> {
             }
             super::refresh_map::run(&routed)
         }
-        _ => Err(
-            "Invalid or missing 'action'. Use one of: discover | track | refresh".to_string(),
-        ),
+        _ => Err("Invalid or missing 'action'. Use one of: discover | track | refresh".to_string()),
     }
 }

@@ -1,8 +1,8 @@
 use crate::types::SearchResult;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use scraper::{ElementRef, Html, Selector};
 
-use super::{fetch_serp_html, EngineError};
+use super::{EngineError, fetch_serp_html};
 
 fn normalize_google_href(href: &str) -> Option<String> {
     if href.is_empty() {

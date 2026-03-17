@@ -14,7 +14,10 @@ fn mcp_stdio_smoke() {
         .parent()
         .expect("cortex-ast has parent dir")
         .join("cortex-db");
-    assert!(db_root.exists(), "expected sibling cortex-db crate for multi-root smoke test");
+    assert!(
+        db_root.exists(),
+        "expected sibling cortex-db crate for multi-root smoke test"
+    );
 
     let mut child = Command::new(bin)
         .arg("mcp")

@@ -330,7 +330,6 @@ For raw Markdown sources, use web_fetch with output_format: clean_json instead. 
             }),
             icons: vec![CORTEX_SCOUT_ICON],
         },
-
         ToolCatalogEntry {
             name: "fetch_then_extract",
             title: "Fetch Then Extract (Single Call)",
@@ -361,32 +360,32 @@ When `strict=true`, output matches requested schema exactly (no schema drift).",
             }),
             icons: vec![CORTEX_SCOUT_ICON],
         },
-       ToolCatalogEntry {
-        name: "research_history",
-        title: "Search Past Research", 
-        description: "Semantic research memory (LanceDB). Use to retrieve past searches/scrapes and avoid re-fetching the same sources. \
+        ToolCatalogEntry {
+            name: "research_history",
+            title: "Search Past Research",
+            description: "Semantic research memory (LanceDB). Use to retrieve past searches/scrapes and avoid re-fetching the same sources. \
 ⚠️ AGENT RULE: call this BEFORE any web_search or web_fetch — if similarity score >= 0.60 on a returned entry, use that cached result directly and skip the live fetch entirely.",
-        input_schema: serde_json::json!({
+            input_schema: serde_json::json!({
             "type": "object",
             "properties": {
             "query": {
-                "type": "string", 
+                "type": "string",
                 "description": "Semantic search query to find relevant past information (e.g., 'What did I find about Rust safety?')"
             },
             "limit": {
-                "type": "integer", 
-                "minimum": 1, 
+                "type": "integer",
+                "minimum": 1,
                 "maximum": 50,
                 "description": "Number of historical entries to return."
             },
             "threshold": {
-                "type": "number", 
-                "minimum": 0.0, 
+                "type": "number",
+                "minimum": 0.0,
                 "maximum": 1.0,
                 "description": "Similarity score; higher means more exact matches."
             },
             "entry_type": {
-                "type": "string", 
+                "type": "string",
                 "enum": ["search", "scrape"],
                 "description": "Optional: Filter by 'search' queries or 'scrape' content."
             }
@@ -394,7 +393,7 @@ When `strict=true`, output matches requested schema exactly (no schema drift).",
             "required": ["query"]
             }),
             icons: vec![CORTEX_SCOUT_ICON],
-            },
+        },
         ToolCatalogEntry {
             name: "proxy_manager",
             title: "Proxy Control",
@@ -423,28 +422,28 @@ Do NOT wait for further failures — rotate on first block signal.",
         },
         ToolCatalogEntry {
             name: "non_robot_search",
-            title: "Web Fetch (HITL Anti-Bot)", 
+            title: "Web Fetch (HITL Anti-Bot)",
             description: "LAST RESORT for heavy anti-bot (Cloudflare/LinkedIn/CAPTCHA/login). Opens a real browser on the host. Use web_fetch first; use this only when automation is blocked and a human can solve the challenge.",
             input_schema: serde_json::json!({
-                "type": "object",
-                "properties": {
-                "url": {"type": "string", "description": "The URL that is blocking standard bot access."},
-                "output_format": {"type": "string", "enum": ["text", "json"], "default": "json"},
-                "max_chars": {"type": "integer", "minimum": 1, "default": 10000},
-                "use_proxy": {"type": "boolean", "default": false},
-                "quality_mode": {"type": "string", "enum": ["balanced", "aggressive", "high"], "default": "balanced"},
-                "captcha_grace_seconds": {"type": "integer", "minimum": 1, "default": 5, "description": "Seconds to wait for a human to solve a CAPTCHA before checking content again."},
-                "human_timeout_seconds": {"type": "integer", "minimum": 1, "default": 1200, "description": "Soft timeout window (seconds) to wait for human interaction/login. The browser only closes after the user clicks FINISH & RETURN."},
-                "user_profile_path": {"type": "string", "description": "Path to a real browser profile (Chrome/Brave) to bypass login walls using existing cookies."},
-                "auto_scroll": {"type": "boolean", "default": false, "description": "Scroll down to trigger lazy-loaded items (critical for infinite-scroll sites)."},
-                "wait_for_selector": {"type": "string", "description": "Wait for this CSS element to ensure the page has fully bypassed the bot wall."},
-                "keep_open": {"type": "boolean", "default": false, "description": "Leave the browser window open after content is extracted. Useful for multi-step workflows."},
-                "instruction_message": {"type": "string", "description": "Message displayed inside the browser overlay telling the user what to do (e.g. 'Please log in to GitHub')."}
+                    "type": "object",
+                    "properties": {
+                    "url": {"type": "string", "description": "The URL that is blocking standard bot access."},
+                    "output_format": {"type": "string", "enum": ["text", "json"], "default": "json"},
+                    "max_chars": {"type": "integer", "minimum": 1, "default": 10000},
+                    "use_proxy": {"type": "boolean", "default": false},
+                    "quality_mode": {"type": "string", "enum": ["balanced", "aggressive", "high"], "default": "balanced"},
+                    "captcha_grace_seconds": {"type": "integer", "minimum": 1, "default": 5, "description": "Seconds to wait for a human to solve a CAPTCHA before checking content again."},
+                    "human_timeout_seconds": {"type": "integer", "minimum": 1, "default": 1200, "description": "Soft timeout window (seconds) to wait for human interaction/login. The browser only closes after the user clicks FINISH & RETURN."},
+                    "user_profile_path": {"type": "string", "description": "Path to a real browser profile (Chrome/Brave) to bypass login walls using existing cookies."},
+                    "auto_scroll": {"type": "boolean", "default": false, "description": "Scroll down to trigger lazy-loaded items (critical for infinite-scroll sites)."},
+                    "wait_for_selector": {"type": "string", "description": "Wait for this CSS element to ensure the page has fully bypassed the bot wall."},
+                    "keep_open": {"type": "boolean", "default": false, "description": "Leave the browser window open after content is extracted. Useful for multi-step workflows."},
+                    "instruction_message": {"type": "string", "description": "Message displayed inside the browser overlay telling the user what to do (e.g. 'Please log in to GitHub')."}
+            },
+            "required": ["url"]
+            }),
+            icons: vec![CORTEX_SCOUT_ICON],
         },
-        "required": ["url"]
-        }),
-        icons: vec![CORTEX_SCOUT_ICON],
-    },
         ToolCatalogEntry {
             name: "visual_scout",
             title: "Visual Page Scout (Screenshot)",
@@ -498,7 +497,7 @@ Send `instruction_message` to tell the user exactly what to log in to and why, e
                 "required": ["url"]
             }),
             icons: vec![CORTEX_SCOUT_ICON],
-        }
+        },
     ];
 
     // Build-time + runtime gate: remove deep_research from the catalog when disabled.

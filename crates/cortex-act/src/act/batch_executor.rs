@@ -20,7 +20,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 pub const DEFAULT_MAX_OUTPUT_CHARS: usize = 4_000;
-const OUTPUT_TRUNCATION_SUFFIX: &str = "... [truncated — call this tool individually for full output]";
+const OUTPUT_TRUNCATION_SUFFIX: &str =
+    "... [truncated — call this tool individually for full output]";
 
 /// Returns `(possibly-truncated output, was_truncated)`.
 fn truncate_output(output: String, max_chars: usize) -> (String, bool) {

@@ -396,7 +396,11 @@ fn compute_repo_map_indegree(
     indegree
 }
 
-fn focus_full_file_rel(repo_root: &Path, workspace_roots: &[PathBuf], target: &Path) -> Option<String> {
+fn focus_full_file_rel(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    target: &Path,
+) -> Option<String> {
     let abs = normalize_target_path(repo_root, workspace_roots, target);
 
     let meta = std::fs::metadata(&abs).ok()?;
@@ -575,7 +579,13 @@ pub fn slice_to_xml(
     };
 
     if use_huge && target_is_workspace_root {
-        return slice_to_xml_huge(repo_root, workspace_roots, budget_tokens, cfg, skeleton_only);
+        return slice_to_xml_huge(
+            repo_root,
+            workspace_roots,
+            budget_tokens,
+            cfg,
+            skeleton_only,
+        );
     }
 
     let opts = build_scan_options(repo_root, &target, cfg);
@@ -613,11 +623,7 @@ pub fn slice_to_xml(
     )
 }
 
-fn resolve_prefixed_rel(
-    repo_root: &Path,
-    workspace_roots: &[PathBuf],
-    rel: &str,
-) -> PathBuf {
+fn resolve_prefixed_rel(repo_root: &Path, workspace_roots: &[PathBuf], rel: &str) -> PathBuf {
     if let Some(inner) = rel.strip_prefix('[') {
         if let Some(bracket_end) = inner.find(']') {
             let folder_name = &inner[..bracket_end];
@@ -625,9 +631,10 @@ fn resolve_prefixed_rel(
                 .get(bracket_end + 2..)
                 .unwrap_or("")
                 .trim_start_matches('/');
-            if let Some(root) = workspace_root_for_alias(folder_name)
-                .filter(|root| workspace_roots.is_empty() || workspace_roots.iter().any(|candidate| candidate == root))
-            {
+            if let Some(root) = workspace_root_for_alias(folder_name).filter(|root| {
+                workspace_roots.is_empty()
+                    || workspace_roots.iter().any(|candidate| candidate == root)
+            }) {
                 return if subpath.is_empty() {
                     root
                 } else {
@@ -843,7 +850,8 @@ pub fn slice_to_xml_huge(
         }
 
         // Sort by importance within this member.
-        let indegree = compute_repo_map_indegree(repo_root, workspace_roots, Path::new(&member.rel_path));
+        let indegree =
+            compute_repo_map_indegree(repo_root, workspace_roots, Path::new(&member.rel_path));
         entries.sort_by(|a, b| {
             let a_rel = a.rel_path.to_string_lossy().replace('\\', "/");
             let b_rel = b.rel_path.to_string_lossy().replace('\\', "/");

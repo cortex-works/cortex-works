@@ -151,8 +151,7 @@ pub fn save_studio_settings(settings: &StudioSettings) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let data = serde_json::to_string_pretty(settings)
-        .unwrap_or_else(|_| "{}".to_string());
+    let data = serde_json::to_string_pretty(settings).unwrap_or_else(|_| "{}".to_string());
     std::fs::write(path, data)
 }
 

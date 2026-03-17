@@ -49,12 +49,7 @@ pub fn run_save(args: &Value) -> Result<String> {
         .unwrap_or_default();
 
     let db = LanceDb::open_default_sync()?;
-    let id = cortex_db::checkpoint_store::upsert_checkpoint(
-        &db,
-        concept_key,
-        core_logic,
-        &tags,
-    )?;
+    let id = cortex_db::checkpoint_store::upsert_checkpoint(&db, concept_key, core_logic, &tags)?;
 
     Ok(format!(
         "Checkpoint saved (id: `{id}`).\n\
@@ -73,8 +68,8 @@ pub fn run_save(args: &Value) -> Result<String> {
 #[derive(serde::Serialize)]
 struct LeanCheckpoint<'a> {
     concept_key: &'a str,
-    core_logic:  &'a str,
-    tags:        &'a [String],
+    core_logic: &'a str,
+    tags: &'a [String],
 }
 
 /// Search the `agent_checkpoints` table — vector ANN when the embedding
@@ -90,20 +85,12 @@ pub fn run_search(args: &Value) -> Result<String> {
         .unwrap_or("")
         .to_string();
 
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(3) as usize;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(3) as usize;
 
     let query_vec = cortex_db::embed::embed_query(&query);
     let db = LanceDb::open_default_sync()?;
 
-    let results = cortex_db::checkpoint_store::search_checkpoints(
-        &db,
-        &query,
-        query_vec,
-        limit,
-    )?;
+    let results = cortex_db::checkpoint_store::search_checkpoints(&db, &query, query_vec, limit)?;
 
     if results.is_empty() {
         return Ok(format!("No checkpoints found matching `{query}`."));
@@ -114,8 +101,8 @@ pub fn run_search(args: &Value) -> Result<String> {
         .iter()
         .map(|r| LeanCheckpoint {
             concept_key: &r.concept_key,
-            core_logic:  &r.core_logic,
-            tags:        &r.tags,
+            core_logic: &r.core_logic,
+            tags: &r.tags,
         })
         .collect();
 

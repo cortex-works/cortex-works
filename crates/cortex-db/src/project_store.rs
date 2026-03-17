@@ -135,12 +135,7 @@ pub fn delete(db: &LanceDb, path: &str) -> Result<()> {
 pub fn list_all(db: &LanceDb) -> Result<Value> {
     block(async {
         let table = get_table(db).await?;
-        let batches: Vec<RecordBatch> = table
-            .query()
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
+        let batches: Vec<RecordBatch> = table.query().execute().await?.try_collect().await?;
 
         let mut projects: Vec<Value> = Vec::new();
         for batch in &batches {
@@ -154,7 +149,10 @@ pub fn list_all(db: &LanceDb) -> Result<Value> {
             }
         }
         projects.sort_by(|a, b| {
-            a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
         });
         Ok(json!({ "count": projects.len(), "projects": projects }))
     })
@@ -164,12 +162,7 @@ pub fn list_all(db: &LanceDb) -> Result<Value> {
 pub fn list_paths(db: &LanceDb) -> Result<Vec<String>> {
     block(async {
         let table = get_table(db).await?;
-        let batches: Vec<RecordBatch> = table
-            .query()
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
+        let batches: Vec<RecordBatch> = table.query().execute().await?.try_collect().await?;
 
         let mut out = Vec::new();
         for batch in &batches {

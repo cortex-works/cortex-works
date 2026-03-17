@@ -34,10 +34,11 @@
 //! Default level: `info`.
 
 mod config;
+mod fleet;
 mod tools;
 
-use std::process::{Command, Stdio};
 use std::io::{BufRead, Write};
+use std::process::{Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -82,9 +83,8 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // Override with RUST_LOG env var (e.g. RUST_LOG=debug).
     fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                EnvFilter::new("info,lance=warn,datafusion=warn")
-            }),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,lance=warn,datafusion=warn")),
         )
         .with_writer(std::io::stderr)
         .with_target(true) // shows e.g. [cortex_ast] or [cortex_sync::writer]
@@ -137,7 +137,30 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
         )
     };
 
-    // ── 2b. Wire cortex_fs_manage → cortex-sync tombstone/re-index bridge ──────
+    // ── 2b. Fleet Commander — accept inbound WebSocket connections from
+    //        remote cortex-remote nodes running in --connect mode.
+    //
+    // Runs in its own thread + dedicated tokio runtime so it never shares
+    // the MCP thread's synchronous context.  Failure to bind is non-fatal:
+    // we log and continue — the node registry simply stays empty.
+    std::thread::Builder::new()
+        .name("cortex-fleet".into())
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("fleet-worker")
+                .enable_all()
+                .build()
+                .expect("failed to create tokio runtime for fleet server")
+                .block_on(async {
+                    if let Err(e) = fleet::run_fleet_server().await {
+                        tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
+                    }
+                });
+        })
+        .expect("failed to spawn cortex-fleet thread");
+
+    // ── 2c. Wire cortex_fs_manage → cortex-sync tombstone/re-index bridge ──────
     // The callbacks are registered here (once) and invoked from the synchronous
     // MCP main thread later.  They call `blocking_send` on the global indexer
     // TX that cortex-sync sets inside `spawn_indexer` — safe from non-async
@@ -336,7 +359,10 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
                 .map(|n| n == "cortex_mcp_hot_reload")
                 .unwrap_or(false)
         {
-            let args = params.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
             let msg_text = cortex_act::act::hot_reload::run(&args)
                 .unwrap_or_else(|e| format!("hot_reload error: {e}"));
             let tool_resp = serde_json::json!({
@@ -661,10 +687,7 @@ fn format_rules_markdown(
     }
 
     // Project-specific section
-    let project: Vec<_> = rules
-        .iter()
-        .filter(|r| r.scope != "global")
-        .collect();
+    let project: Vec<_> = rules.iter().filter(|r| r.scope != "global").collect();
     if !project.is_empty() {
         md.push_str(&format!("## [PROJECT: {}]\n", project_scope));
         for r in &project {

@@ -10,9 +10,6 @@
 //! * [`all_schemas`]  — merges tool schemas from registry + AST dynamic tools.
 //! * [`execute_tool`] — routes a call to the registered handler or AST fallback.
 //! * [`dispatch`]     — wraps `execute_tool` in a JSON-RPC 2.0 envelope.
-//!
-//! Scout tools (web fetch, search, deep-research) have been extracted to the
-//! standalone `cortex-scout` MCP server binary.
 
 pub mod act;
 pub mod fleet;
@@ -51,6 +48,15 @@ fn get_registry() -> &'static (HashMap<String, CortexTool>, Vec<String>) {
 
 // ── Handler shims (stateless; capture no state) ───────────────────────────────
 
+fn scout_handler(
+    name: &str,
+    args: &Value,
+    _workspace_roots: &[PathBuf],
+    _workspace_names: &[String],
+) -> Result<String, String> {
+    cortex_scout::scout::dispatch(name, args).map_err(|e| e.to_string())
+}
+
 fn compressor_handler(
     _name: &str,
     args: &Value,
@@ -81,8 +87,7 @@ fn responder_handler(
 ///                  `cortex_act_batch_execute` are intercepted in `dispatch`
 ///                  before reaching `execute_tool`, so their registry entries
 ///                  are schema-only.
-/// * **scout**    — scout web tools now live in the standalone `cortex-scout`
-///                  MCP binary; they are no longer embedded here.
+/// * **scout**    — registered here since `cortex_scout` is an external crate.
 fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
     let mut map: HashMap<String, CortexTool> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -107,6 +112,25 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
     for tool in mesh::register_tools() {
         order.push(tool.name.clone());
         map.insert(tool.name.clone(), tool);
+    }
+
+    // ── Scout tools (external crate — cannot add register_tools() there) ──
+    for schema in cortex_scout::scout::tools() {
+        let name = schema["name"].as_str().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        order.push(name.clone());
+        map.insert(
+            name.clone(),
+            CortexTool {
+                name,
+                schema,
+                handler: ToolHandler::Sync(scout_handler),
+                is_rules_reader: false,
+                is_mutation: false,
+            },
+        );
     }
 
     // NOTE: Obsolete compat shims removed.

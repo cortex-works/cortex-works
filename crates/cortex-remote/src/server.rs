@@ -8,7 +8,14 @@
 //! |------------------|--------|------------------------------------------------------|
 //! | `/sse`           | GET    | SSE stream — sends `endpoint` event on connect.      |
 //! | `/message`       | POST   | JSON-RPC 2.0 request/response over HTTP.             |
-//! | `/health`        | GET    | Liveness probe (returns `{"status":"ok"}`).          |
+//! | `/health`        | GET    | Liveness probe — public, no auth required.           |
+//!
+//! ## Authentication
+//!
+//! All routes **except `/health`** require an `Authorization: Bearer <token>`
+//! header.  The expected token is read from `CORTEX_REMOTE_AUTH_TOKEN`; if the
+//! variable is unset a cryptographically random token is generated on startup
+//! and printed to stdout.
 //!
 //! ## JSON-RPC methods handled
 //!
@@ -24,7 +31,14 @@ use std::convert::Infallible;
 use anyhow::Result;
 use axum::{
     Json, Router,
-    response::sse::{Event, KeepAlive, Sse},
+    body::Body,
+    extract::Request,
+    http::{StatusCode, header},
+    middleware::Next,
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
 use futures_util::stream;
@@ -35,20 +49,100 @@ use crate::tools;
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
-/// Builds and runs the Axum server.  Blocks until the process is killed.
-pub async fn run() -> Result<()> {
+/// Resolves the auth token: reads `CORTEX_REMOTE_AUTH_TOKEN` or generates one.
+fn resolve_auth_token() -> String {
+    match std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
+        Ok(t) if !t.is_empty() => {
+            tracing::info!("Using auth token from CORTEX_REMOTE_AUTH_TOKEN env var");
+            t
+        }
+        _ => {
+            // Two random v4 UUIDs concatenated → 64 hex chars of OS CSPRNG entropy.
+            let token = format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
+            println!();
+            println!("╔══════════════════════════════════════════════════════════════════╗");
+            println!("║   cortex-remote: CORTEX_REMOTE_AUTH_TOKEN is not set             ║");
+            println!("║   Auto-generated one-time token (copy before restarting):        ║");
+            println!("║                                                                  ║");
+            println!("║   {token}   ║");
+            println!("║                                                                  ║");
+            println!("║   To persist: export CORTEX_REMOTE_AUTH_TOKEN=<token above>      ║");
+            println!("╚══════════════════════════════════════════════════════════════════╝");
+            println!();
+            token
+        }
+    }
+}
+
+/// Builds and runs the Axum SSE server (passive listen mode).
+/// `addr` should be a `"host:port"` string, e.g. `"0.0.0.0:47475"`.
+pub async fn run_passive_server(addr: &str) -> Result<()> {
+    let auth_token = resolve_auth_token();
+
+    // Capture the token for the middleware closure.
+    let token_cap = auth_token.clone();
+    let auth_layer = axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
+        let expected = token_cap.clone();
+        async move { require_bearer(expected, req, next).await }
+    });
+
+    // Protected routes — auth_layer applied via route_layer (only these routes).
+    // Public routes added AFTER route_layer are not wrapped by the middleware.
     let app = Router::new()
         .route("/sse", get(sse_handler))
         .route("/message", post(message_handler))
+        .route_layer(auth_layer)
         .route("/health", get(health_handler))
         .layer(CorsLayer::permissive());
 
-    let addr = "0.0.0.0:47475";
-    tracing::info!("cortex-remote MCP server listening on {addr}");
+    tracing::info!("cortex-remote MCP server listening on {addr} (passive SSE mode)");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+// ── Auth middleware ───────────────────────────────────────────────────────────
+
+/// Rejects requests that do not carry the correct `Authorization: Bearer <token>`
+/// header.  Uses a constant-time comparison to prevent timing-based token leaks.
+async fn require_bearer(expected: String, request: Request<Body>, next: Next) -> Response {
+    let provided = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "));
+
+    let is_valid = provided
+        .map(|t| constant_time_eq(t.as_bytes(), expected.as_bytes()))
+        .unwrap_or(false);
+
+    if !is_valid {
+        tracing::warn!("Rejected request: invalid or missing Bearer token");
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"cortex-remote\"")],
+            Json(json!({ "error": "Unauthorized: valid Bearer token required" })),
+        )
+            .into_response();
+    }
+
+    next.run(request).await
+}
+
+/// Constant-time bytes comparison — prevents timing side-channel attacks.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 // ── Route handlers ────────────────────────────────────────────────────────────
@@ -81,7 +175,10 @@ async fn health_handler() -> Json<Value> {
 
 // ── JSON-RPC dispatcher ───────────────────────────────────────────────────────
 
-async fn dispatch(req: Value) -> Value {
+/// Dispatches a JSON-RPC request to the correct MCP handler and returns the
+/// response `Value`.  `pub(crate)` so the reverse-tunnel client can re-use it
+/// without duplicating protocol logic.
+pub(crate) async fn dispatch(req: Value) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -136,13 +233,10 @@ async fn tools_call(id: Value, params: Value) -> Value {
 
     tracing::info!(tool = %name, "tool/call");
 
+    // tools::dispatch returns Vec<Value> — each entry is an MCP content item
+    // (type: "text" | "image"), ready to embed directly into the response.
     match tools::dispatch(&name, &arguments).await {
-        Ok(output) => rpc_ok(
-            id,
-            json!({
-                "content": [{ "type": "text", "text": output }]
-            }),
-        ),
+        Ok(content) => rpc_ok(id, json!({ "content": content })),
         Err(e) => {
             tracing::error!(tool = %name, error = %e, "tool execution failed");
             rpc_ok(

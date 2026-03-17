@@ -181,7 +181,9 @@ pub fn global_storage_root(ide: IdeApp) -> Result<PathBuf> {
 /// | Linux | `~/.config/Cursor/User/globalStorage/state.vscdb` |
 /// | Windows | `%APPDATA%\Cursor\User\globalStorage\state.vscdb` |
 pub fn cursor_global_storage_db() -> Option<PathBuf> {
-    let path = global_storage_root(IdeApp::Cursor).ok()?.join("state.vscdb");
+    let path = global_storage_root(IdeApp::Cursor)
+        .ok()?
+        .join("state.vscdb");
     if path.exists() { Some(path) } else { None }
 }
 
@@ -210,7 +212,11 @@ mod tests {
     #[test]
     fn app_support_base_is_absolute() {
         let base = app_support_base().expect("should resolve on CI");
-        assert!(base.is_absolute(), "app_support_base must be absolute, got: {:?}", base);
+        assert!(
+            base.is_absolute(),
+            "app_support_base must be absolute, got: {:?}",
+            base
+        );
     }
 
     #[test]
@@ -218,20 +224,29 @@ mod tests {
         let root = workspace_storage_root(IdeApp::VsCode).unwrap();
         let s = root.to_string_lossy();
         assert!(s.contains("User"), "expected 'User' in path, got: {s}");
-        assert!(s.contains("workspaceStorage"), "expected 'workspaceStorage' in path, got: {s}");
+        assert!(
+            s.contains("workspaceStorage"),
+            "expected 'workspaceStorage' in path, got: {s}"
+        );
     }
 
     #[test]
     fn antigravity_brain_root_contains_gemini() {
         let root = antigravity_brain_root().unwrap();
         let s = root.to_string_lossy();
-        assert!(s.contains(".gemini"), "expected '.gemini' in path, got: {s}");
+        assert!(
+            s.contains(".gemini"),
+            "expected '.gemini' in path, got: {s}"
+        );
     }
 
     #[test]
     fn global_storage_root_contains_global() {
         let root = global_storage_root(IdeApp::Cursor).unwrap();
         let s = root.to_string_lossy();
-        assert!(s.contains("globalStorage"), "expected 'globalStorage' in path, got: {s}");
+        assert!(
+            s.contains("globalStorage"),
+            "expected 'globalStorage' in path, got: {s}"
+        );
     }
 }

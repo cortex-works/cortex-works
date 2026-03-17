@@ -1,6 +1,6 @@
+use crate::AppState;
 use crate::rust_scraper::QualityMode;
 use crate::types::*;
-use crate::AppState;
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use std::sync::Arc;

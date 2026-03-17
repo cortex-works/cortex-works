@@ -41,7 +41,9 @@ fn pid_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 #[cfg(not(unix))]
-fn pid_alive(_pid: u32) -> bool { false }
+fn pid_alive(_pid: u32) -> bool {
+    false
+}
 
 /// Send SIGKILL (Unix) to a single PID.  No-op if the process is already gone.
 fn force_kill_pid(pid: u32, label: &str) {
@@ -120,7 +122,8 @@ fn write_sync_state(running: bool) {
 fn read_health() -> (Option<f32>, bool) {
     use sysinfo::Components;
     let components = Components::new_with_refreshed_list();
-    let cpu_temp: Option<f32> = components.iter()
+    let cpu_temp: Option<f32> = components
+        .iter()
         .filter(|c| {
             let lbl = c.label().to_lowercase();
             lbl.contains("cpu") || lbl.contains("core") || lbl.contains("package")
@@ -176,7 +179,6 @@ fn write_heartbeat(running: bool) {
     let _ = std::fs::write(path, payload);
 }
 
-
 // ─────────────────────────────────────────────────────────────────────────────
 // LaunchAgent helpers (macOS only)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -199,8 +201,7 @@ fn is_launch_on_login() -> bool {
 fn set_launch_on_login(enable: bool) {
     let path = launch_agent_path();
     if enable {
-        let exe = std::env::current_exe()
-            .unwrap_or_else(|_| "/usr/local/bin/cortex-daemon".into());
+        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/cortex-daemon".into());
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -259,7 +260,11 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let running = app.state::<SyncRunning>().0.load(Ordering::Relaxed);
     let flags = app.state::<Modules>().0.clone();
 
-    let sync_status = if running { "🟢  Sync Running" } else { "🔴  Sync Paused" };
+    let sync_status = if running {
+        "🟢  Sync Running"
+    } else {
+        "🔴  Sync Paused"
+    };
     let sync_toggle = if running { "Pause Sync" } else { "Resume Sync" };
     let login_on = is_launch_on_login();
 
@@ -331,7 +336,10 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_claude_desktop",
-            check_label("Claude Desktop", flags.claude_desktop.load(Ordering::Relaxed)),
+            check_label(
+                "Claude Desktop",
+                flags.claude_desktop.load(Ordering::Relaxed),
+            ),
             true,
             None::<&str>,
         )?)
@@ -340,19 +348,30 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         // ── Sync status ──────────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
-            app, "sync_status", sync_status, false, None::<&str>,
+            app,
+            "sync_status",
+            sync_status,
+            false,
+            None::<&str>,
         )?)
         .separator()
         // ── Sync toggle ──────────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
-            app, "toggle", sync_toggle, true, None::<&str>,
+            app,
+            "toggle",
+            sync_toggle,
+            true,
+            None::<&str>,
         )?)
         .separator()
         // ── Memory History ───────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_sync_history",
-            toggle_label("📚  Memory History", flags.sync_history.load(Ordering::Relaxed)),
+            toggle_label(
+                "📚  Memory History",
+                flags.sync_history.load(Ordering::Relaxed),
+            ),
             true,
             None::<&str>,
         )?)
@@ -362,14 +381,21 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
         .item(&tauri::menu::MenuItem::with_id(
             app,
             "mod_sync_rules",
-            toggle_label("🛡  Rules Bootstrap", flags.sync_rules.load(Ordering::Relaxed)),
+            toggle_label(
+                "🛡  Rules Bootstrap",
+                flags.sync_rules.load(Ordering::Relaxed),
+            ),
             true,
             None::<&str>,
         )?)
         .separator()
         // ── Settings / Login ─────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
-            app, "settings", "⚙  Open Config Folder…", true, None::<&str>,
+            app,
+            "settings",
+            "⚙  Open Config Folder…",
+            true,
+            None::<&str>,
         )?)
         .item(&tauri::menu::MenuItem::with_id(
             app,
@@ -380,7 +406,11 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
         )?)
         .separator()
         .item(&tauri::menu::MenuItem::with_id(
-            app, "quit", "Quit CortexDaemon", true, None::<&str>,
+            app,
+            "quit",
+            "Quit CortexDaemon",
+            true,
+            None::<&str>,
         )?)
         .build()?;
 
@@ -498,8 +528,7 @@ fn main() {
     write_sync_state(true);
 
     let module_flags: Arc<ModuleFlags> = Arc::new(ModuleFlags::default());
-    let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> =
-        Arc::new(Mutex::new(None));
+    let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> = Arc::new(Mutex::new(None));
     let task_registry: Arc<Mutex<Vec<CompletedTask>>> = Arc::new(Mutex::new(Vec::new()));
 
     let (flag_setup, mods_setup, storage_setup) = (
@@ -524,10 +553,12 @@ fn main() {
             // after their tasks completed, (2) write heartbeat with health
             // telemetry so coordinators can apply Smart Scheduling Hints.
             let hb_flag = heartbeat_flag.clone();
-            std::thread::spawn(move || loop {
-                reap_zombies(&housekeeper_registry);
-                write_heartbeat(hb_flag.load(Ordering::Relaxed));
-                std::thread::sleep(Duration::from_secs(8));
+            std::thread::spawn(move || {
+                loop {
+                    reap_zombies(&housekeeper_registry);
+                    write_heartbeat(hb_flag.load(Ordering::Relaxed));
+                    std::thread::sleep(Duration::from_secs(8));
+                }
             });
 
             // ── Tray icon ──────────────────────────────────────────────────

@@ -5,8 +5,8 @@
       "path": "./"
     },
     {
-      "name": "minimal",
-      "path": "../cortex-works-minimal/"
+      "name": "scout",
+      "path": "../cortex-scout/"
     }
   ],
   "settings": {

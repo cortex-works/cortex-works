@@ -42,8 +42,8 @@ use tokio::sync::broadcast;
 use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
-use crate::embedder::Embedder;
 use crate::bootstrapper;
+use crate::embedder::Embedder;
 use crate::rules_compiler;
 use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicEntry, TopicMessage};
 use crate::settings_sync;
@@ -252,7 +252,7 @@ struct InferenceRunResult {
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct InferenceSettings {
-    pub provider: String,   // "ollama" | "lmstudio" | "openai"
+    pub provider: String, // "ollama" | "lmstudio" | "openai"
     pub url: String,
     pub api_key: String,
     pub model: String,
@@ -1175,7 +1175,9 @@ async fn handle_get_inference_settings() -> impl IntoResponse {
 }
 
 /// POST /api/inference/settings
-async fn handle_set_inference_settings(Json(payload): Json<InferenceSettings>) -> impl IntoResponse {
+async fn handle_set_inference_settings(
+    Json(payload): Json<InferenceSettings>,
+) -> impl IntoResponse {
     let path = inference_settings_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1273,7 +1275,9 @@ async fn handle_list_inference_models() -> impl IntoResponse {
                         .map(|arr| {
                             arr.iter()
                                 .filter_map(|m| {
-                                    m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string())
+                                    m.get("name")
+                                        .and_then(|n| n.as_str())
+                                        .map(|s| s.to_string())
                                 })
                                 .collect()
                         })
@@ -1314,7 +1318,9 @@ async fn handle_list_inference_models() -> impl IntoResponse {
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|m| {
-                                m.get("id").and_then(|id| id.as_str()).map(|s| s.to_string())
+                                m.get("id")
+                                    .and_then(|id| id.as_str())
+                                    .map(|s| s.to_string())
                             })
                             .collect()
                     })
@@ -1325,8 +1331,10 @@ async fn handle_list_inference_models() -> impl IntoResponse {
         }
         Ok(resp) => {
             let status = resp.status();
-            return Json(serde_json::json!({ "ok": false, "error": format!("HTTP {status}"), "models": [] }))
-                .into_response();
+            return Json(
+                serde_json::json!({ "ok": false, "error": format!("HTTP {status}"), "models": [] }),
+            )
+            .into_response();
         }
         Err(e) => {
             return Json(serde_json::json!({ "ok": false, "error": format!("Connection failed: {e}"), "models": [] }))
@@ -1334,7 +1342,8 @@ async fn handle_list_inference_models() -> impl IntoResponse {
         }
     }
 
-    Json(serde_json::json!({ "ok": false, "error": "Unexpected error", "models": [] })).into_response()
+    Json(serde_json::json!({ "ok": false, "error": "Unexpected error", "models": [] }))
+        .into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -1350,15 +1359,31 @@ struct ProbeOverride {
 async fn handle_inference_probe(body: Option<Json<ProbeOverride>>) -> impl IntoResponse {
     let saved = load_inference_settings();
     let ov = body.map(|b| b.0).unwrap_or_default();
-    let model = ov.model.as_deref().filter(|s| !s.is_empty()).unwrap_or(&saved.model);
-    let url   = ov.url.as_deref().filter(|s| !s.is_empty()).unwrap_or(&saved.url);
-    let prov  = ov.provider.as_deref().filter(|s| !s.is_empty()).unwrap_or(&saved.provider);
+    let model = ov
+        .model
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&saved.model);
+    let url = ov
+        .url
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&saved.url);
+    let prov = ov
+        .provider
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&saved.provider);
     let provider = prov.trim().to_ascii_lowercase();
 
     if provider == "ollama" {
         let base = url.trim().trim_end_matches('/');
         // Strip /api/chat suffix if present so we can reach /api/show
-        let ollama_base = if let Some(b) = base.strip_suffix("/api/chat") { b } else { base };
+        let ollama_base = if let Some(b) = base.strip_suffix("/api/chat") {
+            b
+        } else {
+            base
+        };
         let show_url = format!("{ollama_base}/api/show");
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -1452,8 +1477,12 @@ fn maybe_map_short_input(text: &str) -> Option<String> {
 
     let compact = trimmed.split_whitespace().collect::<String>();
     let mapped = match compact.as_str() {
-        "สวัสดี" | "สวัสดีครับ" | "สวัสดีค่ะ" | "หวัดดี" => "hello",
-        "ขอบคุณ" | "ขอบคุณครับ" | "ขอบคุณค่ะ" => "thanks",
+        "สวัสดี" | "สวัสดีครับ" | "สวัสดีค่ะ" | "หวัดดี" => {
+            "hello"
+        }
+        "ขอบคุณ" | "ขอบคุณครับ" | "ขอบคุณค่ะ" => {
+            "thanks"
+        }
         "โอเค" | "ตกลง" => "ok",
         "ใช่" => "yes",
         "ไม่" => "no",
@@ -1487,10 +1516,20 @@ fn extract_inference_text(value: &serde_json::Value) -> Option<String> {
         value.and_then(sanitize_inference_text)
     }
 
-    first_non_empty(value["choices"].get(0).and_then(|choice| choice["message"]["content"].as_str()))
-        .or_else(|| first_non_empty(value["choices"].get(0).and_then(|choice| choice["text"].as_str())))
-        .or_else(|| first_non_empty(value["message"]["content"].as_str()))
-        .or_else(|| first_non_empty(value["response"].as_str()))
+    first_non_empty(
+        value["choices"]
+            .get(0)
+            .and_then(|choice| choice["message"]["content"].as_str()),
+    )
+    .or_else(|| {
+        first_non_empty(
+            value["choices"]
+                .get(0)
+                .and_then(|choice| choice["text"].as_str()),
+        )
+    })
+    .or_else(|| first_non_empty(value["message"]["content"].as_str()))
+    .or_else(|| first_non_empty(value["response"].as_str()))
 }
 
 async fn normalize_prompt_via_inference(
@@ -1500,8 +1539,9 @@ async fn normalize_prompt_via_inference(
     system_prompt: &str,
     think_mode: bool,
 ) -> Result<InferenceRunResult, String> {
-    let endpoint = resolve_inference_endpoint(settings)
-        .ok_or_else(|| "Inference URL is empty. Configure /api/inference/settings first.".to_string())?;
+    let endpoint = resolve_inference_endpoint(settings).ok_or_else(|| {
+        "Inference URL is empty. Configure /api/inference/settings first.".to_string()
+    })?;
     let provider = settings.provider.trim().to_ascii_lowercase();
     let temperature = deterministic_temperature();
 
@@ -1574,7 +1614,10 @@ async fn normalize_prompt_via_inference(
         )
     })?;
 
-    Ok(InferenceRunResult { normalized, raw_value: value })
+    Ok(InferenceRunResult {
+        normalized,
+        raw_value: value,
+    })
 }
 
 fn parse_duration_ms(value: &serde_json::Value, key: &str) -> Option<u64> {
@@ -1601,7 +1644,9 @@ async fn fetch_ollama_memory_stats(
     if let Ok(response) = client.get(format!("{base}/api/tags")).send().await {
         if let Ok(value) = response.json::<serde_json::Value>().await {
             if let Some(found) = value["models"].as_array().and_then(|items| {
-                items.iter().find(|item| item["name"].as_str() == Some(model) || item["model"].as_str() == Some(model))
+                items.iter().find(|item| {
+                    item["name"].as_str() == Some(model) || item["model"].as_str() == Some(model)
+                })
             }) {
                 stats.model_size_bytes = found["size"].as_u64();
             }
@@ -1611,7 +1656,9 @@ async fn fetch_ollama_memory_stats(
     if let Ok(response) = client.get(format!("{base}/api/ps")).send().await {
         if let Ok(value) = response.json::<serde_json::Value>().await {
             if let Some(found) = value["models"].as_array().and_then(|items| {
-                items.iter().find(|item| item["name"].as_str() == Some(model) || item["model"].as_str() == Some(model))
+                items.iter().find(|item| {
+                    item["name"].as_str() == Some(model) || item["model"].as_str() == Some(model)
+                })
             }) {
                 stats.loaded_size_bytes = found["size"].as_u64();
                 stats.vram_usage_bytes = found["size_vram"].as_u64();
@@ -1654,7 +1701,15 @@ async fn handle_normalize_prompt(Json(payload): Json<NormalizePromptPayload>) ->
 
     let settings = load_inference_settings();
 
-    match normalize_prompt_via_inference(&settings, text, timeout_seconds, &system_prompt, think_mode).await {
+    match normalize_prompt_via_inference(
+        &settings,
+        text,
+        timeout_seconds,
+        &system_prompt,
+        think_mode,
+    )
+    .await
+    {
         Ok(result) => (
             StatusCode::OK,
             Json(NormalizePromptResponse {
@@ -1678,7 +1733,9 @@ async fn handle_normalize_prompt(Json(payload): Json<NormalizePromptPayload>) ->
     }
 }
 
-async fn handle_normalize_benchmark(Json(payload): Json<NormalizeBenchmarkPayload>) -> impl IntoResponse {
+async fn handle_normalize_benchmark(
+    Json(payload): Json<NormalizeBenchmarkPayload>,
+) -> impl IntoResponse {
     let text = payload.text.trim();
     let timeout_seconds = payload.timeout_seconds.unwrap_or(30).clamp(5, 180);
     let think_mode = payload.think_mode.unwrap_or(false);
@@ -1750,7 +1807,15 @@ async fn handle_normalize_benchmark(Json(payload): Json<NormalizeBenchmarkPayloa
             continue;
         }
 
-        match normalize_prompt_via_inference(&settings, text, timeout_seconds, &system_prompt, think_mode).await {
+        match normalize_prompt_via_inference(
+            &settings,
+            text,
+            timeout_seconds,
+            &system_prompt,
+            think_mode,
+        )
+        .await
+        {
             Ok(run) => {
                 let stats = if let Ok(ref ready_client) = client {
                     fetch_ollama_memory_stats(ready_client, &settings, &model).await
@@ -1770,7 +1835,10 @@ async fn handle_normalize_benchmark(Json(payload): Json<NormalizeBenchmarkPayloa
                     total_duration_ms: parse_duration_ms(&run.raw_value, "total_duration"),
                     load_duration_ms: parse_duration_ms(&run.raw_value, "load_duration"),
                     eval_duration_ms: parse_duration_ms(&run.raw_value, "eval_duration"),
-                    prompt_eval_duration_ms: parse_duration_ms(&run.raw_value, "prompt_eval_duration"),
+                    prompt_eval_duration_ms: parse_duration_ms(
+                        &run.raw_value,
+                        "prompt_eval_duration",
+                    ),
                     eval_count: run.raw_value["eval_count"].as_u64(),
                     prompt_eval_count: run.raw_value["prompt_eval_count"].as_u64(),
                     model_size_bytes: stats.model_size_bytes,
@@ -1808,7 +1876,11 @@ async fn handle_normalize_benchmark(Json(payload): Json<NormalizeBenchmarkPayloa
         }
     }
 
-    (StatusCode::OK, Json(NormalizeBenchmarkResponse { ok: true, results })).into_response()
+    (
+        StatusCode::OK,
+        Json(NormalizeBenchmarkResponse { ok: true, results }),
+    )
+        .into_response()
 }
 
 // ─── Chat History handlers ─────────────────────────────────────────────────────
@@ -1841,9 +1913,7 @@ fn save_chat_history(items: &[ChatHistoryEntry]) -> Result<(), String> {
 }
 
 /// `GET /api/chat/history` — Return chat history, optionally filtered by project path.
-async fn handle_get_chat_history(
-    Query(q): Query<ChatHistoryQuery>,
-) -> impl IntoResponse {
+async fn handle_get_chat_history(Query(q): Query<ChatHistoryQuery>) -> impl IntoResponse {
     let mut items = load_chat_history();
     if let Some(proj) = q.project.as_deref() {
         let proj = proj.trim();
@@ -1897,10 +1967,22 @@ async fn handle_sync_chat_history(
             .into_response();
     };
 
-    if !payload.active_file.as_deref().unwrap_or("").trim().is_empty() {
+    if !payload
+        .active_file
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+    {
         item.active_file = payload.active_file.clone().unwrap_or_default();
     }
-    if !payload.language_id.as_deref().unwrap_or("").trim().is_empty() {
+    if !payload
+        .language_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+    {
         item.language_id = payload.language_id.clone().unwrap_or_default();
     }
     if let Some(source_ide) = payload.source_ide.clone() {
@@ -2120,12 +2202,21 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/settings/format", post(handle_format_journal))
         .route("/api/settings", get(handle_get_studio_settings))
         .route("/api/settings", post(handle_set_studio_settings))
-        .route("/api/settings/reset-adapters", post(handle_reset_adapter_states))
+        .route(
+            "/api/settings/reset-adapters",
+            post(handle_reset_adapter_states),
+        )
         .route("/api/llm-config", get(handle_get_llm_config))
         .route("/api/llm-config", post(handle_set_llm_config))
         // ── Inference Settings (IDE extension thin-client) ──────────
-        .route("/api/inference/settings", get(handle_get_inference_settings))
-        .route("/api/inference/settings", post(handle_set_inference_settings))
+        .route(
+            "/api/inference/settings",
+            get(handle_get_inference_settings),
+        )
+        .route(
+            "/api/inference/settings",
+            post(handle_set_inference_settings),
+        )
         .route("/api/inference/models", get(handle_list_inference_models))
         .route("/api/inference/probe", post(handle_inference_probe))
         .route("/api/chat/normalize", post(handle_normalize_prompt))
@@ -2133,7 +2224,10 @@ pub fn build_router(state: AppState) -> Router {
         // ── Chat History ─────────────────────────────────────────────
         .route("/api/chat/history", get(handle_get_chat_history))
         .route("/api/chat/history", post(handle_add_chat_history))
-        .route("/api/chat/history/{id}/sync", post(handle_sync_chat_history))
+        .route(
+            "/api/chat/history/{id}/sync",
+            post(handle_sync_chat_history),
+        )
         .route("/api/chat/history/{id}", delete(handle_delete_chat_history))
         // ── Pending Queue ────────────────────────────────────────────
         .route("/api/queue", get(handle_get_queue))

@@ -44,10 +44,9 @@ fn extract_paths(args: &Value) -> Vec<String> {
 }
 
 fn require_primary_path(args: &Value, action: &str) -> Result<String> {
-    extract_paths(args)
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("'paths' required for {action} (for single-file ops, use paths[0])"))
+    extract_paths(args).into_iter().next().ok_or_else(|| {
+        anyhow::anyhow!("'paths' required for {action} (for single-file ops, use paths[0])")
+    })
 }
 
 fn require_src_dst_paths(args: &Value, action: &str) -> Result<(String, String)> {
@@ -56,33 +55,33 @@ fn require_src_dst_paths(args: &Value, action: &str) -> Result<(String, String)>
         return Ok((paths[0].clone(), paths[1].clone()));
     }
 
-    let src = args
-        .get("path")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("'{action}' requires paths[0] and paths[1] (or legacy path/new_path)"))?;
+    let src = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+        anyhow::anyhow!("'{action}' requires paths[0] and paths[1] (or legacy path/new_path)")
+    })?;
 
     let dst = args
         .get("new_path")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("'{action}' requires paths[0] and paths[1] (or legacy path/new_path)"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("'{action}' requires paths[0] and paths[1] (or legacy path/new_path)")
+        })?;
 
     Ok((src.to_string(), dst.to_string()))
 }
 
 /// Entry point called by `dispatch.rs`.
 pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<String> {
-    let action = args
-        .get("action")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("'action' required (write | patch | mkdir | delete | rename | move | copy)"))?;
+    let action = args.get("action").and_then(|v| v.as_str()).ok_or_else(|| {
+        anyhow::anyhow!("'action' required (write | patch | mkdir | delete | rename | move | copy)")
+    })?;
 
     match action {
-        "write"          => handle_write(args, workspace_roots),
-        "patch"          => handle_patch(args, workspace_roots),
-        "mkdir"          => handle_mkdir(args, workspace_roots),
-        "delete"         => handle_delete(args, workspace_roots),
+        "write" => handle_write(args, workspace_roots),
+        "patch" => handle_patch(args, workspace_roots),
+        "mkdir" => handle_mkdir(args, workspace_roots),
+        "delete" => handle_delete(args, workspace_roots),
         "rename" | "move" => handle_rename(args, workspace_roots),
-        "copy"           => handle_copy(args, workspace_roots),
+        "copy" => handle_copy(args, workspace_roots),
         other => Err(anyhow::anyhow!(
             "Unknown action '{}'. Supported: write, patch, mkdir, delete, rename, move, copy",
             other
@@ -108,8 +107,7 @@ fn handle_write(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<
                 .with_context(|| format!("Cannot create parent dir '{}'", parent.display()))?;
         }
     }
-    std::fs::write(path, content)
-        .with_context(|| format!("Failed to write '{}'", path_str))?;
+    std::fs::write(path, content).with_context(|| format!("Failed to write '{}'", path_str))?;
 
     tracing::info!("[fs_manage] Wrote {} bytes to: {}", content.len(), path_str);
 
@@ -126,15 +124,9 @@ fn handle_patch(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<
     let raw_file = require_primary_path(args, "patch")?;
     let file = crate::act::pathing::resolve_path_string(workspace_roots, &raw_file);
 
-    let patch_type = args
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("env");
+    let patch_type = args.get("type").and_then(|v| v.as_str()).unwrap_or("env");
 
-    let action = args
-        .get("action")
-        .and_then(|v| v.as_str())
-        .unwrap_or("set");
+    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("set");
 
     let target = args
         .get("target")
@@ -230,8 +222,7 @@ fn handle_delete(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result
             std::fs::remove_dir_all(path)
                 .with_context(|| format!("Failed to remove directory '{}'", path_str))
         } else {
-            std::fs::remove_file(path)
-                .with_context(|| format!("Failed to delete '{}'", path_str))
+            std::fs::remove_file(path).with_context(|| format!("Failed to delete '{}'", path_str))
         };
 
         match remove_result {
@@ -373,7 +364,10 @@ mod tests {
 
         let result = run(&args).expect("write should succeed with legacy path");
         assert!(result.contains("Written"));
-        assert_eq!(std::fs::read_to_string(&file_path).expect("read file"), "hello");
+        assert_eq!(
+            std::fs::read_to_string(&file_path).expect("read file"),
+            "hello"
+        );
     }
 
     #[test]

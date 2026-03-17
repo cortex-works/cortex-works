@@ -1,5 +1,5 @@
-use anyhow::Result;
 use crate::act::batch_executor::DEFAULT_MAX_OUTPUT_CHARS;
+use anyhow::Result;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -7,8 +7,10 @@ mod act;
 
 // ─── Standalone callbacks required by act::fs_manage ─────────────────────────
 // In standalone mode these remain no-ops; cortex-mcp registers real callbacks.
-#[inline] pub fn fire_tombstone(_project: String, _file: String) {}
-#[inline] pub fn fire_index_modified(_project: String, _file: String) {}
+#[inline]
+pub fn fire_tombstone(_project: String, _file: String) {}
+#[inline]
+pub fn fire_index_modified(_project: String, _file: String) {}
 
 fn main() -> Result<()> {
     let mut server = McpServer::default();
@@ -309,7 +311,13 @@ impl McpServer {
                     parameters,
                 });
             }
-            let summary = crate::act::batch_executor::execute_batch(operations, &[], &[], fail_fast, max_chars);
+            let summary = crate::act::batch_executor::execute_batch(
+                operations,
+                &[],
+                &[],
+                fail_fast,
+                max_chars,
+            );
             return ok(serde_json::to_string(&summary).unwrap_or_default());
         }
 

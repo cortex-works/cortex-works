@@ -10,14 +10,13 @@
 ///     round of scraping, capped at `depth` hops.
 ///  7. Memory logging so `research_history` can recall the session.
 use crate::{
-    batch_scrape,
+    AppState, batch_scrape,
     nlp::semantic_shave,
     query_rewriter::QueryRewriter,
     rerank::Reranker,
     rust_scraper::QualityMode,
     search::search_web_with_params,
     types::{DeepResearchResult, DeepResearchSource, ScrapeBatchResponse},
-    AppState,
 };
 use anyhow::{Context, Result};
 use std::{collections::HashMap, collections::HashSet, sync::Arc, time::Instant};
@@ -71,7 +70,10 @@ fn normalize_query_for_dedupe(value: &str) -> String {
 fn build_multi_dimensional_queries(original_query: &str, base_query: &str) -> Vec<String> {
     // Always produce exactly 3 orthogonal research angles derived from the query itself.
     // (1) Core concepts / state-of-the-art
-    let core = format!("{} state of the art benchmarks architecture comparison", base_query);
+    let core = format!(
+        "{} state of the art benchmarks architecture comparison",
+        base_query
+    );
     // (2) Implementation / best practices / production
     let implementation = format!(
         "{} implementation best practices production libraries frameworks",
@@ -92,8 +94,6 @@ fn build_multi_dimensional_queries(original_query: &str, base_query: &str) -> Ve
     ]
 }
 
-
-
 fn is_spammy_source(title: &str, content: &str, url: &str) -> bool {
     let t = title.to_lowercase();
     let c = content.to_lowercase();
@@ -112,7 +112,9 @@ fn is_spammy_source(title: &str, content: &str, url: &str) -> bool {
         "free demo",
         "register now",
     ];
-    spam_markers.iter().any(|m| c.contains(m) || t.contains(m) || u.contains(m))
+    spam_markers
+        .iter()
+        .any(|m| c.contains(m) || t.contains(m) || u.contains(m))
 }
 
 fn domain_priority(url: &str) -> i32 {
@@ -141,8 +143,6 @@ fn domain_priority(url: &str) -> i32 {
     0
 }
 
-
-
 fn synthesize_technical_report(query: &str, findings: &[DeepResearchSource]) -> Option<String> {
     if findings.is_empty() {
         return None;
@@ -153,29 +153,61 @@ fn synthesize_technical_report(query: &str, findings: &[DeepResearchSource]) -> 
         (
             "Core concepts / state-of-the-art",
             &[
-                "architecture", "benchmark", "sota", "paper", "model",
-                "algorithm", "approach", "method", "framework", "library",
+                "architecture",
+                "benchmark",
+                "sota",
+                "paper",
+                "model",
+                "algorithm",
+                "approach",
+                "method",
+                "framework",
+                "library",
             ],
         ),
         (
             "Implementation / production",
             &[
-                "implementation", "sdk", "api", "code", "install", "config",
-                "deploy", "integrate", "plugin", "package",
+                "implementation",
+                "sdk",
+                "api",
+                "code",
+                "install",
+                "config",
+                "deploy",
+                "integrate",
+                "plugin",
+                "package",
             ],
         ),
         (
             "Performance / tradeoffs",
             &[
-                "latency", "throughput", "memory", "cpu", "gpu", "accuracy",
-                "speed", "benchmark", "ms", "fps", "ram",
+                "latency",
+                "throughput",
+                "memory",
+                "cpu",
+                "gpu",
+                "accuracy",
+                "speed",
+                "benchmark",
+                "ms",
+                "fps",
+                "ram",
             ],
         ),
         (
             "Limitations / edge cases",
             &[
-                "limitation", "drawback", "issue", "edge case", "failure",
-                "problem", "caveat", "workaround", "tradeoff",
+                "limitation",
+                "drawback",
+                "issue",
+                "edge case",
+                "failure",
+                "problem",
+                "caveat",
+                "workaround",
+                "tradeoff",
             ],
         ),
     ];
@@ -200,7 +232,12 @@ fn synthesize_technical_report(query: &str, findings: &[DeepResearchSource]) -> 
     let top_sources = findings
         .iter()
         .take(5)
-        .map(|f| format!("- [{}]({}) (depth={}, ~{} words)", f.title, f.url, f.depth, f.word_count))
+        .map(|f| {
+            format!(
+                "- [{}]({}) (depth={}, ~{} words)",
+                f.title, f.url, f.depth, f.word_count
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -257,7 +294,10 @@ async fn llm_synthesize_report_openai(
     for (i, f) in findings.iter().take(max_sources).enumerate() {
         let mut snippet = f.relevant_content.clone();
         if snippet.chars().count() > max_chars_per_source {
-            snippet = snippet.chars().take(max_chars_per_source).collect::<String>();
+            snippet = snippet
+                .chars()
+                .take(max_chars_per_source)
+                .collect::<String>();
             snippet.push_str("\n…[truncated]\n");
         }
 
@@ -376,11 +416,11 @@ pub async fn deep_research(
                     warnings.push("proxy_pool_refill_timeout".to_string());
                 }
                 Ok(result) => match result {
-                Ok(Some(stats)) => {
-                    warnings.push(format!("proxy_pool_refilled:{}", stats));
-                }
-                Ok(None) => {}
-                Err(e) => warnings.push(format!("proxy_pool_refill_failed:{}", e)),
+                    Ok(Some(stats)) => {
+                        warnings.push(format!("proxy_pool_refilled:{}", stats));
+                    }
+                    Ok(None) => {}
+                    Err(e) => warnings.push(format!("proxy_pool_refill_failed:{}", e)),
                 },
             }
         }
@@ -441,7 +481,9 @@ pub async fn deep_research(
 
             for r in top {
                 if !r.url.is_empty() {
-                    url_via_query.entry(r.url.clone()).or_insert_with(|| q.clone());
+                    url_via_query
+                        .entry(r.url.clone())
+                        .or_insert_with(|| q.clone());
                     candidate_urls.push(r.url);
                 }
             }
@@ -517,13 +559,8 @@ pub async fn deep_research(
                         // Adapt threshold if we're dropping too much content.
                         let threshold = adaptive_threshold.or(Some(0.25));
 
-                        match semantic_shave::semantic_shave(
-                            model,
-                            &raw_content,
-                            &query,
-                            threshold,
-                        )
-                        .await
+                        match semantic_shave::semantic_shave(model, &raw_content, &query, threshold)
+                            .await
                         {
                             Ok(shaved) => shaved,
                             Err(e) => {
@@ -545,10 +582,8 @@ pub async fn deep_research(
                 shaved_empty_count += 1;
                 // If more than 50% of attempted shaves become empty, relax threshold.
                 if shaved_empty_count * 2 >= shaved_attempted_count {
-                    adaptive_threshold = Some(
-                        (adaptive_threshold.unwrap_or(0.25) * 0.85)
-                            .clamp(0.15, 0.35),
-                    );
+                    adaptive_threshold =
+                        Some((adaptive_threshold.unwrap_or(0.25) * 0.85).clamp(0.15, 0.35));
                 }
             }
 
@@ -627,38 +662,42 @@ pub async fn deep_research(
             .await;
     }
 
-    let (synthesized_report, synthesis_method) = match llm_synthesize_report_openai(
-        &state,
-        &query,
-        &all_findings,
-    )
-    .await
-    {
-        Ok(Some(report)) => (Some(report), Some("openai_chat_completions".to_string())),
-        Ok(None) => {
-            if state.shadow_config.deep_research.resolve_api_key().is_none() {
-                warnings.push("synthesis_disabled_no_api_key".to_string());
+    let (synthesized_report, synthesis_method) =
+        match llm_synthesize_report_openai(&state, &query, &all_findings).await {
+            Ok(Some(report)) => (Some(report), Some("openai_chat_completions".to_string())),
+            Ok(None) => {
+                if state
+                    .shadow_config
+                    .deep_research
+                    .resolve_api_key()
+                    .is_none()
+                {
+                    warnings.push("synthesis_disabled_no_api_key".to_string());
+                }
+                (
+                    synthesize_technical_report(&query, &all_findings),
+                    Some("heuristic_v1".to_string()),
+                )
             }
-            (
-                synthesize_technical_report(&query, &all_findings),
-                Some("heuristic_v1".to_string()),
-            )
-        }
-        Err(e) => {
-            warnings.push(format!("synthesis_failed:{}", e));
-            (
-                synthesize_technical_report(&query, &all_findings),
-                Some("heuristic_v1_fallback".to_string()),
-            )
-        }
-    };
+            Err(e) => {
+                warnings.push(format!("synthesis_failed:{}", e));
+                (
+                    synthesize_technical_report(&query, &all_findings),
+                    Some("heuristic_v1_fallback".to_string()),
+                )
+            }
+        };
 
     // When LLM synthesis succeeds, clear key_findings to avoid sending redundant
     // token-heavy raw content back to the caller alongside the synthesized report.
     let llm_succeeded = synthesis_method
         .as_deref()
         .is_some_and(|m| m == "openai_chat_completions");
-    let final_findings = if llm_succeeded { Vec::new() } else { all_findings };
+    let final_findings = if llm_succeeded {
+        Vec::new()
+    } else {
+        all_findings
+    };
 
     let (synthesis_model, synthesis_endpoint) = if llm_succeeded {
         (

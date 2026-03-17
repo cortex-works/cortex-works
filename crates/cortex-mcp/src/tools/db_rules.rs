@@ -17,9 +17,7 @@
 /// Strict mode: returns explicit error if DB is unreachable or scope is empty.
 pub fn load_system_prompt(scope: &str) -> Result<String, String> {
     let db = cortex_db::LanceDb::open_default_sync().map_err(|e| {
-        format!(
-            "System Error: Rule DB unavailable ({e}). Please configure rules in Cortex Studio."
-        )
+        format!("System Error: Rule DB unavailable ({e}). Please configure rules in Cortex Studio.")
     })?;
 
     let rules = cortex_db::rules_store::list_all_rules(&db).map_err(|e| {

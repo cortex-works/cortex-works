@@ -37,7 +37,7 @@ use tauri::{
 /// via `app.state::<AppState>()`.
 pub struct AppState {
     /// `true` while the sync watchers are running.  Toggled by the tray menu.
-    pub sync_running:   Arc<AtomicBool>,
+    pub sync_running: Arc<AtomicBool>,
     /// RAII handle for the embedded daemon — dropping it signals all watcher tasks.
     pub daemon_handle: std::sync::Mutex<Option<cortex_sync::DaemonHandle>>,
 }
@@ -45,7 +45,7 @@ pub struct AppState {
 impl AppState {
     fn new() -> Self {
         Self {
-            sync_running:  Arc::new(AtomicBool::new(false)),
+            sync_running: Arc::new(AtomicBool::new(false)),
             daemon_handle: std::sync::Mutex::new(None),
         }
     }
@@ -68,48 +68,48 @@ fn should_embed_sync_daemon() -> bool {
 /// Lightweight serializable entry derived from the raw JSONL schema.
 #[derive(serde::Serialize, Clone)]
 pub struct FrontendEntry {
-    pub id:            String,
-    pub session_id:    String,
-    pub intent:        String,
-    pub decision:      String,
-    pub codebase:      String,
-    pub ide:           String,
-    pub timestamp:     String,
-    pub tags:          Vec<String>,
+    pub id: String,
+    pub session_id: String,
+    pub intent: String,
+    pub decision: String,
+    pub codebase: String,
+    pub ide: String,
+    pub timestamp: String,
+    pub tags: Vec<String>,
     pub files_touched: Vec<String>,
-    pub machine_name:  String,
-    pub os_user:       String,
-    pub agent_model:   Option<String>,
-    pub is_manual:     bool,
+    pub machine_name: String,
+    pub os_user: String,
+    pub agent_model: Option<String>,
+    pub is_manual: bool,
 }
 
 /// Live progress snapshot emitted as a Tauri event during full sync.
 #[derive(serde::Serialize, Clone)]
 pub struct FullSyncProgressPayload {
-    pub percent:      f32,
-    pub done:         u64,
-    pub total:        u64,
-    pub imported:     u64,
-    pub skipped:      u64,
-    pub elapsed_ms:   u64,
+    pub percent: f32,
+    pub done: u64,
+    pub total: u64,
+    pub imported: u64,
+    pub skipped: u64,
+    pub elapsed_ms: u64,
     pub current_file: String,
 }
 
 /// Final result returned to the frontend after full sync completes.
 #[derive(serde::Serialize, Clone)]
 pub struct FullSyncResultPayload {
-    pub imported:      u64,
-    pub skipped:       u64,
+    pub imported: u64,
+    pub skipped: u64,
     pub total_scanned: u64,
-    pub elapsed_ms:    u64,
+    pub elapsed_ms: u64,
 }
 
 /// Discoverable codebase from the IDE adapters.
 #[derive(serde::Serialize, Clone)]
 pub struct CodebaseInfoPayload {
-    pub name:        String,
+    pub name: String,
     pub project_path: String,
-    pub file_count:  usize,
+    pub file_count: usize,
     pub source_ides: Vec<String>,
 }
 
@@ -117,8 +117,8 @@ pub struct CodebaseInfoPayload {
 #[derive(serde::Serialize, Clone)]
 pub struct ImportResultPayload {
     pub imported: usize,
-    pub skipped:  usize,
-    pub errors:   usize,
+    pub skipped: usize,
+    pub errors: usize,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -385,7 +385,9 @@ fn load_topic_entries() -> Vec<cortex_sync::schema::TopicEntry> {
         .collect()
 }
 
-fn tool_stats_from_entries(entries: &[cortex_sync::schema::MemoryEntry]) -> ToolStatsSummaryPayload {
+fn tool_stats_from_entries(
+    entries: &[cortex_sync::schema::MemoryEntry],
+) -> ToolStatsSummaryPayload {
     #[derive(Default)]
     struct Accumulator {
         calls: usize,
@@ -637,7 +639,11 @@ fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntr
 
     // Newest-first. When `since` is set return everything (no cap — the caller
     // controls how many entries exist via its own dedup). Otherwise apply limit.
-    let cap = if since_ts.is_some() { all.len() } else { limit.unwrap_or(300) };
+    let cap = if since_ts.is_some() {
+        all.len()
+    } else {
+        limit.unwrap_or(300)
+    };
 
     all.into_iter()
         .rev()
@@ -650,36 +656,36 @@ fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntr
                 .to_string();
 
             let ide = match e.source_ide {
-                SourceIde::Cursor     => "cursor",
-                SourceIde::VSCode     => "vscode",
-                SourceIde::Windsurf   => "windsurf",
+                SourceIde::Cursor => "cursor",
+                SourceIde::VSCode => "vscode",
+                SourceIde::Windsurf => "windsurf",
                 SourceIde::ClaudeCode => "claude",
-                SourceIde::Codex      => "codex",
-                SourceIde::Droid      => "droid",
-                SourceIde::Gemini     => "gemini",
+                SourceIde::Codex => "codex",
+                SourceIde::Droid => "droid",
+                SourceIde::Gemini => "gemini",
                 SourceIde::Antigravity => "antigravity",
                 SourceIde::ClaudeDesktop => "claudedesktop",
                 SourceIde::ChatGptWeb => "chatgpt",
-                SourceIde::GeminiWeb  => "geminiweb",
-                SourceIde::Trae       => "trae",
-                SourceIde::Unknown    => "unknown",
+                SourceIde::GeminiWeb => "geminiweb",
+                SourceIde::Trae => "trae",
+                SourceIde::Unknown => "unknown",
             }
             .to_string();
 
             FrontendEntry {
-                id:            e.id.to_string(),
-                session_id:    e.session_id.to_string(),
-                intent:        e.intent,
-                decision:      e.decision,
+                id: e.id.to_string(),
+                session_id: e.session_id.to_string(),
+                intent: e.intent,
+                decision: e.decision,
                 codebase,
                 ide,
-                timestamp:     e.timestamp.to_rfc3339(),
-                tags:          e.tags,
+                timestamp: e.timestamp.to_rfc3339(),
+                tags: e.tags,
                 files_touched: e.files_touched,
-                machine_name:  e.machine_name,
-                os_user:       e.os_user,
-                agent_model:   e.agent_model,
-                is_manual:     e.is_manual,
+                machine_name: e.machine_name,
+                os_user: e.os_user,
+                agent_model: e.agent_model,
+                is_manual: e.is_manual,
             }
         })
         .collect()
@@ -726,9 +732,9 @@ fn get_topics() -> Vec<FrontendTopicEntry> {
 /// Codebase extracted from the memory journal.
 #[derive(serde::Serialize, Clone)]
 pub struct JournalCodebasePayload {
-    pub name:         String,
+    pub name: String,
     pub project_path: String,
-    pub entry_count:  usize,
+    pub entry_count: usize,
 }
 
 /// Return unique codebases that already appear in the memory journal,
@@ -747,7 +753,9 @@ fn list_journal_codebases() -> Vec<JournalCodebasePayload> {
         std::collections::HashMap::new();
     for line in content.lines() {
         let line = line.trim();
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
         let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(line) else {
             continue;
         };
@@ -762,11 +770,13 @@ fn list_journal_codebases() -> Vec<JournalCodebasePayload> {
 
     let mut result: Vec<JournalCodebasePayload> = map
         .into_iter()
-        .map(|(project_path, (name, entry_count))| JournalCodebasePayload {
-            name,
-            project_path,
-            entry_count,
-        })
+        .map(
+            |(project_path, (name, entry_count))| JournalCodebasePayload {
+                name,
+                project_path,
+                entry_count,
+            },
+        )
         .collect();
 
     result.sort_by(|a, b| b.entry_count.cmp(&a.entry_count));
@@ -777,10 +787,10 @@ fn list_syncable_codebases() -> Vec<CodebaseInfoPayload> {
     cortex_sync::full_sync::list_syncable_codebases()
         .into_iter()
         .map(|c| CodebaseInfoPayload {
-            name:         c.name,
+            name: c.name,
             project_path: c.project_path,
-            file_count:   c.file_count,
-            source_ides:  c.source_ides,
+            file_count: c.file_count,
+            source_ides: c.source_ides,
         })
         .collect()
 }
@@ -846,18 +856,20 @@ fn compile_rules(
     if !bootstrap_settings.enabled {
         return Ok("Rules bootstrap sync is globally disabled. No files were pushed.".to_string());
     }
-    let ide_disabled = bootstrap_settings
-        .disabled_ides
-        .iter()
-        .any(|v| {
-            let x = v.trim().to_lowercase();
-            x == ide_key || (x == "vscode" && ide_key == "vscodecopilot") || (x == "vscodecopilot" && ide_key == "vscode")
-        });
+    let ide_disabled = bootstrap_settings.disabled_ides.iter().any(|v| {
+        let x = v.trim().to_lowercase();
+        x == ide_key
+            || (x == "vscode" && ide_key == "vscodecopilot")
+            || (x == "vscodecopilot" && ide_key == "vscode")
+    });
     if ide_disabled {
-        return Ok(format!("IDE '{ide_key}' has sync rules disabled. No files were pushed."));
+        return Ok(format!(
+            "IDE '{ide_key}' has sync rules disabled. No files were pushed."
+        ));
     }
 
-    let use_bootloader = cortex_sync::rules_compiler::is_cortexast_installed(&ide_key) || mode == "bootloader";
+    let use_bootloader =
+        cortex_sync::rules_compiler::is_cortexast_installed(&ide_key) || mode == "bootloader";
     let content = if use_bootloader {
         cortex_sync::rules_compiler::generate_bootloader(&super_global_rules, &ide_specific_rules)
     } else {
@@ -875,18 +887,28 @@ fn compile_rules(
 
     let disabled = bootstrap_settings.disabled_codebases.iter().any(|v| {
         let val = v.trim();
-        !val.is_empty() && (val == selected_path || std::path::Path::new(val) == std::path::Path::new(selected_path))
+        !val.is_empty()
+            && (val == selected_path
+                || std::path::Path::new(val) == std::path::Path::new(selected_path))
     });
     if disabled {
-        return Ok(format!("Codebase '{selected_path}' has sync rules disabled. No files were pushed."));
+        return Ok(format!(
+            "Codebase '{selected_path}' has sync rules disabled. No files were pushed."
+        ));
     }
 
     let path = std::path::Path::new(selected_path);
     if !path.exists() {
-        return Ok(format!("Project path '{selected_path}' does not exist. No files were pushed."));
+        return Ok(format!(
+            "Project path '{selected_path}' does not exist. No files were pushed."
+        ));
     }
 
-    let mode_str = if use_bootloader { "Bootloader" } else { "Standalone" };
+    let mode_str = if use_bootloader {
+        "Bootloader"
+    } else {
+        "Standalone"
+    };
     match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
         Ok(_) => Ok(format!(
             "Pushed rules for {} to {} in {} mode",
@@ -1046,10 +1068,12 @@ fn get_codebase_sync_snapshot() -> Vec<CodebaseSyncSnapshotPayload> {
         }
     }
 
-    let mut memory_map: HashMap<String, (usize, Option<chrono::DateTime<chrono::Utc>>)> = HashMap::new();
+    let mut memory_map: HashMap<String, (usize, Option<chrono::DateTime<chrono::Utc>>)> =
+        HashMap::new();
     if let Ok(rows) = cortex_db::memory_store::load_all_json(&pool) {
         for json_str in rows {
-            let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(&json_str) else {
+            let Ok(entry) = serde_json::from_str::<cortex_sync::schema::MemoryEntry>(&json_str)
+            else {
                 continue;
             };
             let e = memory_map
@@ -1102,14 +1126,10 @@ fn get_codebase_sync_snapshot() -> Vec<CodebaseSyncSnapshotPayload> {
     let mut out: Vec<CodebaseSyncSnapshotPayload> = project_names
         .into_iter()
         .map(|(project_path, name)| {
-            let (memory_entries, last_activity_dt) = memory_map
-                .get(&project_path)
-                .cloned()
-                .unwrap_or((0, None));
-            let (file_count, symbol_count) = code_stats_map
-                .get(&project_path)
-                .cloned()
-                .unwrap_or((0, 0));
+            let (memory_entries, last_activity_dt) =
+                memory_map.get(&project_path).cloned().unwrap_or((0, None));
+            let (file_count, symbol_count) =
+                code_stats_map.get(&project_path).cloned().unwrap_or((0, 0));
 
             let rule_count = rules_by_scope
                 .get(&project_path)
@@ -1168,12 +1188,18 @@ fn optimize_rule_to_json(text: String) -> Result<String, String> {
         .map(|line| line.trim_start_matches('#').trim().to_string())
         .collect();
 
-    let sys = lines.first().cloned().unwrap_or_else(|| "rule-set".to_string());
+    let sys = lines
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "rule-set".to_string());
     let banned: Vec<String> = lines
         .iter()
         .filter(|line| {
             let lower = line.to_ascii_lowercase();
-            lower.contains("avoid") || lower.contains("never") || lower.contains("do not") || lower.contains("forbid")
+            lower.contains("avoid")
+                || lower.contains("never")
+                || lower.contains("do not")
+                || lower.contains("forbid")
         })
         .cloned()
         .collect();
@@ -1260,8 +1286,7 @@ fn set_default_sync_rules(content: String) -> Result<(), String> {
         format!("# 🚨 CORTEX SYSTEM BOOTSTRAP\n{trimmed}")
     };
 
-    cortex_sync::bootstrapper::write_bootstrap_payload(&final_content)
-        .map_err(|e| e.to_string())
+    cortex_sync::bootstrapper::write_bootstrap_payload(&final_content).map_err(|e| e.to_string())
 }
 
 /// Perform a full historical scan of all IDE session files.
@@ -1273,7 +1298,7 @@ fn set_default_sync_rules(content: String) -> Result<(), String> {
 /// Runs at full CPU (no throttling) — user-triggered operation.
 #[tauri::command]
 async fn full_sync_codebase(
-    app:            AppHandle,
+    app: AppHandle,
     project_filter: Option<String>,
 ) -> Result<FullSyncResultPayload, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
@@ -1288,12 +1313,12 @@ async fn full_sync_codebase(
             &journal_path,
             |progress| {
                 let payload = FullSyncProgressPayload {
-                    percent:      progress.percent(),
-                    done:         progress.done,
-                    total:        progress.total,
-                    imported:     progress.imported,
-                    skipped:      progress.skipped,
-                    elapsed_ms:   progress.elapsed_ms,
+                    percent: progress.percent(),
+                    done: progress.done,
+                    total: progress.total,
+                    imported: progress.imported,
+                    skipped: progress.skipped,
+                    elapsed_ms: progress.elapsed_ms,
                     current_file: progress.current_file.clone(),
                 };
                 let _ = app.emit("full-sync-progress", payload);
@@ -1304,10 +1329,10 @@ async fn full_sync_codebase(
     .map_err(|e| e.to_string())?;
 
     Ok(FullSyncResultPayload {
-        imported:      result.imported,
-        skipped:       result.skipped,
+        imported: result.imported,
+        skipped: result.skipped,
         total_scanned: result.total_scanned,
-        elapsed_ms:    result.elapsed_ms,
+        elapsed_ms: result.elapsed_ms,
     })
 }
 
@@ -1349,35 +1374,35 @@ fn get_memory_timeline(limit: Option<usize>) -> Vec<FrontendEntry> {
                 .unwrap_or(&e.project_path)
                 .to_string();
             let ide = match e.source_ide {
-                SourceIde::Cursor        => "cursor",
-                SourceIde::VSCode        => "vscode",
-                SourceIde::Windsurf      => "windsurf",
-                SourceIde::ClaudeCode    => "claude",
-                SourceIde::Codex         => "codex",
-                SourceIde::Droid         => "droid",
-                SourceIde::Gemini        => "gemini",
-                SourceIde::Antigravity   => "antigravity",
+                SourceIde::Cursor => "cursor",
+                SourceIde::VSCode => "vscode",
+                SourceIde::Windsurf => "windsurf",
+                SourceIde::ClaudeCode => "claude",
+                SourceIde::Codex => "codex",
+                SourceIde::Droid => "droid",
+                SourceIde::Gemini => "gemini",
+                SourceIde::Antigravity => "antigravity",
                 SourceIde::ClaudeDesktop => "claudedesktop",
-                SourceIde::ChatGptWeb    => "chatgpt",
-                SourceIde::GeminiWeb     => "geminiweb",
-                SourceIde::Trae          => "trae",
-                SourceIde::Unknown       => "unknown",
+                SourceIde::ChatGptWeb => "chatgpt",
+                SourceIde::GeminiWeb => "geminiweb",
+                SourceIde::Trae => "trae",
+                SourceIde::Unknown => "unknown",
             }
             .to_string();
             Some(FrontendEntry {
-                id:            e.id.to_string(),
-                session_id:    e.session_id.to_string(),
-                intent:        e.intent,
-                decision:      e.decision,
+                id: e.id.to_string(),
+                session_id: e.session_id.to_string(),
+                intent: e.intent,
+                decision: e.decision,
                 codebase,
                 ide,
-                timestamp:     e.timestamp.to_rfc3339(),
-                tags:          e.tags,
+                timestamp: e.timestamp.to_rfc3339(),
+                tags: e.tags,
                 files_touched: e.files_touched,
-                machine_name:  e.machine_name,
-                os_user:       e.os_user,
-                agent_model:   e.agent_model,
-                is_manual:     e.is_manual,
+                machine_name: e.machine_name,
+                os_user: e.os_user,
+                agent_model: e.agent_model,
+                is_manual: e.is_manual,
             })
         })
         .collect()
@@ -1397,7 +1422,7 @@ fn get_tool_stats() -> ToolStatsSummaryPayload {
 #[derive(serde::Serialize, Clone)]
 pub struct CodeIndexStats {
     pub project_path: String,
-    pub file_count:   usize,
+    pub file_count: usize,
     pub symbol_count: usize,
 }
 
@@ -1412,7 +1437,7 @@ fn get_code_index_stats() -> Vec<CodeIndexStats> {
         .into_iter()
         .map(|s| CodeIndexStats {
             project_path: s.project_path,
-            file_count:   s.file_count,
+            file_count: s.file_count,
             symbol_count: s.symbol_count,
         })
         .collect()
@@ -1422,9 +1447,9 @@ fn get_code_index_stats() -> Vec<CodeIndexStats> {
 #[derive(serde::Serialize, Clone)]
 pub struct CodeSymbolResult {
     pub project_path: String,
-    pub file_path:    String,
-    pub symbol_name:  String,
-    pub kind:         String,
+    pub file_path: String,
+    pub symbol_name: String,
+    pub kind: String,
 }
 
 /// Semantic symbol search over the `code_nodes` table.
@@ -1433,15 +1458,14 @@ pub struct CodeSymbolResult {
 /// Optionally scopes results to a single project via `project_path`.
 #[tauri::command]
 fn search_code_symbols(
-    query:        String,
+    query: String,
     project_path: Option<String>,
-    limit:        Option<usize>,
+    limit: Option<usize>,
 ) -> Vec<CodeSymbolResult> {
     let Ok(db) = cortex_db::LanceDb::open_default_sync() else {
         return vec![];
     };
-    let query_vec = cortex_db::embed::embed_query(&query)
-        .unwrap_or_else(|| vec![0.0_f32; 512]);
+    let query_vec = cortex_db::embed::embed_query(&query).unwrap_or_else(|| vec![0.0_f32; 512]);
     cortex_db::code_store::search_code_semantic(
         &db,
         query_vec,
@@ -1452,9 +1476,9 @@ fn search_code_symbols(
     .into_iter()
     .map(|r| CodeSymbolResult {
         project_path: r.project_path,
-        file_path:    r.file_path,
-        symbol_name:  r.symbol_name,
-        kind:         r.kind,
+        file_path: r.file_path,
+        symbol_name: r.symbol_name,
+        kind: r.kind,
     })
     .collect()
 }
@@ -1495,17 +1519,22 @@ fn export_system_bundle() -> Result<SystemExportResultPayload, String> {
 
     let memory_path = memory_journal_path();
     if memory_path.exists() {
-        fs::copy(&memory_path, bundle_dir.join("global_memory.jsonl")).map_err(|e| e.to_string())?;
+        fs::copy(&memory_path, bundle_dir.join("global_memory.jsonl"))
+            .map_err(|e| e.to_string())?;
         included_files.push("global_memory.jsonl".to_string());
     }
 
     let topics_path = topics_journal_path();
     if topics_path.exists() {
-        fs::copy(&topics_path, bundle_dir.join("global_topics.jsonl")).map_err(|e| e.to_string())?;
+        fs::copy(&topics_path, bundle_dir.join("global_topics.jsonl"))
+            .map_err(|e| e.to_string())?;
         included_files.push("global_topics.jsonl".to_string());
     }
 
-    write_json_file(&bundle_dir.join("tracked_codebases.json"), &tracked_codebases)?;
+    write_json_file(
+        &bundle_dir.join("tracked_codebases.json"),
+        &tracked_codebases,
+    )?;
     included_files.push("tracked_codebases.json".to_string());
 
     write_json_file(
@@ -1520,7 +1549,10 @@ fn export_system_bundle() -> Result<SystemExportResultPayload, String> {
     )?;
     included_files.push("default_sync_rules.md".to_string());
 
-    write_json_file(&bundle_dir.join("rules_engine_state.json"), &load_rules_engine_state())?;
+    write_json_file(
+        &bundle_dir.join("rules_engine_state.json"),
+        &load_rules_engine_state(),
+    )?;
     included_files.push("rules_engine_state.json".to_string());
 
     write_json_file(
@@ -1532,7 +1564,8 @@ fn export_system_bundle() -> Result<SystemExportResultPayload, String> {
     let llm_config_path = select_llm_config_path(None);
     let llm_config_location = current_llm_config_location(&llm_config_path);
     if llm_config_path.exists() {
-        fs::copy(&llm_config_path, bundle_dir.join("llm_config.json")).map_err(|e| e.to_string())?;
+        fs::copy(&llm_config_path, bundle_dir.join("llm_config.json"))
+            .map_err(|e| e.to_string())?;
         included_files.push("llm_config.json".to_string());
     }
 
@@ -1543,8 +1576,14 @@ fn export_system_bundle() -> Result<SystemExportResultPayload, String> {
     }
 
     write_json_file(&metadata_dir.join("project_map.json"), &project_map)?;
-    write_json_file(&metadata_dir.join("code_index_stats.json"), &code_index_stats)?;
-    write_json_file(&metadata_dir.join("codebase_snapshots.json"), &codebase_snapshots)?;
+    write_json_file(
+        &metadata_dir.join("code_index_stats.json"),
+        &code_index_stats,
+    )?;
+    write_json_file(
+        &metadata_dir.join("codebase_snapshots.json"),
+        &codebase_snapshots,
+    )?;
     write_json_file(&metadata_dir.join("tool_stats.json"), &tool_stats)?;
     write_json_file(&metadata_dir.join("rules.json"), &rules)?;
     included_files.push("metadata/project_map.json".to_string());
@@ -1593,8 +1632,9 @@ fn import_system_bundle() -> Result<SystemImportResultPayload, String> {
     };
 
     let manifest_path = bundle_dir.join("manifest.json");
-    let manifest: SystemBundleManifest = serde_json::from_str(&read_text_or_default(&manifest_path))
-        .map_err(|e| format!("invalid manifest.json: {e}"))?;
+    let manifest: SystemBundleManifest =
+        serde_json::from_str(&read_text_or_default(&manifest_path))
+            .map_err(|e| format!("invalid manifest.json: {e}"))?;
 
     let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let backup_root = import_backup_root().join(format!("restore-{timestamp}"));
@@ -1663,7 +1703,10 @@ fn import_system_bundle() -> Result<SystemImportResultPayload, String> {
 
     let rules_source = bundle_dir.join("default_sync_rules.md");
     if rules_source.exists() {
-        write_string_file(&backup_root.join("default_sync_rules.md"), &get_default_sync_rules())?;
+        write_string_file(
+            &backup_root.join("default_sync_rules.md"),
+            &get_default_sync_rules(),
+        )?;
         let restored_rules = read_text_or_default(&rules_source);
         let trimmed = restored_rules.trim();
         let final_content = if trimmed.contains("# 🚨 CORTEX SYSTEM BOOTSTRAP") {
@@ -1671,7 +1714,8 @@ fn import_system_bundle() -> Result<SystemImportResultPayload, String> {
         } else {
             format!("# 🚨 CORTEX SYSTEM BOOTSTRAP\n{trimmed}")
         };
-        cortex_sync::bootstrapper::write_bootstrap_payload(&final_content).map_err(|e| e.to_string())?;
+        cortex_sync::bootstrapper::write_bootstrap_payload(&final_content)
+            .map_err(|e| e.to_string())?;
         restored_files.push("default_sync_rules.md".to_string());
     }
 
@@ -1721,11 +1765,7 @@ fn show_main_window(app: &AppHandle) {
 /// Rebuild the tray menu so "Pause/Resume" reflects the current toggle state.
 fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
     // Status line (non-clickable)
-    let status_label = if running {
-        "● Syncing"
-    } else {
-        "○ Paused"
-    };
+    let status_label = if running { "● Syncing" } else { "○ Paused" };
     let status_item = MenuItem::with_id(app, "status", status_label, false, None::<&str>)?;
 
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -1733,8 +1773,7 @@ fn rebuild_tray_menu(app: &AppHandle, running: bool) -> tauri::Result<()> {
     let toggle_label = if running { "Pause Sync" } else { "Resume Sync" };
     let toggle_item = MenuItem::with_id(app, "toggle", toggle_label, true, None::<&str>)?;
 
-    let search_item =
-        MenuItem::with_id(app, "search", "Quick Search…", true, Some("CmdOrCtrl+K"))?;
+    let search_item = MenuItem::with_id(app, "search", "Quick Search…", true, Some("CmdOrCtrl+K"))?;
     let open_item = MenuItem::with_id(app, "open", "Open Dashboard", true, None::<&str>)?;
 
     let sep2 = PredefinedMenuItem::separator(app)?;

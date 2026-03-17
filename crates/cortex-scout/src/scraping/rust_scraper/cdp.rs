@@ -1,7 +1,7 @@
 use super::RustScraper;
 use crate::scraping::browser_manager;
 use crate::types::ScrapeResponse;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chrono::Utc;
 use futures::StreamExt;
 use scraper::Html;

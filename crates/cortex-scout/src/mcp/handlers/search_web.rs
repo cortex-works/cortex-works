@@ -1,6 +1,6 @@
 use crate::mcp::{McpCallResponse, McpContent};
 use crate::types::ErrorResponse;
-use crate::{search, AppState};
+use crate::{AppState, search};
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde_json::Value;

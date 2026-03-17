@@ -118,13 +118,13 @@ fn build_batch(nodes: &[CodeNode]) -> Result<RecordBatch> {
     let schema = code_node_schema();
     let n = nodes.len();
 
-    let ids:          Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+    let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
     let project_paths: Vec<&str> = nodes.iter().map(|n| n.project_path.as_str()).collect();
-    let file_paths:   Vec<&str> = nodes.iter().map(|n| n.file_path.as_str()).collect();
+    let file_paths: Vec<&str> = nodes.iter().map(|n| n.file_path.as_str()).collect();
     let symbol_names: Vec<&str> = nodes.iter().map(|n| n.symbol_name.as_str()).collect();
-    let kinds:        Vec<&str> = nodes.iter().map(|n| n.kind.as_str()).collect();
-    let hashes:       Vec<&str> = nodes.iter().map(|n| n.content_hash.as_str()).collect();
-    let tags_col:     Vec<&str> = nodes.iter().map(|n| n.tags.as_str()).collect();
+    let kinds: Vec<&str> = nodes.iter().map(|n| n.kind.as_str()).collect();
+    let hashes: Vec<&str> = nodes.iter().map(|n| n.content_hash.as_str()).collect();
+    let tags_col: Vec<&str> = nodes.iter().map(|n| n.tags.as_str()).collect();
 
     // Flatten all 512-dim vectors into a single f32 buffer.
     let mut flat_floats: Vec<f32> = Vec::with_capacity(n * VECTOR_DIM as usize);
@@ -145,13 +145,13 @@ fn build_batch(nodes: &[CodeNode]) -> Result<RecordBatch> {
     Ok(RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(StringArray::from(ids))           as Arc<dyn Array>,
+            Arc::new(StringArray::from(ids)) as Arc<dyn Array>,
             Arc::new(StringArray::from(project_paths)) as Arc<dyn Array>,
-            Arc::new(StringArray::from(file_paths))    as Arc<dyn Array>,
-            Arc::new(StringArray::from(symbol_names))  as Arc<dyn Array>,
-            Arc::new(StringArray::from(kinds))         as Arc<dyn Array>,
-            Arc::new(StringArray::from(hashes))        as Arc<dyn Array>,
-            Arc::new(StringArray::from(tags_col))      as Arc<dyn Array>,
+            Arc::new(StringArray::from(file_paths)) as Arc<dyn Array>,
+            Arc::new(StringArray::from(symbol_names)) as Arc<dyn Array>,
+            Arc::new(StringArray::from(kinds)) as Arc<dyn Array>,
+            Arc::new(StringArray::from(hashes)) as Arc<dyn Array>,
+            Arc::new(StringArray::from(tags_col)) as Arc<dyn Array>,
             vector_col,
         ],
     )?)
@@ -263,9 +263,19 @@ pub fn delete_file_nodes(db: &LanceDb, project_path: &str, file_path: &str) -> R
 /// `target/`, `node_modules/`, `dist/`, `build/`, `out/`, `.git/`
 pub fn purge_excluded_file_paths(db: &LanceDb, project_path: &str) -> Result<u64> {
     const EXCLUDED_PREFIXES: &[&str] = &[
-        "target/", "node_modules/", "dist/", "build/", "out/", ".git/",
+        "target/",
+        "node_modules/",
+        "dist/",
+        "build/",
+        "out/",
+        ".git/",
         // Also catch Windows-style path separators that survive normalisation.
-        "target\\", "node_modules\\", "dist\\", "build\\", "out\\", ".git\\",
+        "target\\",
+        "node_modules\\",
+        "dist\\",
+        "build\\",
+        "out\\",
+        ".git\\",
     ];
 
     block(async {
@@ -342,7 +352,12 @@ pub fn search_code_semantic(
     project_filter: Option<&str>,
     limit: usize,
 ) -> Result<Vec<CodeNodeRef>> {
-    block(search_code_semantic_async(db, query_vec, project_filter, limit))
+    block(search_code_semantic_async(
+        db,
+        query_vec,
+        project_filter,
+        limit,
+    ))
 }
 
 // ─── Stats ────────────────────────────────────────────────────────────────────
@@ -376,10 +391,8 @@ pub fn get_index_stats(db: &LanceDb) -> Result<Vec<IndexStats>> {
             .await?;
 
         // Aggregate: project_path → (file set, symbol count)
-        let mut acc: std::collections::HashMap<
-            String,
-            (std::collections::HashSet<String>, usize),
-        > = std::collections::HashMap::new();
+        let mut acc: std::collections::HashMap<String, (std::collections::HashSet<String>, usize)> =
+            std::collections::HashMap::new();
 
         for batch in &batches {
             for i in 0..batch.num_rows() {
@@ -432,15 +445,15 @@ async fn search_code_semantic_async(
         for i in 0..batch.num_rows() {
             // LanceDB ANN queries add `_distance` (cosine distance ∈ [0, 2]).
             // Convert to cosine similarity: similarity = 1.0 - distance.
-            let distance   = read_f32(batch, "_distance", i);
+            let distance = read_f32(batch, "_distance", i);
             let similarity = (1.0_f32 - distance).clamp(0.0, 1.0);
             results.push(CodeNodeRef {
                 project_path: read_str(batch, "project_path", i),
-                file_path:    read_str(batch, "file_path", i),
-                symbol_name:  read_str(batch, "symbol_name", i),
-                kind:         read_str(batch, "kind", i),
+                file_path: read_str(batch, "file_path", i),
+                symbol_name: read_str(batch, "symbol_name", i),
+                kind: read_str(batch, "kind", i),
                 content_hash: read_str(batch, "content_hash", i),
-                tags:         read_str(batch, "tags", i),
+                tags: read_str(batch, "tags", i),
                 similarity,
             });
             if results.len() >= limit {

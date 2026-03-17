@@ -90,8 +90,7 @@ impl Default for ProxyConfig {
         Self {
             proxy_timeout_secs: default_proxy_timeout_secs(),
             proxy_max_local_tokens: default_proxy_max_local_tokens(),
-            proxy_reverse_decompression_enabled:
-                default_proxy_reverse_decompression_enabled(),
+            proxy_reverse_decompression_enabled: default_proxy_reverse_decompression_enabled(),
             proxy_max_cloud_buffer_chars: default_proxy_max_cloud_buffer_chars(),
         }
     }
@@ -162,9 +161,7 @@ pub fn load_profile(profile_name: Option<&str>) -> ResolvedProfile {
 /// Load proxy middleware settings from the same cascade config.
 /// Falls back to safe defaults when config is missing/invalid.
 pub fn load_proxy_config() -> ProxyConfig {
-    read_file()
-        .and_then(|cfg| cfg.proxy)
-        .unwrap_or_default()
+    read_file().and_then(|cfg| cfg.proxy).unwrap_or_default()
 }
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
@@ -242,23 +239,27 @@ fn resolve_profile(p: &LlmProfile) -> ResolvedProfile {
         None => legacy_api_key(),
     };
 
-    ResolvedProfile { base_url, model, api_key }
+    ResolvedProfile {
+        base_url,
+        model,
+        api_key,
+    }
 }
 
 /// Build a `ResolvedProfile` entirely from legacy env vars and hardcoded defaults.
 fn legacy_resolved() -> ResolvedProfile {
     ResolvedProfile {
         base_url: legacy_base_url(),
-        model:    legacy_model(),
-        api_key:  legacy_api_key(),
+        model: legacy_model(),
+        api_key: legacy_api_key(),
     }
 }
 
 fn legacy_local_resolved() -> ResolvedProfile {
     ResolvedProfile {
         base_url: legacy_local_base_url(),
-        model:    legacy_model(),
-        api_key:  legacy_api_key(),
+        model: legacy_model(),
+        api_key: legacy_api_key(),
     }
 }
 

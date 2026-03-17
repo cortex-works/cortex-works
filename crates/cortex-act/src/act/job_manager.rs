@@ -607,10 +607,7 @@ pub fn read_job_log(job_id: &str, tail_n: usize) -> Result<String> {
         return Ok(format!("Log file not found: {}", log_path.display()));
     };
 
-    let all_lines: Vec<String> = BufReader::new(f)
-        .lines()
-        .filter_map(|l| l.ok())
-        .collect();
+    let all_lines: Vec<String> = BufReader::new(f).lines().filter_map(|l| l.ok()).collect();
 
     if all_lines.is_empty() {
         return Ok("(log file is empty — process has not produced output yet)".to_string());
@@ -624,4 +621,3 @@ pub fn read_job_log(job_id: &str, tail_n: usize) -> Result<String> {
 
     Ok(lines.join("\n"))
 }
-

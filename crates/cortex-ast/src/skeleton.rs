@@ -10,8 +10,8 @@ const MAX_FILES_DEFAULT: usize = 200;
 const MAX_FILES_CAP: usize = 500;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "cs", "cpp", "c", "h", "hpp",
-    "rb", "php", "dart", "swift", "kt",
+    "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "cs", "cpp", "c", "h", "hpp", "rb", "php",
+    "dart", "swift", "kt",
 ];
 
 #[derive(Default)]
@@ -113,11 +113,12 @@ pub fn render_project_skeleton(
             let rel_lower = rel.to_lowercase();
             let mut skel = FileSkeleton::default();
             for sym in &symbols {
-                let sym_text: &str = if sym.end_byte > sym.start_byte && sym.end_byte <= source.len() {
-                    &source[sym.start_byte..sym.end_byte]
-                } else {
-                    sym.signature.as_deref().unwrap_or(sym.name.as_str())
-                };
+                let sym_text: &str =
+                    if sym.end_byte > sym.start_byte && sym.end_byte <= source.len() {
+                        &source[sym.start_byte..sym.end_byte]
+                    } else {
+                        sym.signature.as_deref().unwrap_or(sym.name.as_str())
+                    };
 
                 let mut tag_parts: Vec<&str> = Vec::new();
                 if sym_text.contains("todo!()")
@@ -208,7 +209,7 @@ pub fn render_project_skeleton(
 fn logical_prefix(project_root: &Path, workspace_roots: &[PathBuf], target_dir: &Path) -> String {
     for root in workspace_roots {
         if let Ok(rel) = target_dir.strip_prefix(root) {
-                let root_name = workspace_root_alias(root);
+            let root_name = workspace_root_alias(root);
             let rel = rel.to_string_lossy().replace('\\', "/");
             return if rel.is_empty() {
                 format!("[{root_name}]")

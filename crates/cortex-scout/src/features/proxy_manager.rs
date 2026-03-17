@@ -2,7 +2,7 @@
 // Manages HTTP/SOCKS5 proxy rotation with intelligent selection based on
 // latency, success rate, and priority
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -136,11 +136,7 @@ impl ProxyManager {
 
         let ip_content = tokio::fs::read_to_string(&self.ip_list_path)
             .await
-            .map_err(|e| anyhow!(
-                "Failed to read IP list file {}: {}",
-                self.ip_list_path,
-                e
-            ))?;
+            .map_err(|e| anyhow!("Failed to read IP list file {}: {}", self.ip_list_path, e))?;
 
         let (ip_proxies, skipped_invalid, skipped_unsupported) =
             build_proxies_from_ip_list(&ip_content, &ip_list_default_scheme);
@@ -187,10 +183,7 @@ impl ProxyManager {
 
         info!(
             "Reloaded proxies from {} (added {}, skipped: {} invalid, {} unsupported)",
-            self.ip_list_path,
-            added,
-            skipped_invalid,
-            skipped_unsupported
+            self.ip_list_path, added, skipped_invalid, skipped_unsupported
         );
 
         Ok((added, skipped_invalid, skipped_unsupported))

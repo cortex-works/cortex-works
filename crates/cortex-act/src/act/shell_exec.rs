@@ -17,8 +17,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::sync::OnceLock;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Result returned when the command completes (or times out).
@@ -186,8 +186,6 @@ pub fn run_sync_with_problem_matcher(
         Ok(tail)
     }
 }
-
-
 
 /// Run `command` synchronously via `sh -c`. Blocks until done or `timeout_secs` elapsed.
 ///

@@ -3,7 +3,7 @@
 /// `go.mod`, Java/Kotlin build files, C/C++ build files, PHP/Ruby manifests,
 /// C# solution/project files, or a Python indicator) and return names, paths,
 /// and project kind.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn run(args: &Value) -> Result<String, String> {
@@ -250,9 +250,7 @@ fn parse_csharp_name(dir: &Path) -> Option<String> {
         if (ext.eq_ignore_ascii_case("sln") || ext.eq_ignore_ascii_case("csproj"))
             && path.file_stem().is_some()
         {
-            return path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string());
+            return path.file_stem().map(|s| s.to_string_lossy().to_string());
         }
     }
     None

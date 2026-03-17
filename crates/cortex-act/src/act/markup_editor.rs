@@ -44,12 +44,10 @@ pub fn apply_markup_edits(file_path: &Path, edits: Vec<MarkupEdit>) -> Result<St
             // For all other targets: insert after the node end.
             "insert_after" => {
                 if edit.target.starts_with("heading:") {
-                    let byte =
-                        find_md_heading_end_byte(&current_source, &lang, ext, &edit.target)?;
+                    let byte = find_md_heading_end_byte(&current_source, &lang, ext, &edit.target)?;
                     (byte, byte)
                 } else {
-                    let (_, node_end) =
-                        find_range(&current_source, &lang, ext, &edit.target)?;
+                    let (_, node_end) = find_range(&current_source, &lang, ext, &edit.target)?;
                     (node_end, node_end)
                 }
             }
@@ -79,8 +77,6 @@ pub fn apply_markup_edits(file_path: &Path, edits: Vec<MarkupEdit>) -> Result<St
     std::fs::write(file_path, &current_source).context("Failed to write file")?;
     Ok(current_source)
 }
-
-
 
 fn resolve_language(ext: &str) -> Result<Language> {
     match ext {
@@ -176,9 +172,9 @@ fn find_md_heading_end_byte(
     _ext: &str,
     target: &str,
 ) -> Result<usize> {
-    let t_val = target
-        .strip_prefix("heading:")
-        .ok_or_else(|| anyhow::anyhow!("insert_after: expected 'heading:Name', got '{}'", target))?;
+    let t_val = target.strip_prefix("heading:").ok_or_else(|| {
+        anyhow::anyhow!("insert_after: expected 'heading:Name', got '{}'", target)
+    })?;
     let mut parser = Parser::new();
     parser
         .set_language(lang)
@@ -200,8 +196,6 @@ fn find_md_section(root: Node<'_>, source: &str, heading_text: &str) -> Option<(
     let section_end = find_md_section_end(root, source, heading_node, heading_level);
     Some((section_start, section_end))
 }
-
-
 
 fn find_md_heading_node<'a>(root: Node<'a>, source: &str, heading_text: &str) -> Option<Node<'a>> {
     let mut cursor = root.walk();

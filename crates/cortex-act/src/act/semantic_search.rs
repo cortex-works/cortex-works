@@ -17,11 +17,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use cortex_db::{
-    LanceDb,
-    code_store::search_code_semantic,
-    embed::embed_query,
-};
+use cortex_db::{LanceDb, code_store::search_code_semantic, embed::embed_query};
 use serde_json::Value;
 
 /// Entry-point called by [`crate::act::dispatch`].
@@ -39,10 +35,7 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
         .and_then(|v| v.as_str())
         .map(|s| crate::act::pathing::resolve_path_string(workspace_roots, s));
 
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(5) as usize;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
 
     // When true: read each matched file and inject the exact code body.
     let extract_code = args
@@ -64,17 +57,11 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
     let query_vec = raw_vec.unwrap_or_else(|| vec![0.0_f32; 512]);
 
     // ── Open DB ───────────────────────────────────────────────────────────
-    let db = LanceDb::open_default_sync()
-        .map_err(|e| format!("DB open error: {e}"))?;
+    let db = LanceDb::open_default_sync().map_err(|e| format!("DB open error: {e}"))?;
 
     // ── Search ────────────────────────────────────────────────────────────
-    let results = search_code_semantic(
-        &db,
-        query_vec,
-        project_filter.as_deref(),
-        limit,
-    )
-    .map_err(|e| format!("Semantic search failed: {e}"))?;
+    let results = search_code_semantic(&db, query_vec, project_filter.as_deref(), limit)
+        .map_err(|e| format!("Semantic search failed: {e}"))?;
 
     // ── Filter & format ───────────────────────────────────────────────────
     let results: Vec<_> = results
@@ -139,23 +126,18 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
 
         if extract_code {
             let abs_path = Path::new(&r.project_path).join(&r.file_path);
-            let abs_str  = abs_path.to_string_lossy().to_string();
-            let content  = file_cache
+            let abs_str = abs_path.to_string_lossy().to_string();
+            let content = file_cache
                 .entry(abs_str)
-                .or_insert_with(|| {
-                    std::fs::read_to_string(&abs_path).unwrap_or_default()
-                });
+                .or_insert_with(|| std::fs::read_to_string(&abs_path).unwrap_or_default());
 
             if !content.is_empty() {
                 match extract_symbol_code(&abs_path, content, &r.symbol_name, &r.kind) {
                     Some(code) => {
                         let lang = lang_id(&r.file_path);
                         // Hard limit: 100 lines max to prevent token explosion.
-                        let truncated: String = code
-                            .lines()
-                            .take(100)
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        let truncated: String =
+                            code.lines().take(100).collect::<Vec<_>>().join("\n");
                         let note = if code.lines().count() > 100 {
                             format!(" _(truncated at 100/{} lines)_", code.lines().count())
                         } else {
@@ -191,22 +173,22 @@ fn lang_id(file_path: &str) -> &'static str {
         .and_then(|e| e.to_str())
         .unwrap_or("")
     {
-        "rs"                  => "rust",
-        "ts" | "tsx"          => "typescript",
+        "rs" => "rust",
+        "ts" | "tsx" => "typescript",
         "js" | "jsx" | "mjs" => "javascript",
-        "py"                  => "python",
-        "go"                  => "go",
-        "java"                => "java",
-        "kt" | "kts"          => "kotlin",
-        "cs"                  => "csharp",
+        "py" => "python",
+        "go" => "go",
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "cs" => "csharp",
         "cpp" | "cc" | "cxx" => "cpp",
-        "c" | "h"             => "c",
-        "rb"                  => "ruby",
-        "php"                 => "php",
-        "dart"                => "dart",
-        "swift"               => "swift",
-        "scala"               => "scala",
-        _                     => "",
+        "c" | "h" => "c",
+        "rb" => "ruby",
+        "php" => "php",
+        "dart" => "dart",
+        "swift" => "swift",
+        "scala" => "scala",
+        _ => "",
     }
 }
 
@@ -221,8 +203,7 @@ fn extract_symbol_code(
     symbol_name: &str,
     kind: &str,
 ) -> Option<String> {
-    let symbols =
-        cortexast::inspector::extract_symbols_from_source(abs_path, file_content);
+    let symbols = cortexast::inspector::extract_symbols_from_source(abs_path, file_content);
 
     // Prefer exact kind+name; fall back to name-only when kinds differ
     // across languages (e.g. "method" vs "function").

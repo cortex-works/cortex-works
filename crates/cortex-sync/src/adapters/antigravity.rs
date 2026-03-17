@@ -325,18 +325,17 @@ fn read_brain_session(
     // intent: try task.md.metadata.json first, then implementation_plan, then
     // walkthrough — so sessions that only have an implementation_plan (no task.md)
     // are still captured rather than silently skipped.
-    let raw_intent =
-        read_metadata(&brain_dir.join("task.md.metadata.json"))
-            .and_then(|m| m.summary.filter(|s| !s.is_empty()))
-            .or_else(|| {
-                read_metadata(&brain_dir.join("implementation_plan.md.metadata.json"))
-                    .and_then(|m| m.summary.filter(|s| !s.is_empty()))
-            })
-            .or_else(|| {
-                read_metadata(&brain_dir.join("walkthrough.md.metadata.json"))
-                    .and_then(|m| m.summary.filter(|s| !s.is_empty()))
-            })
-            .unwrap_or_else(|| "Antigravity session".to_string());
+    let raw_intent = read_metadata(&brain_dir.join("task.md.metadata.json"))
+        .and_then(|m| m.summary.filter(|s| !s.is_empty()))
+        .or_else(|| {
+            read_metadata(&brain_dir.join("implementation_plan.md.metadata.json"))
+                .and_then(|m| m.summary.filter(|s| !s.is_empty()))
+        })
+        .or_else(|| {
+            read_metadata(&brain_dir.join("walkthrough.md.metadata.json"))
+                .and_then(|m| m.summary.filter(|s| !s.is_empty()))
+        })
+        .unwrap_or_else(|| "Antigravity session".to_string());
 
     // Preserve the best intent: if the new value looks generic and we have a
     // richer sticky intent from a previous read, keep the sticky one.

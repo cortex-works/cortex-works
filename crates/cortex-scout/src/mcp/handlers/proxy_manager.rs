@@ -1,8 +1,8 @@
+use crate::AppState;
 use crate::mcp::{McpCallResponse, McpContent};
 use crate::mcp_tooling::format_proxy_display;
 use crate::proxy_grabber;
 use crate::types::ErrorResponse;
-use crate::AppState;
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde_json::Value;
@@ -341,7 +341,11 @@ pub async fn handle(
                             "❌ Proxy connection failed for {} candidate(s)\nTarget: {}\nStrict proxy health: {}\n\n{}\n\nThis usually means the current proxy pool is offline/blocked. Try proxy_manager grab then retest.",
                             failures.len(),
                             target_url,
-                            if strict_proxy_health { "enabled" } else { "disabled" },
+                            if strict_proxy_health {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            },
                             failures.join("\n")
                         ),
                     }],

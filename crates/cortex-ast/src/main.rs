@@ -281,9 +281,24 @@ fn main() -> Result<()> {
             rt.block_on(async move { (index.search(&q_owned, limit).await).unwrap_or_default() });
 
         let (xml, _meta) = if rel_paths.is_empty() {
-            slice_to_xml(&repo_root, &[], &index_target, cli.budget_tokens, &cfg, false)?
+            slice_to_xml(
+                &repo_root,
+                &[],
+                &index_target,
+                cli.budget_tokens,
+                &cfg,
+                false,
+            )?
         } else {
-            slice_paths_to_xml(&repo_root, &[], &rel_paths, None, cli.budget_tokens, &cfg, false)?
+            slice_paths_to_xml(
+                &repo_root,
+                &[],
+                &rel_paths,
+                None,
+                cli.budget_tokens,
+                &cfg,
+                false,
+            )?
         };
         (xml, format!("query:{}", q))
     } else {

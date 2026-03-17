@@ -9,7 +9,7 @@ mod stealth;
 
 use crate::antibot;
 use crate::types::*;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chrono::Utc;
 use reqwest::Client;
 use scraper::Html;

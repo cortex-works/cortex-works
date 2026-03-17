@@ -12,7 +12,8 @@ pub struct AppState {
     pub outbound_limit: std::sync::Arc<tokio::sync::Semaphore>,
     // Memory manager for research history — late-initialized in background to avoid
     // blocking MCP startup. Access via `.read().unwrap().clone()`.
-    pub memory: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<crate::history::MemoryManager>>>>,
+    pub memory:
+        std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<crate::history::MemoryManager>>>>,
     // Proxy manager for dynamic IP rotation (optional)
     pub proxy_manager: Option<std::sync::Arc<crate::proxy_manager::ProxyManager>>,
 

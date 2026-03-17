@@ -11,7 +11,7 @@
 /// screenshot tool avoids burning text-extraction budget on pages whose auth state
 /// we only need to visually confirm.
 use crate::scraping::browser_manager;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

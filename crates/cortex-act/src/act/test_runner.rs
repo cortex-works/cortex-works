@@ -49,7 +49,7 @@ fn failure_re() -> &'static Regex {
             ●\ |
             ✕|✗|ERRORS |
             expect\( |
-            AssertionError"
+            AssertionError",
         )
         .expect("failure regex compile failed")
     })
@@ -74,7 +74,9 @@ fn extract_failures(output: &str, max_chars: usize) -> String {
         }
     }
 
-    let extracted: Vec<&str> = lines.iter().zip(included.iter())
+    let extracted: Vec<&str> = lines
+        .iter()
+        .zip(included.iter())
         .filter_map(|(line, &inc)| if inc { Some(*line) } else { None })
         .collect();
 
@@ -107,7 +109,10 @@ pub fn run(args: &Value) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("'test_command' required"))?;
 
     let cwd = args.get("cwd").and_then(|v| v.as_str());
-    let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(120);
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(120);
 
     // Reuse the shell_exec timeout machinery — avoids duplicating thread/kill logic.
     let shell_result = crate::act::shell_exec::run_sync(test_command, cwd, timeout_secs)

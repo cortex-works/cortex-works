@@ -42,10 +42,10 @@ pub struct AgentRule {
 
 fn rules_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
-        Field::new("id",    DataType::Utf8, false),
+        Field::new("id", DataType::Utf8, false),
         Field::new("scope", DataType::Utf8, true),
-        Field::new("rule",  DataType::Utf8, true),
-        Field::new("ts",    DataType::Utf8, true),
+        Field::new("rule", DataType::Utf8, true),
+        Field::new("ts", DataType::Utf8, true),
     ]))
 }
 
@@ -81,9 +81,9 @@ fn read_str(batch: &RecordBatch, col: &str, idx: usize) -> String {
 pub fn insert_rule(db: &LanceDb, scope: &str, rule: &str) -> Result<String> {
     let id = Uuid::new_v4().to_string();
     let ts = chrono::Utc::now().to_rfc3339();
-    let id_owned    = id.clone();
+    let id_owned = id.clone();
     let scope_owned = scope.to_string();
-    let rule_owned  = rule.to_string();
+    let rule_owned = rule.to_string();
     block(async move {
         let table = get_table(db).await?;
         let schema = rules_schema();
@@ -91,10 +91,10 @@ pub fn insert_rule(db: &LanceDb, scope: &str, rule: &str) -> Result<String> {
         let batch = RecordBatch::try_new(
             schema.clone(),
             vec![
-                Arc::new(StringArray::from(vec![id_owned.as_str()]))    as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![id_owned.as_str()])) as Arc<dyn Array>,
                 Arc::new(StringArray::from(vec![scope_owned.as_str()])) as Arc<dyn Array>,
-                Arc::new(StringArray::from(vec![rule_owned.as_str()]))  as Arc<dyn Array>,
-                Arc::new(StringArray::from(vec![ts.as_str()]))          as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![rule_owned.as_str()])) as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![ts.as_str()])) as Arc<dyn Array>,
             ],
         )?;
 
@@ -122,10 +122,10 @@ pub fn list_all_rules(db: &LanceDb) -> Result<Vec<AgentRule>> {
         for batch in &batches {
             for i in 0..batch.num_rows() {
                 rules.push(AgentRule {
-                    id:    read_str(batch, "id",    i),
+                    id: read_str(batch, "id", i),
                     scope: read_str(batch, "scope", i),
-                    rule:  read_str(batch, "rule",  i),
-                    ts:    read_str(batch, "ts",    i),
+                    rule: read_str(batch, "rule", i),
+                    ts: read_str(batch, "ts", i),
                 });
             }
         }
@@ -167,10 +167,10 @@ pub fn update_rule(db: &LanceDb, id: &str, scope: &str, rule: &str) -> Result<()
         let batch = RecordBatch::try_new(
             schema.clone(),
             vec![
-                Arc::new(StringArray::from(vec![id_owned.as_str()]))    as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![id_owned.as_str()])) as Arc<dyn Array>,
                 Arc::new(StringArray::from(vec![scope_owned.as_str()])) as Arc<dyn Array>,
-                Arc::new(StringArray::from(vec![rule_owned.as_str()]))  as Arc<dyn Array>,
-                Arc::new(StringArray::from(vec![ts.as_str()]))          as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![rule_owned.as_str()])) as Arc<dyn Array>,
+                Arc::new(StringArray::from(vec![ts.as_str()])) as Arc<dyn Array>,
             ],
         )?;
 
@@ -212,10 +212,10 @@ pub fn list_rules_for_scopes(db: &LanceDb, scopes: &[&str]) -> Result<Vec<AgentR
         for batch in &batches {
             for i in 0..batch.num_rows() {
                 rules.push(AgentRule {
-                    id:    read_str(batch, "id",    i),
+                    id: read_str(batch, "id", i),
                     scope: read_str(batch, "scope", i),
-                    rule:  read_str(batch, "rule",  i),
-                    ts:    read_str(batch, "ts",    i),
+                    rule: read_str(batch, "rule", i),
+                    ts: read_str(batch, "ts", i),
                 });
             }
         }

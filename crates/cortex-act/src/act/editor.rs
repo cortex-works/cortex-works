@@ -471,7 +471,10 @@ mod tests {
         let source = "@decorator1\n@decorator2\ndef bar():\n    pass\n";
         let def_start = source.find("def bar").unwrap();
         let adjusted = backtrack_decorators(source, def_start);
-        assert_eq!(&source[adjusted..def_start + 3], "@decorator1\n@decorator2\ndef");
+        assert_eq!(
+            &source[adjusted..def_start + 3],
+            "@decorator1\n@decorator2\ndef"
+        );
     }
 
     #[test]

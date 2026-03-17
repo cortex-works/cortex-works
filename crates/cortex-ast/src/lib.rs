@@ -8,7 +8,6 @@ macro_rules! debug_log {
 	}};
 }
 
-
 pub mod chronos;
 pub mod config;
 pub mod grammar_manager;
@@ -17,8 +16,8 @@ pub mod mapper;
 pub mod memory;
 pub mod rules;
 pub mod scanner;
-pub mod skeleton;
 pub mod server;
+pub mod skeleton;
 pub mod slicer;
 pub mod universal;
 pub mod vector_store;

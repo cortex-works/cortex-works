@@ -10,14 +10,14 @@ use rfd::{MessageButtons, MessageDialog, MessageLevel};
 use accessibility_sys::AXIsProcessTrusted;
 
 #[cfg(feature = "non_robot_search")]
-use accessibility_sys::{kAXTrustedCheckOptionPrompt, AXIsProcessTrustedWithOptions};
+use accessibility_sys::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 
 #[cfg(feature = "non_robot_search")]
-use core_foundation_sys::base::{kCFAllocatorDefault, CFRelease};
+use core_foundation_sys::base::{CFRelease, kCFAllocatorDefault};
 
 #[cfg(feature = "non_robot_search")]
 use core_foundation_sys::dictionary::{
-    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate,
+    CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
 };
 
 #[cfg(feature = "non_robot_search")]

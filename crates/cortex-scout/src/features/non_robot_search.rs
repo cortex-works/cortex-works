@@ -11,8 +11,8 @@
 //! - The headless CDP pipeline uses JS stealth injection (see `rust_scraper/stealth.rs`).
 //!   HITL mode focuses on safety + cleanup rather than aggressive automation.
 
-use crate::types::ScrapeResponse;
 use crate::AppState;
+use crate::types::ScrapeResponse;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -1744,8 +1744,7 @@ fn windows_powershell_ok_cancel(title: &str, message: &str) -> Result<(), NonRob
             + "$ttl = '{}';\n"
             + "$result = [System.Windows.Forms.MessageBox]::Show($form, $msg, $ttl, [System.Windows.Forms.MessageBoxButtons]::OKCancel, [System.Windows.Forms.MessageBoxIcon]::Warning);\n"
             + "if ($result -eq [System.Windows.Forms.DialogResult]::OK) {{ exit 0 }} else {{ exit 1 }}\n",
-        message_esc,
-        title_esc
+        message_esc, title_esc
     );
 
     let run_ps = |exe: &str| {
@@ -2578,7 +2577,9 @@ impl BrowserSession {
         let _ = close_extra_tabs_via_json(debugging_port, "Cortex Scout").await;
 
         // 🚨 INJECT CDP STEALTH SCRIPT BEFORE ANY NAVIGATION
-        info!("non_robot_search: injecting CDP stealth script to bypass navigator.webdriver detection");
+        info!(
+            "non_robot_search: injecting CDP stealth script to bypass navigator.webdriver detection"
+        );
         let stealth_script = get_stealth_script();
         page.execute(
             chromiumoxide::cdp::browser_protocol::page::AddScriptToEvaluateOnNewDocumentParams::new(

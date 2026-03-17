@@ -4,7 +4,7 @@ use crate::rust_scraper::QualityMode;
 use crate::types::{
     AuthWallBlocked, CodeBlock, ErrorResponse, SniperCodeBlock, SniperMetadata, SniperOutput,
 };
-use crate::{scrape, AppState};
+use crate::{AppState, scrape};
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde_json::Value;
@@ -121,7 +121,11 @@ pub async fn handle(
             if content.word_count < short_content_threshold {
                 crate::content_quality::push_warning_unique(&mut content.warnings, "short_content");
             }
-            if content.extraction_score.map(|s| s < extraction_score_threshold).unwrap_or(false) {
+            if content
+                .extraction_score
+                .map(|s| s < extraction_score_threshold)
+                .unwrap_or(false)
+            {
                 crate::content_quality::push_warning_unique(
                     &mut content.warnings,
                     "low_extraction_score",
@@ -322,8 +326,9 @@ pub async fn handle(
                             warnings: raw_warnings,
                         },
                     };
-                    let json_str = serde_json::to_string_pretty(&sniper)
-                        .unwrap_or_else(|e| format!(r#"{{"error": "Failed to serialize: {}"}}"#, e));
+                    let json_str = serde_json::to_string_pretty(&sniper).unwrap_or_else(|e| {
+                        format!(r#"{{"error": "Failed to serialize: {}"}}"#, e)
+                    });
                     return Ok(Json(McpCallResponse {
                         content: vec![McpContent {
                             content_type: "text".to_string(),
@@ -476,7 +481,11 @@ pub async fn handle(
                 } else if content.word_count < 10 {
                     format!(
                         "{}\n\n⚠️ **Very short content** ({} words). Page may be mostly dynamic/JS-based.",
-                        content.clean_content.chars().take(max_chars).collect::<String>(),
+                        content
+                            .clean_content
+                            .chars()
+                            .take(max_chars)
+                            .collect::<String>(),
                         content.word_count
                     )
                 } else {

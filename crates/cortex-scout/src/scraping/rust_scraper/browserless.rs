@@ -478,7 +478,7 @@ impl RustScraper {
 
         // ── Signal 4: Content-to-nav ratio (+0.12) ──────────────────────────────
         {
-                let preview = Self::utf8_prefix_chars(html, 30_000);
+            let preview = Self::utf8_prefix_chars(html, 30_000);
             let preview_lc = preview.to_lowercase();
             let nav_count = preview_lc.matches("<nav").count()
                 + preview_lc.matches("role=\"navigation\"").count();
@@ -519,18 +519,20 @@ mod tests {
     #[test]
     fn test_detect_auth_wall_explicit_phrase() {
         let s = scraper();
-        assert!(s
-            .detect_auth_wall(
+        assert!(
+            s.detect_auth_wall(
                 "Please sign in to continue viewing this page.",
                 "https://example.com"
             )
-            .is_some());
-        assert!(s
-            .detect_auth_wall(
+            .is_some()
+        );
+        assert!(
+            s.detect_auth_wall(
                 "Sign in with Google to access your account.",
                 "https://example.com"
             )
-            .is_some());
+            .is_some()
+        );
     }
 
     #[test]
@@ -538,18 +540,20 @@ mod tests {
         let s = scraper();
         // Short page with both "sign in" and "sign up" — low-confidence but matches
         let short = "Sign in Sign up to get started today.";
-        assert!(s
-            .detect_auth_wall(short, "https://app.example.com")
-            .is_some());
+        assert!(
+            s.detect_auth_wall(short, "https://app.example.com")
+                .is_some()
+        );
     }
 
     #[test]
     fn test_detect_auth_wall_no_false_positives() {
         let s = scraper();
         let real_page = "Rust is a systems programming language focused on three goals: safety, speed, and concurrency. It accomplishes these goals without a garbage collector, making it useful for a number of use cases other languages aren't good at.";
-        assert!(s
-            .detect_auth_wall(real_page, "https://doc.rust-lang.org")
-            .is_none());
+        assert!(
+            s.detect_auth_wall(real_page, "https://doc.rust-lang.org")
+                .is_none()
+        );
     }
 
     #[test]

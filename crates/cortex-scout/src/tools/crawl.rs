@@ -1,6 +1,6 @@
+use crate::AppState;
 use crate::rust_scraper::QualityMode;
 use crate::types::*;
-use crate::AppState;
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use std::collections::{HashSet, VecDeque};
@@ -82,7 +82,8 @@ pub async fn crawl_website(
     let start_time = Instant::now();
 
     // ── Hard-limit enforcement (cannot be overridden by caller) ─────────────
-    let hard_limit_hit = config.max_pages > MAX_PAGES_HARD_LIMIT || config.max_depth > MAX_DEPTH_HARD_LIMIT;
+    let hard_limit_hit =
+        config.max_pages > MAX_PAGES_HARD_LIMIT || config.max_depth > MAX_DEPTH_HARD_LIMIT;
     if hard_limit_hit {
         warn!(
             "[crawl] caller requested max_pages={} max_depth={}, clamped to hard limits ({}/{})",
@@ -336,7 +337,10 @@ pub async fn crawl_website(
 
     // Emit warning when the result set was capped by the hard limit.
     let warning = if final_results.len() >= MAX_PAGES_HARD_LIMIT {
-        Some("[WARNING: Crawl truncated at hard limit of 50 pages to prevent memory exhaustion]".to_string())
+        Some(
+            "[WARNING: Crawl truncated at hard limit of 50 pages to prevent memory exhaustion]"
+                .to_string(),
+        )
     } else {
         None
     };

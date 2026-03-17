@@ -3,7 +3,7 @@ use crate::types::EmbeddedDataSource;
 use scraper::{Html, Selector};
 use std::collections::HashSet;
 use url::Url;
-use whatlang::{detect, Lang};
+use whatlang::{Lang, detect};
 
 impl RustScraper {
     /// Extract page title with fallback to h1

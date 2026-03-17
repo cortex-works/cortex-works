@@ -82,14 +82,16 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        os      = std::env::consts::OS,
-        arch    = std::env::consts::ARCH,
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
         "cortex-remote starting"
     );
 
     if let Some(ref container) = args.inject {
         let url = args.connect.as_deref().ok_or_else(|| {
-            anyhow::anyhow!("--inject requires --connect <URL> so the injected binary knows where to dial")
+            anyhow::anyhow!(
+                "--inject requires --connect <URL> so the injected binary knows where to dial"
+            )
         })?;
         return inject_into_container(container, url);
     }
@@ -158,7 +160,9 @@ fn inject_into_container(container: &str, url: &str) -> anyhow::Result<()> {
     // the host; never inject an empty / missing token.
     if let Ok(token) = std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
         if !token.is_empty() {
-            exec_cmd.arg("-e").arg(format!("CORTEX_REMOTE_AUTH_TOKEN={token}"));
+            exec_cmd
+                .arg("-e")
+                .arg(format!("CORTEX_REMOTE_AUTH_TOKEN={token}"));
         }
     }
 

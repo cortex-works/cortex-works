@@ -27,9 +27,9 @@ use serde_json::Value;
 /// timestamps are dropped before the payload reaches the context window.
 #[derive(serde::Serialize)]
 struct LeanMemory {
-    intent:        String,
-    decision:      String,
-    tags:          Vec<String>,
+    intent: String,
+    decision: String,
+    tags: Vec<String>,
     files_touched: Vec<String>,
 }
 
@@ -46,15 +46,12 @@ pub fn run(args: &Value) -> Result<String, String> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let tags: Option<Vec<String>> = args
-        .get("tags")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str())
-                .map(|s| s.to_string())
-                .collect()
-        });
+    let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
+        arr.iter()
+            .filter_map(|x| x.as_str())
+            .map(|s| s.to_string())
+            .collect()
+    });
 
     let start_date = args
         .get("start_date")
@@ -90,9 +87,8 @@ pub fn run(args: &Value) -> Result<String, String> {
         query_vec,
     };
 
-    let results =
-        memory_store::search_history(&db, &query, params)
-            .map_err(|e| format!("Search failed: {e}"))?;
+    let results = memory_store::search_history(&db, &query, params)
+        .map_err(|e| format!("Search failed: {e}"))?;
 
     // Project to lean shape: strip UUIDs, session IDs, timestamps, vector floats.
     // `files_touched` is stored in the `data` JSON blob — extract it if present.
@@ -105,14 +101,13 @@ pub fn run(args: &Value) -> Result<String, String> {
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
             LeanMemory {
-                intent:   entry.intent,
+                intent: entry.intent,
                 decision: entry.decision,
-                tags:     entry.tags,
+                tags: entry.tags,
                 files_touched,
             }
         })
         .collect();
 
-    serde_json::to_string_pretty(&lean)
-        .map_err(|e| format!("JSON serialization error: {e}"))
+    serde_json::to_string_pretty(&lean).map_err(|e| format!("JSON serialization error: {e}"))
 }

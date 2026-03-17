@@ -163,7 +163,10 @@ impl ServerState {
             let pb = PathBuf::from(path);
             self.workspace_roots = vec![pb.clone()];
             self.workspace_root_names = vec![crate::workspace::workspace_root_alias(&pb)];
-            crate::workspace::set_workspace_root_aliases(&self.workspace_roots, &self.workspace_root_names);
+            crate::workspace::set_workspace_root_aliases(
+                &self.workspace_roots,
+                &self.workspace_root_names,
+            );
             return Ok(pb);
         }
 
@@ -203,7 +206,10 @@ impl ServerState {
         if let Some(pb) = env_root {
             self.workspace_roots = vec![pb.clone()];
             self.workspace_root_names = vec![crate::workspace::default_workspace_alias(&pb)];
-            crate::workspace::set_workspace_root_aliases(&self.workspace_roots, &self.workspace_root_names);
+            crate::workspace::set_workspace_root_aliases(
+                &self.workspace_roots,
+                &self.workspace_root_names,
+            );
             return Ok(pb);
         }
 
@@ -234,8 +240,12 @@ impl ServerState {
                 {
                     let found = parent.to_path_buf();
                     self.workspace_roots = vec![found.clone()];
-                    self.workspace_root_names = vec![crate::workspace::default_workspace_alias(&found)];
-                    crate::workspace::set_workspace_root_aliases(&self.workspace_roots, &self.workspace_root_names);
+                    self.workspace_root_names =
+                        vec![crate::workspace::default_workspace_alias(&found)];
+                    crate::workspace::set_workspace_root_aliases(
+                        &self.workspace_roots,
+                        &self.workspace_root_names,
+                    );
                     return Ok(found);
                 }
                 current = parent.to_path_buf();
@@ -256,7 +266,10 @@ impl ServerState {
 
         self.workspace_roots = vec![fallback.clone()];
         self.workspace_root_names = vec![crate::workspace::default_workspace_alias(&fallback)];
-        crate::workspace::set_workspace_root_aliases(&self.workspace_roots, &self.workspace_root_names);
+        crate::workspace::set_workspace_root_aliases(
+            &self.workspace_roots,
+            &self.workspace_root_names,
+        );
         Ok(fallback)
     }
 
@@ -281,7 +294,9 @@ impl ServerState {
             let codebases = project_map
                 .get("projects")
                 .and_then(|v| v.as_array())
-                .ok_or_else(|| "Invalid project map format: missing `projects` array.".to_string())?;
+                .ok_or_else(|| {
+                    "Invalid project map format: missing `projects` array.".to_string()
+                })?;
 
             // 4. Resolve by exact path match (or canonical-equivalent match)
             let mut resolved_path = None;
@@ -636,8 +651,12 @@ impl ServerState {
                             include_patterns: cfg.huge_codebase.include_members.clone(),
                             exclude_patterns: cfg.huge_codebase.exclude_members.clone(),
                         };
-                        let topology_roots = effective_workspace_roots(&repo_root, &self.workspace_roots, &args);
-                        match crate::workspace::render_workspace_topology(&topology_roots, &discovery_opts) {
+                        let topology_roots =
+                            effective_workspace_roots(&repo_root, &self.workspace_roots, &args);
+                        match crate::workspace::render_workspace_topology(
+                            &topology_roots,
+                            &discovery_opts,
+                        ) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("workspace_topology failed: {e}")),
                         }
@@ -647,7 +666,8 @@ impl ServerState {
                             Ok(r) => r,
                             Err(e) => return err(e),
                         };
-                        let target_strs = parse_string_array_arg(&args, "target_dirs", "target_dir");
+                        let target_strs =
+                            parse_string_array_arg(&args, "target_dirs", "target_dir");
                         if target_strs.is_empty() {
                             return err(
                                 "Error: action 'map_overview' requires 'target_dirs' (array of directories). \
@@ -676,7 +696,9 @@ impl ServerState {
                             .unwrap_or_default();
                         let target_dirs: Vec<PathBuf> = target_strs
                             .iter()
-                            .map(|target_str| resolve_path(&repo_root, &self.workspace_roots, target_str))
+                            .map(|target_str| {
+                                resolve_path(&repo_root, &self.workspace_roots, target_str)
+                            })
                             .collect();
 
                         for (target_str, target_dir) in target_strs.iter().zip(target_dirs.iter()) {
@@ -723,13 +745,16 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                             Ok(r) => r,
                             Err(e) => return err(e),
                         };
-                        let target_strs = parse_string_array_arg(&args, "target_dirs", "target_dir");
+                        let target_strs =
+                            parse_string_array_arg(&args, "target_dirs", "target_dir");
                         let target_dirs: Vec<PathBuf> = if target_strs.is_empty() {
                             effective_workspace_roots(&repo_root, &self.workspace_roots, &args)
                         } else {
                             target_strs
                                 .iter()
-                                .map(|target_str| resolve_path(&repo_root, &self.workspace_roots, target_str))
+                                .map(|target_str| {
+                                    resolve_path(&repo_root, &self.workspace_roots, target_str)
+                                })
                                 .collect()
                         };
                         match crate::skeleton::render_project_skeleton(
@@ -836,7 +861,9 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                         let only_dirs = parse_string_array_arg(&args, "only_dirs", "only_dir");
                         let only_dir_prefixes: Vec<String> = only_dirs
                             .iter()
-                            .filter_map(|s| normalize_scope_prefix(&repo_root, &self.workspace_roots, s))
+                            .filter_map(|s| {
+                                normalize_scope_prefix(&repo_root, &self.workspace_roots, s)
+                            })
                             .collect();
 
                         // Optional vector search query (skipped when single_file=true).
@@ -866,8 +893,14 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                             }
                         }
 
-                        match slice_to_xml(&repo_root, &self.workspace_roots, &target, budget_tokens, &cfg, skeleton_only)
-                        {
+                        match slice_to_xml(
+                            &repo_root,
+                            &self.workspace_roots,
+                            &target,
+                            budget_tokens,
+                            &cfg,
+                            skeleton_only,
+                        ) {
                             Ok((xml, _meta)) => ok(xml),
                             Err(e) => err(format!("slice failed: {e}")),
                         }
@@ -964,7 +997,8 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                                 Please call cortex_symbol_analyzer again with action='find_usages', symbol_name='<name>', and target_dir='.'.".to_string()
                             );
                         };
-                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
+                        let target_dir =
+                            resolve_path(&repo_root, &self.workspace_roots, target_str);
                         match find_usages(&target_dir, sym) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("find_usages failed: {e}")),
@@ -989,7 +1023,8 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                                 Please call cortex_symbol_analyzer again with action='find_implementations', symbol_name='<name>', and target_dir='.'.".to_string()
                             );
                         };
-                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
+                        let target_dir =
+                            resolve_path(&repo_root, &self.workspace_roots, target_str);
                         match find_implementations(&target_dir, sym) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("find_implementations failed: {e}")),
@@ -1014,7 +1049,8 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                                 Please call cortex_symbol_analyzer again with action='blast_radius', symbol_name='<name>', and target_dir='.'.".to_string()
                             );
                         };
-                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
+                        let target_dir =
+                            resolve_path(&repo_root, &self.workspace_roots, target_str);
                         match call_hierarchy(&target_dir, sym) {
                             Ok(s) => ok(s),
                             Err(e) => err(format!("call_hierarchy failed: {e}")),
@@ -1064,7 +1100,9 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                                 out.push_str("- Regenerate Rust stubs (prost/tonic build, buf, or your codegen pipeline)\n");
                                 out.push_str("- Regenerate TypeScript/JS clients (grpc-web/connect/buf generate, etc.)\n");
                                 out.push_str("- Update server handlers for any renamed RPCs/messages/enums\n");
-                                out.push_str("- Run `cortex_run_diagnostics` and service-level tests\n\n");
+                                out.push_str(
+                                    "- Run `cortex_run_diagnostics` and service-level tests\n\n",
+                                );
                                 out.push_str("Suggested CortexAST probes (fast, AST-accurate):\n");
                                 out.push_str("- `cortex_code_explorer` action=map_overview with `search_filter` set to the service/message name\n");
                                 out.push_str("- `cortex_symbol_analyzer` action=find_usages for each renamed message/service to find all consumers\n");
@@ -1096,7 +1134,8 @@ You can operate on multiple workspace roots simultaneously. Provide arrays of ta
                             .get("target_dir")
                             .and_then(|v| v.as_str())
                             .unwrap_or(".");
-                        let target_dir = resolve_path(&repo_root, &self.workspace_roots, target_str);
+                        let target_dir =
+                            resolve_path(&repo_root, &self.workspace_roots, target_str);
                         let ignore_gitignore = args
                             .get("ignore_gitignore")
                             .and_then(|v| v.as_bool())
@@ -1527,7 +1566,6 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 }
             }
 
-
             // ── cortex_get_rules ─────────────────────────────────────────────
             // Reads YAML rule tiers (global → team → project).
             // Returning Ok here causes cortex-mcp's execute_tool() fallthrough
@@ -1642,8 +1680,11 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
             })
             .collect();
         scored.sort_by(|(sa, ia), (sb, ib)| {
-            sb.cmp(sa)
-                .then_with(|| candidate_entries[*ia].bytes.cmp(&candidate_entries[*ib].bytes))
+            sb.cmp(sa).then_with(|| {
+                candidate_entries[*ia]
+                    .bytes
+                    .cmp(&candidate_entries[*ib].bytes)
+            })
         });
 
         let mut to_index: Vec<(String, PathBuf)> = Vec::new();
@@ -1685,7 +1726,14 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
         }
 
         let (xml, _meta) = if rel_paths.is_empty() {
-            slice_to_xml(repo_root, &self.workspace_roots, target, budget_tokens, cfg, skeleton_only)?
+            slice_to_xml(
+                repo_root,
+                &self.workspace_roots,
+                target,
+                budget_tokens,
+                cfg,
+                skeleton_only,
+            )?
         } else {
             slice_paths_to_xml(
                 repo_root,
@@ -1780,11 +1828,7 @@ fn rel_prefix_for_path(
 
     if let Ok(rel) = path.strip_prefix(repo_root) {
         let rel = rel.to_string_lossy().replace('\\', "/");
-        if rel.is_empty() {
-            None
-        } else {
-            Some(rel)
-        }
+        if rel.is_empty() { None } else { Some(rel) }
     } else {
         None
     }
@@ -1795,7 +1839,9 @@ fn auto_scope_prefixes(
     workspace_roots: &[PathBuf],
     target: &std::path::Path,
 ) -> Vec<String> {
-    let canonical = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
+    let canonical = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
     let scope_path = if canonical.is_file() {
         canonical.parent().unwrap_or(&canonical).to_path_buf()
     } else {
@@ -1816,9 +1862,10 @@ fn resolve_path(repo_root: &std::path::Path, workspace_roots: &[PathBuf], p: &st
     if let Some(rest) = p.strip_prefix('[') {
         if let Some((folder, tail)) = rest.split_once(']') {
             let tail = tail.trim_start_matches('/');
-            if let Some(root) = crate::workspace::workspace_root_for_alias(folder)
-                .filter(|root| workspace_roots.is_empty() || workspace_roots.iter().any(|candidate| candidate == root))
-            {
+            if let Some(root) = crate::workspace::workspace_root_for_alias(folder).filter(|root| {
+                workspace_roots.is_empty()
+                    || workspace_roots.iter().any(|candidate| candidate == root)
+            }) {
                 return if tail.is_empty() {
                     root
                 } else {
@@ -1886,8 +1933,13 @@ pub fn run_stdio_server(startup_root: Option<PathBuf>) -> Result<()> {
         .map(PathBuf::from);
     if let Some(r) = startup_root.or(env_root) {
         state.workspace_roots = vec![r];
-        state.workspace_root_names = vec![crate::workspace::default_workspace_alias(&state.workspace_roots[0])];
-        crate::workspace::set_workspace_root_aliases(&state.workspace_roots, &state.workspace_root_names);
+        state.workspace_root_names = vec![crate::workspace::default_workspace_alias(
+            &state.workspace_roots[0],
+        )];
+        crate::workspace::set_workspace_root_aliases(
+            &state.workspace_roots,
+            &state.workspace_root_names,
+        );
     }
 
     for line in stdin.lock().lines() {

@@ -2,7 +2,7 @@ use super::common::parse_quality_mode;
 use crate::extract;
 use crate::mcp::{McpCallResponse, McpContent};
 use crate::types::{ErrorResponse, ExtractField};
-use crate::{scrape, AppState};
+use crate::{AppState, scrape};
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde_json::Value;
@@ -197,19 +197,26 @@ pub async fn handle(
             }
 
             // Strict-mode + schema-first extraction on the already-scraped content.
-            let response =
-                match extract::extract_from_scrape(&content, schema, prompt, strict, max_chars, placeholder_word_threshold, placeholder_empty_ratio) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return Ok(Json(McpCallResponse {
-                            content: vec![McpContent {
-                                content_type: "text".to_string(),
-                                text: format!("fetch_then_extract failed: {}", e),
-                            }],
-                            is_error: true,
-                        }))
-                    }
-                };
+            let response = match extract::extract_from_scrape(
+                &content,
+                schema,
+                prompt,
+                strict,
+                max_chars,
+                placeholder_word_threshold,
+                placeholder_empty_ratio,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    return Ok(Json(McpCallResponse {
+                        content: vec![McpContent {
+                            content_type: "text".to_string(),
+                            text: format!("fetch_then_extract failed: {}", e),
+                        }],
+                        is_error: true,
+                    }));
+                }
+            };
 
             if output_format == "text" {
                 return Ok(Json(McpCallResponse {

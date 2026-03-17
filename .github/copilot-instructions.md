@@ -1,3 +1,5 @@
+
+
 # Cortex-Works — Agent Rules
 
 ## Workspace Structure
@@ -99,3 +101,6 @@ cargo tauri dev --manifest-path apps/cortex-daemon/Cargo.toml
 - Endpoint: `POST /v1/local/chat/completions`
 - Model dir: `~/.cortex/models/`  |  GPU-first (Metal/CUDA) → CPU fallback
 - `LlamaBatch` sized to `tokens.len().max(512)` — do not hardcode 1024.
+
+
+Please commit every jobs your finish to the repo with a clear message, even if it's a small change. This helps maintain a clear history of modifications and allows for easier collaboration and debugging in the future.

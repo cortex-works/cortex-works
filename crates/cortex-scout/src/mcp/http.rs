@@ -1,6 +1,6 @@
 use super::handlers;
-use crate::types::*;
 use crate::AppState;
+use crate::types::*;
 use axum::{extract::State, http::StatusCode, response::Json};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

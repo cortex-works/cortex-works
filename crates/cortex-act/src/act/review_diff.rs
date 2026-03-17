@@ -25,7 +25,7 @@
 //! Context lines (unchanged) are stripped entirely — only `+`, `-`, and `@@`
 //! hunk headers survive.  This saves ~70 % of the tokens a raw diff would use.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::process::Command;
 
 /// Hard line limit before we truncate and set `truncated: true`.

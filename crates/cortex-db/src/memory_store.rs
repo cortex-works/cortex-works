@@ -162,7 +162,10 @@ async fn insert_raw_async(
 ) -> Result<()> {
     let parsed: Value = serde_json::from_str(data).unwrap_or(Value::Null);
     let intent = parsed.get("intent").and_then(|v| v.as_str()).unwrap_or("");
-    let decision = parsed.get("decision").and_then(|v| v.as_str()).unwrap_or("");
+    let decision = parsed
+        .get("decision")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let source_ide = parsed
         .get("source_ide")
         .or_else(|| parsed.get("ide"))
@@ -179,7 +182,12 @@ async fn insert_raw_async(
         .get("vector")
         .and_then(|v| v.as_array())
         .filter(|arr| !arr.is_empty())
-        .map(|arr| arr.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_f64())
+                .map(|x| x as f32)
+                .collect()
+        })
         .unwrap_or_else(|| {
             let text = format!("{intent} {decision}");
             crate::embed::embed_passage(&text).unwrap_or_default()
@@ -201,7 +209,16 @@ async fn insert_raw_async(
     }
 
     let batch = build_batch(
-        id, session_id, project_path, intent, decision, source_ide, &tags_json, ts, vector, data,
+        id,
+        session_id,
+        project_path,
+        intent,
+        decision,
+        source_ide,
+        &tags_json,
+        ts,
+        vector,
+        data,
     )?;
     let reader = RecordBatchIterator::new(vec![Ok(batch)], memory_schema());
     table.add(reader).execute().await?;
@@ -233,12 +250,7 @@ pub fn upsert_raw(
 pub fn load_all_json(db: &LanceDb) -> Result<Vec<String>> {
     block(async {
         let table = get_table(db).await?;
-        let batches: Vec<RecordBatch> = table
-            .query()
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
+        let batches: Vec<RecordBatch> = table.query().execute().await?.try_collect().await?;
 
         let mut rows: Vec<(String, String)> = Vec::new();
         for batch in &batches {
@@ -428,11 +440,11 @@ pub fn load_recent(db: &LanceDb, n: usize) -> Result<Vec<HistoryEntry>> {
         "",
         SearchParams {
             project_path: None,
-            tags:         None,
-            start_date:   None,
-            end_date:     None,
-            limit:        n,
-            query_vec:    None,
+            tags: None,
+            start_date: None,
+            end_date: None,
+            limit: n,
+            query_vec: None,
         },
     )
 }
@@ -446,7 +458,11 @@ pub fn load_recent(db: &LanceDb, n: usize) -> Result<Vec<HistoryEntry>> {
 ///
 /// Pass [`SearchParams::query_vec`] (from [`crate::embed::embed_query`])
 /// to use ANN search instead of the keyword LIKE path.
-pub fn search_history(db: &LanceDb, query: &str, params: SearchParams) -> Result<Vec<HistoryEntry>> {
+pub fn search_history(
+    db: &LanceDb,
+    query: &str,
+    params: SearchParams,
+) -> Result<Vec<HistoryEntry>> {
     block(search_history_async(db, query, params))
 }
 
@@ -521,15 +537,15 @@ pub async fn search_history_async(
             }
 
             results.push(HistoryEntry {
-                id:           read_str(batch, "id", i),
-                session_id:   read_str(batch, "session_id", i),
+                id: read_str(batch, "id", i),
+                session_id: read_str(batch, "session_id", i),
                 project_path: read_str(batch, "project_path", i),
-                intent:       read_str(batch, "intent", i),
-                decision:     read_str(batch, "decision", i),
-                source_ide:   read_str(batch, "source_ide", i),
+                intent: read_str(batch, "intent", i),
+                decision: read_str(batch, "decision", i),
+                source_ide: read_str(batch, "source_ide", i),
                 tags,
-                ts:           read_str(batch, "ts", i),
-                data:         read_str(batch, "data", i),
+                ts: read_str(batch, "ts", i),
+                data: read_str(batch, "data", i),
             });
 
             if results.len() >= limit {

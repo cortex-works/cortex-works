@@ -1,9 +1,9 @@
 use super::common::parse_quality_mode;
-use crate::deep_research::{deep_research, DeepResearchConfig};
-use crate::mcp::{McpCallResponse, McpContent};
-use crate::mcp::tooling::deep_research_enabled;
-use crate::types::ErrorResponse;
 use crate::AppState;
+use crate::deep_research::{DeepResearchConfig, deep_research};
+use crate::mcp::tooling::deep_research_enabled;
+use crate::mcp::{McpCallResponse, McpContent};
+use crate::types::ErrorResponse;
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde_json::Value;
@@ -101,9 +101,8 @@ pub async fn handle(
     // ── Execute pipeline ──────────────────────────────────────────────────
     match deep_research(state, query, config).await {
         Ok(result) => {
-            let json_str = serde_json::to_string_pretty(&result).unwrap_or_else(|e| {
-                format!(r#"{{"error": "Failed to serialize result: {}"}}"#, e)
-            });
+            let json_str = serde_json::to_string_pretty(&result)
+                .unwrap_or_else(|e| format!(r#"{{"error": "Failed to serialize result: {}"}}"#, e));
 
             Ok(Json(McpCallResponse {
                 content: vec![McpContent {

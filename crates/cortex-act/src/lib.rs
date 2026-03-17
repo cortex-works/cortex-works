@@ -30,8 +30,8 @@ pub struct ShellExecParams {
 
 type FsCallback = Arc<dyn Fn(String, String) + Send + Sync + 'static>;
 
-static TOMBSTONE_CB:   OnceLock<FsCallback> = OnceLock::new();
-static INDEX_MOD_CB:   OnceLock<FsCallback> = OnceLock::new();
+static TOMBSTONE_CB: OnceLock<FsCallback> = OnceLock::new();
+static INDEX_MOD_CB: OnceLock<FsCallback> = OnceLock::new();
 
 /// Register the callback that purges a deleted/renamed file from the Vector DB.
 /// Called once by cortex-mcp on startup.

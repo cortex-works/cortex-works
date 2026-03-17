@@ -46,12 +46,7 @@ pub fn apply_data_edits(file_path: &Path, edits: Vec<DataEdit>) -> Result<String
 /// automatically tries a **graceful upsert**: it navigates to the *parent*
 /// object and inserts the missing key-value pair there — no manual
 /// `replace`-on-parent workaround required.
-fn apply_single_edit(
-    source: &str,
-    lang: &Language,
-    ext: &str,
-    edit: &DataEdit,
-) -> Result<String> {
+fn apply_single_edit(source: &str, lang: &Language, ext: &str, edit: &DataEdit) -> Result<String> {
     match find_node_range(source, lang, ext, &edit.target) {
         Ok((start, end)) => {
             let prefix = &source[..start];
@@ -73,14 +68,15 @@ fn apply_single_edit(
         Err(find_err) if edit.action == "set" => {
             // Graceful upsert: target leaf did not exist, try to insert it
             // into the parent object rather than returning an error.
-            upsert_into_parent(source, lang, ext, &edit.target, edit.value.as_deref())
-                .with_context(|| {
+            upsert_into_parent(source, lang, ext, &edit.target, edit.value.as_deref()).with_context(
+                || {
                     format!(
                         "Path '{}' not found and upsert fallback also failed. \
                          Original find error: {}",
                         edit.target, find_err
                     )
-                })
+                },
+            )
         }
         Err(e) => Err(e),
     }
@@ -121,8 +117,8 @@ fn upsert_into_parent(
     let new_key = segments.last().unwrap().clone();
     let parent_path = format!("$.{}", segments[..segments.len() - 1].join("."));
 
-    let (parent_start, parent_end) =
-        find_node_range(source, lang, ext, &parent_path).with_context(|| {
+    let (parent_start, parent_end) = find_node_range(source, lang, ext, &parent_path)
+        .with_context(|| {
             format!(
                 "Parent path '{}' not found; cannot upsert key '{}'",
                 parent_path, new_key
@@ -168,10 +164,13 @@ fn upsert_into_parent(
     );
 
     let abs_close = parent_start + close_pos;
-    Ok(format!("{}{}{}", &source[..abs_close], new_pair, &source[abs_close..]))
+    Ok(format!(
+        "{}{}{}",
+        &source[..abs_close],
+        new_pair,
+        &source[abs_close..]
+    ))
 }
-
-
 
 /// Parse a simple JSONPath-like string into segments
 /// Coerce a user-supplied value string into a valid JSON token.
@@ -245,8 +244,6 @@ fn parse_path(target: &str) -> Vec<String> {
     }
     segments
 }
-
-
 
 fn find_node_range(
     source: &str,
@@ -417,7 +414,10 @@ mod tests {
 
     #[test]
     fn plain_string_gets_quoted() {
-        assert_eq!(coerce_json_value("Hacked by Cortex"), r#""Hacked by Cortex""#);
+        assert_eq!(
+            coerce_json_value("Hacked by Cortex"),
+            r#""Hacked by Cortex""#
+        );
     }
 
     #[test]
@@ -441,7 +441,10 @@ mod tests {
 
     #[test]
     fn already_quoted_string_passes_through() {
-        assert_eq!(coerce_json_value(r#""already quoted""#), r#""already quoted""#);
+        assert_eq!(
+            coerce_json_value(r#""already quoted""#),
+            r#""already quoted""#
+        );
     }
 
     #[test]
@@ -470,9 +473,7 @@ mod tests {
 
     #[test]
     fn upsert_adds_key_to_existing_object() {
-        let path = write_temp_json(
-            "{\n  \"scripts\": {\n    \"start\": \"node index.js\"\n  }\n}",
-        );
+        let path = write_temp_json("{\n  \"scripts\": {\n    \"start\": \"node index.js\"\n  }\n}");
         let edits = vec![super::DataEdit {
             target: "$.scripts.test".to_string(),
             action: "set".to_string(),
@@ -507,5 +508,3 @@ mod tests {
         );
     }
 }
-
-

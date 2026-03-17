@@ -1,5 +1,5 @@
-use crate::types::SearchResult;
 use crate::AppState;
+use crate::types::SearchResult;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::sync::Arc;

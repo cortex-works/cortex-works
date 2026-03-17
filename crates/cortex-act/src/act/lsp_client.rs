@@ -31,11 +31,11 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Session
@@ -126,7 +126,11 @@ impl LspSession {
             opened: std::collections::HashSet::new(),
         };
 
-        tracing::debug!("[lsp_client] sending initialize to {} (root={})", exe, workspace_root);
+        tracing::debug!(
+            "[lsp_client] sending initialize to {} (root={})",
+            exe,
+            workspace_root
+        );
         sess.initialize(workspace_root)?;
         tracing::info!("[lsp_client] {} session ready for {}", exe, workspace_root);
         Ok(sess)
@@ -389,10 +393,10 @@ fn position_args(args: &Value) -> Result<(String, u32, u32)> {
         .get("line")
         .and_then(|v| v.as_u64())
         .ok_or_else(|| anyhow::anyhow!("'line' required (0-based)"))? as u32;
-    let character = args
-        .get("character")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| anyhow::anyhow!("'character' required (0-based)"))? as u32;
+    let character =
+        args.get("character")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| anyhow::anyhow!("'character' required (0-based)"))? as u32;
     Ok((file, line, character))
 }
 
@@ -512,10 +516,7 @@ fn format_location(loc: &serde_json::Map<String, Value>) -> Result<String> {
         .cloned()
         .unwrap_or(json!({}));
     let line = start.get("line").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
-    let col = start
-        .get("character")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    let col = start.get("character").and_then(|v| v.as_u64()).unwrap_or(0);
 
     Ok(format!("{}:{}:{}", path, line, col))
 }

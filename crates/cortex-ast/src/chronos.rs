@@ -60,9 +60,10 @@ fn resolve_path(repo_root: &Path, workspace_roots: &[PathBuf], p: &str) -> PathB
     if let Some(rest) = p.strip_prefix('[') {
         if let Some((folder, tail)) = rest.split_once(']') {
             let tail = tail.trim_start_matches('/');
-            if let Some(root) = workspace_root_for_alias(folder)
-                .filter(|root| workspace_roots.is_empty() || workspace_roots.iter().any(|candidate| candidate == root))
-            {
+            if let Some(root) = workspace_root_for_alias(folder).filter(|root| {
+                workspace_roots.is_empty()
+                    || workspace_roots.iter().any(|candidate| candidate == root)
+            }) {
                 return if tail.is_empty() {
                     root
                 } else {
@@ -75,7 +76,11 @@ fn resolve_path(repo_root: &Path, workspace_roots: &[PathBuf], p: &str) -> PathB
     repo_root.join(p)
 }
 
-fn normalize_checkpoint_path(repo_root: &Path, workspace_roots: &[PathBuf], abs_path: &Path) -> String {
+fn normalize_checkpoint_path(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    abs_path: &Path,
+) -> String {
     // Best-effort canonicalization to reduce mismatch from path variants.
     let repo_root = repo_root
         .canonicalize()
@@ -116,12 +121,20 @@ fn normalize_checkpoint_path(repo_root: &Path, workspace_roots: &[PathBuf], abs_
     out
 }
 
-fn normalize_checkpoint_path_hint(repo_root: &Path, workspace_roots: &[PathBuf], hint: &str) -> String {
+fn normalize_checkpoint_path_hint(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    hint: &str,
+) -> String {
     let abs = resolve_path(repo_root, workspace_roots, hint.trim());
     normalize_checkpoint_path(repo_root, workspace_roots, &abs)
 }
 
-fn normalize_record_path(repo_root: &Path, workspace_roots: &[PathBuf], stored_path: &str) -> String {
+fn normalize_record_path(
+    repo_root: &Path,
+    workspace_roots: &[PathBuf],
+    stored_path: &str,
+) -> String {
     let stored_path = stored_path.trim().replace('\\', "/");
     let pb = PathBuf::from(&stored_path);
     if pb.is_absolute() {
@@ -327,7 +340,8 @@ pub fn delete_checkpoints(
     }
 
     // ── Filtered delete ────────────────────────────────────────────────────
-    let path_hint_rel = path_hint.map(|p| normalize_checkpoint_path_hint(repo_root, workspace_roots, p));
+    let path_hint_rel =
+        path_hint.map(|p| normalize_checkpoint_path_hint(repo_root, workspace_roots, p));
 
     let mut deleted: usize = 0;
     let mut matched: usize = 0;

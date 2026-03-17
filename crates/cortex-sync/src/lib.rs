@@ -304,10 +304,12 @@ pub async fn start_daemon(
         let addr = format!("127.0.0.1:{}", api::DASHBOARD_PORT);
         tokio::net::TcpListener::bind(&addr)
             .await
-            .with_context(|| format!(
-                "Port {} still in use after kill attempt — manual cleanup required.",
-                api::DASHBOARD_PORT
-            ))?
+            .with_context(|| {
+                format!(
+                    "Port {} still in use after kill attempt — manual cleanup required.",
+                    api::DASHBOARD_PORT
+                )
+            })?
     };
 
     // ── Cursor watcher ───────────────────────────────────────────────────────
@@ -422,7 +424,8 @@ pub async fn start_daemon(
 
     let dashboard_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
-        if let Err(e) = api::serve_on(dashboard_listener, dashboard_state, dashboard_shutdown).await {
+        if let Err(e) = api::serve_on(dashboard_listener, dashboard_state, dashboard_shutdown).await
+        {
             eprintln!("[cortex_sync] Dashboard error: {e}");
         }
     });
@@ -431,28 +434,29 @@ pub async fn start_daemon(
     // Opens its own LanceDB connection so it never contends with the journal
     // writer.  Soft-fail: if the DB can't be opened the daemon still works,
     // just without code-symbol indexing.
-    let indexer_handle: Option<indexer::IndexerHandle> =
-        match indexer_db {
-            Some(idx_db) => {
-                eprintln!("[cortex_sync] Code indexer started.");
-                let handle = indexer::spawn_indexer(idx_db, shutdown_rx.clone());
-                // Trigger an immediate full scan of the discovered workspace
-                // root so the LanceDB `code_nodes` table is populated on first
-                // boot without waiting for individual file-touch events.
-                if found_workspace_marker {
-                    let scan_path = cwd.to_string_lossy().to_string();
-                    let _ = handle.tx.try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
-                    eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
-                } else {
-                    eprintln!(
-                        "[cortex_sync] Skipping initial full scan (no workspace marker found from cwd={})",
-                        cwd.display()
-                    );
-                }
-                Some(handle)
+    let indexer_handle: Option<indexer::IndexerHandle> = match indexer_db {
+        Some(idx_db) => {
+            eprintln!("[cortex_sync] Code indexer started.");
+            let handle = indexer::spawn_indexer(idx_db, shutdown_rx.clone());
+            // Trigger an immediate full scan of the discovered workspace
+            // root so the LanceDB `code_nodes` table is populated on first
+            // boot without waiting for individual file-touch events.
+            if found_workspace_marker {
+                let scan_path = cwd.to_string_lossy().to_string();
+                let _ = handle
+                    .tx
+                    .try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
+                eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
+            } else {
+                eprintln!(
+                    "[cortex_sync] Skipping initial full scan (no workspace marker found from cwd={})",
+                    cwd.display()
+                );
             }
-            None => None,
-        };
+            Some(handle)
+        }
+        None => None,
+    };
 
     // ── OS file-delete watcher (Tombstone Protocol) ──────────────────────────
     // Lists all tracked projects and installs a notify watcher on each.
@@ -461,14 +465,17 @@ pub async fn start_daemon(
     if let Some(ref idx_handle) = indexer_handle {
         match cortex_db::LanceDb::open_default_sync() {
             Ok(watcher_db) => {
-                let projects = cortex_db::project_store::list_paths(&watcher_db)
-                    .unwrap_or_default();
+                let projects =
+                    cortex_db::project_store::list_paths(&watcher_db).unwrap_or_default();
                 if !projects.is_empty() {
-                    let idx_tx         = idx_handle.tx.clone();
-                    let mut watch_rx   = shutdown_rx.clone();
+                    let idx_tx = idx_handle.tx.clone();
+                    let mut watch_rx = shutdown_rx.clone();
                     tokio::task::spawn_blocking(move || {
-                        use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-                        let (ntx, nrx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+                        use notify::{
+                            Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+                        };
+                        let (ntx, nrx) =
+                            std::sync::mpsc::channel::<notify::Result<notify::Event>>();
                         let mut watcher = match RecommendedWatcher::new(ntx, Config::default()) {
                             Ok(w) => w,
                             Err(e) => {
@@ -477,10 +484,8 @@ pub async fn start_daemon(
                             }
                         };
                         for proj in &projects {
-                            let _ = watcher.watch(
-                                std::path::Path::new(proj),
-                                RecursiveMode::Recursive,
-                            );
+                            let _ =
+                                watcher.watch(std::path::Path::new(proj), RecursiveMode::Recursive);
                         }
                         eprintln!(
                             "[cortex_sync] File-delete watcher active on {} project(s)",
@@ -495,9 +500,7 @@ pub async fn start_daemon(
                                     let is_tombstone = matches!(
                                         event.kind,
                                         EventKind::Remove(_)
-                                            | EventKind::Modify(
-                                                notify::event::ModifyKind::Name(_)
-                                            )
+                                            | EventKind::Modify(notify::event::ModifyKind::Name(_))
                                     );
                                     if is_tombstone {
                                         for path in &event.paths {
@@ -509,13 +512,14 @@ pub async fn start_daemon(
                                             }
                                             let file_str = path.to_string_lossy().to_string();
                                             // Map file → owning project by prefix.
-                                            if let Some(proj) = projects.iter().find(|p| {
-                                                file_str.starts_with(p.as_str())
-                                            }) {
+                                            if let Some(proj) = projects
+                                                .iter()
+                                                .find(|p| file_str.starts_with(p.as_str()))
+                                            {
                                                 let _ = idx_tx.try_send(
                                                     indexer::IndexEvent::FileDeleted {
                                                         project_path: proj.clone(),
-                                                        file_path:    file_str,
+                                                        file_path: file_str,
                                                     },
                                                 );
                                             }
@@ -533,9 +537,7 @@ pub async fn start_daemon(
                     });
                 }
             }
-            Err(e) => eprintln!(
-                "[cortex_sync] File-delete watcher: DB open failed: {e}"
-            ),
+            Err(e) => eprintln!("[cortex_sync] File-delete watcher: DB open failed: {e}"),
         }
     }
 
@@ -608,7 +610,7 @@ pub async fn start_daemon(
                         for file in &entry.files_touched {
                             let _ = idx.tx.try_send(indexer::IndexEvent::FileModified {
                                 project_path: entry.project_path.clone(),
-                                file_path:    file.clone(),
+                                file_path: file.clone(),
                             });
                         }
                     }

@@ -52,7 +52,10 @@ fn semantic_search_finds_entry_by_meaning_not_keywords() {
     // ── 4. Embed the *query* (different words, same semantic space) ────────
     let query = "mesh network bug";
     let query_vec = cortex_db::embed::embed_query(query);
-    assert!(query_vec.is_some(), "embed_query must return Some when model is loaded");
+    assert!(
+        query_vec.is_some(),
+        "embed_query must return Some when model is loaded"
+    );
 
     // ── 5. Semantic search ────────────────────────────────────────────────
     let params = SearchParams {
@@ -63,8 +66,7 @@ fn semantic_search_finds_entry_by_meaning_not_keywords() {
         limit: 5,
         query_vec,
     };
-    let results = memory_store::search_history(&db, query, params)
-        .expect("search_history");
+    let results = memory_store::search_history(&db, query, params).expect("search_history");
 
     // ── 6. Print & assert ─────────────────────────────────────────────────
     println!("\n=== Semantic Search Results for: {:?} ===", query);

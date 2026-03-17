@@ -16,7 +16,7 @@
 //!   and `rust_scraper/cdp.rs`).
 
 use aho_corasick::AhoCorasick;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chromiumoxide::browser::BrowserConfig;
 use chromiumoxide::handler::viewport::Viewport;
 use chromiumoxide::{Browser, Page};

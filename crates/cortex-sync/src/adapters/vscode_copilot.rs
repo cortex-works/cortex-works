@@ -266,10 +266,7 @@ fn try_workspace_json(storage_dir: &Path) -> Option<String> {
                         let resolved = if std::path::Path::new(first_folder).is_absolute() {
                             first_folder.to_string()
                         } else {
-                            ws_dir
-                                .join(first_folder)
-                                .to_string_lossy()
-                                .to_string()
+                            ws_dir.join(first_folder).to_string_lossy().to_string()
                         };
                         if !resolved.is_empty() {
                             let resolved_path = PathBuf::from(&resolved);
@@ -1079,18 +1076,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws_dir = tempfile::tempdir().unwrap();
         let ws_file = ws_dir.path().join("demo.code-workspace");
-        std::fs::write(
-            &ws_file,
-            r#"{"folders":[{"path":"."}]}"#,
-        )
-        .unwrap();
+        std::fs::write(&ws_file, r#"{"folders":[{"path":"."}]}"#).unwrap();
         let wj = dir.path().join("workspace.json");
         std::fs::write(
             &wj,
-            format!(
-                "{{\"workspace\":\"file://{}\"}}",
-                ws_file.to_string_lossy()
-            ),
+            format!("{{\"workspace\":\"file://{}\"}}", ws_file.to_string_lossy()),
         )
         .unwrap();
 

@@ -45,8 +45,6 @@ pub enum ToolHandler {
     Ast,
 }
 
-
-
 // ─── Registry entry ──────────────────────────────────────────────────────────
 
 /// A single unified tool registry entry.

@@ -1,11 +1,11 @@
+use crate::AppState;
 use crate::nlp::semantic_shave;
 use crate::rust_scraper::QualityMode;
 use crate::rust_scraper::RustScraper;
 use crate::types::*;
-use crate::AppState;
-use anyhow::{anyhow, Result};
-use backoff::future::retry;
+use anyhow::{Result, anyhow};
 use backoff::ExponentialBackoffBuilder;
+use backoff::future::retry;
 use select::predicate::Predicate;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -318,7 +318,10 @@ pub async fn scrape_url_full(
                                     }
                                 }
                                 Err(e2) => {
-                                    warn!("❌ CDP retry also failed: {}, falling back to standard path", e2);
+                                    warn!(
+                                        "❌ CDP retry also failed: {}, falling back to standard path",
+                                        e2
+                                    );
                                     let _ = proxy_manager
                                         .record_proxy_result(&new_proxy_url, false, None)
                                         .await;
@@ -500,8 +503,10 @@ pub async fn scrape_url_full(
                                             );
                                             return Ok(proxy_result);
                                         } else {
-                                            warn!("⚠️ PROXY RETRY NO IMPROVEMENT: {} words vs {} before", 
-                                                  proxy_result.word_count, result.word_count);
+                                            warn!(
+                                                "⚠️ PROXY RETRY NO IMPROVEMENT: {} words vs {} before",
+                                                proxy_result.word_count, result.word_count
+                                            );
                                             // Record proxy failure
                                             let _ = proxy_manager
                                                 .record_proxy_result(&proxy_url, false, None)
@@ -1443,18 +1448,24 @@ Observability tooling such as Prometheus and Grafana helps track key metrics.
         .await;
 
         assert!(result.clean_content.len() <= before_len);
-        assert!(result
-            .clean_content
-            .to_ascii_lowercase()
-            .contains("quantization"));
-        assert!(result
-            .warnings
-            .iter()
-            .any(|w| w == "section_extract_no_memory"));
-        assert!(result
-            .warnings
-            .iter()
-            .any(|w| w.starts_with("section_extract: kept ")));
+        assert!(
+            result
+                .clean_content
+                .to_ascii_lowercase()
+                .contains("quantization")
+        );
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w == "section_extract_no_memory")
+        );
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("section_extract: kept "))
+        );
     }
 
     #[tokio::test]
@@ -1485,10 +1496,12 @@ Observability tooling such as Prometheus and Grafana helps track key metrics.
             .await;
 
         assert_eq!(result.clean_content, doc);
-        assert!(result
-            .warnings
-            .iter()
-            .any(|w| w == "section_extract_missing_query"));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w == "section_extract_missing_query")
+        );
     }
 
     #[test]
@@ -1521,9 +1534,9 @@ Observability tooling such as Prometheus and Grafana helps track key metrics.
         // Sub-paths other than blob and repo-root should NOT be rewritten
         assert!(rewrite_url_for_clean_content("https://github.com/user/repo/issues/1").is_none());
         assert!(rewrite_url_for_clean_content("https://docs.python.org/3/").is_none());
-        assert!(rewrite_url_for_clean_content(
-            "https://raw.githubusercontent.com/user/repo/main/f.rs"
-        )
-        .is_none());
+        assert!(
+            rewrite_url_for_clean_content("https://raw.githubusercontent.com/user/repo/main/f.rs")
+                .is_none()
+        );
     }
 }

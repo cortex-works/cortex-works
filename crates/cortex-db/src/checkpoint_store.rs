@@ -54,11 +54,11 @@ pub struct CheckpointEntry {
 
 fn checkpoint_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
-        Field::new("id",          DataType::Utf8, false),
+        Field::new("id", DataType::Utf8, false),
         Field::new("concept_key", DataType::Utf8, true),
-        Field::new("core_logic",  DataType::Utf8, true),
-        Field::new("tags",        DataType::Utf8, true),
-        Field::new("ts",          DataType::Utf8, true),
+        Field::new("core_logic", DataType::Utf8, true),
+        Field::new("tags", DataType::Utf8, true),
+        Field::new("ts", DataType::Utf8, true),
         Field::new(
             "vector",
             DataType::FixedSizeList(
@@ -109,11 +109,11 @@ fn build_batch(
     Ok(RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(StringArray::from(vec![id]))          as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![id])) as Arc<dyn Array>,
             Arc::new(StringArray::from(vec![concept_key])) as Arc<dyn Array>,
-            Arc::new(StringArray::from(vec![core_logic]))  as Arc<dyn Array>,
-            Arc::new(StringArray::from(vec![tags_json]))   as Arc<dyn Array>,
-            Arc::new(StringArray::from(vec![ts]))          as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![core_logic])) as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![tags_json])) as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![ts])) as Arc<dyn Array>,
             vector_col,
         ],
     )?)
@@ -223,14 +223,13 @@ pub fn search_checkpoints(
         for batch in &batches {
             for i in 0..batch.num_rows() {
                 let tags_json = read_str(batch, "tags", i);
-                let tags: Vec<String> =
-                    serde_json::from_str(&tags_json).unwrap_or_default();
+                let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
                 results.push(CheckpointEntry {
-                    id:          read_str(batch, "id", i),
+                    id: read_str(batch, "id", i),
                     concept_key: read_str(batch, "concept_key", i),
-                    core_logic:  read_str(batch, "core_logic", i),
+                    core_logic: read_str(batch, "core_logic", i),
                     tags,
-                    ts:          read_str(batch, "ts", i),
+                    ts: read_str(batch, "ts", i),
                 });
                 if results.len() >= lim {
                     break;

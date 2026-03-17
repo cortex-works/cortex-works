@@ -18,8 +18,8 @@
 //! }
 //! ```
 
-use std::io::{BufRead, Write};
 use serde_json::{Value, json};
+use std::io::{BufRead, Write};
 
 fn main() -> anyhow::Result<()> {
     // Accept MCP STDIO JSON-RPC 2.0

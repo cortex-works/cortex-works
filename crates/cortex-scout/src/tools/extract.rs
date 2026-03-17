@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use tracing::info;
 
+use crate::AppState;
 use crate::rust_scraper::QualityMode;
 use crate::types::*;
-use crate::AppState;
 
 /// Extract structured data from a webpage based on schema or prompt
 /// Uses pattern matching and heuristics (no external LLM required)
@@ -30,7 +30,15 @@ pub async fn extract_structured(
     let mode = quality_mode.and_then(QualityMode::parse_str);
     let scrape_result = crate::scrape::scrape_url_with_options(state, url, use_proxy, mode).await?;
 
-    extract_from_scrape(&scrape_result, schema, prompt, strict, max_chars, placeholder_word_threshold, placeholder_empty_ratio)
+    extract_from_scrape(
+        &scrape_result,
+        schema,
+        prompt,
+        strict,
+        max_chars,
+        placeholder_word_threshold,
+        placeholder_empty_ratio,
+    )
 }
 
 /// Extract structured data from a pre-scraped page.
@@ -165,15 +173,11 @@ pub fn extract_from_scrape(
 
         // Only tally scalar (non-array) fields. Empty arrays are never a
         // placeholder signal — they are a legitimate extraction result.
-        let scalar_values: Vec<&serde_json::Value> = extracted_data
-            .values()
-            .filter(|v| !v.is_array())
-            .collect();
+        let scalar_values: Vec<&serde_json::Value> =
+            extracted_data.values().filter(|v| !v.is_array()).collect();
         let scalar_empty_count = scalar_values
             .iter()
-            .filter(|v| {
-                v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false)
-            })
+            .filter(|v| v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false))
             .count();
         let scalar_count = scalar_values.len();
         // `mostly_empty` is false when there are no scalar fields at all (pure-array
@@ -1115,8 +1119,7 @@ fn extract_rustdoc_module_names(scrape: &ScrapeResponse) -> Vec<String> {
     // relative URLs (NAME/index.html or ./NAME/index.html).
     // Previous regex used `r"/..."` which required a leading slash and missed
     // relative links stored without a leading slash.
-    let link_re =
-        Regex::new(r"(?:^|[/])([a-z][a-z0-9_]*)/index\.html(?:$|[?#])").ok();
+    let link_re = Regex::new(r"(?:^|[/])([a-z][a-z0-9_]*)/index\.html(?:$|[?#])").ok();
     if let Some(re) = link_re {
         for link in &scrape.links {
             if let Some(caps) = re.captures(&link.url) {
@@ -1281,7 +1284,8 @@ mod tests {
     /// nothing for the second capture group.
     #[test]
     fn extract_rustdoc_module_names_simple_relative_url() {
-        let clean = "[init](init/index.html)Variable initialization.\n[optim](optim/index.html)Optimizers.";
+        let clean =
+            "[init](init/index.html)Variable initialization.\n[optim](optim/index.html)Optimizers.";
         let scrape = mk_scrape(
             "https://docs.rs/tch/latest/tch/nn/index.html",
             clean,
@@ -1338,7 +1342,10 @@ mod tests {
             result.confidence
         );
         assert!(
-            !result.warnings.iter().any(|w| w.contains("placeholder_page")),
+            !result
+                .warnings
+                .iter()
+                .any(|w| w.contains("placeholder_page")),
             "must not emit placeholder_page warning for pure-array schema, warnings: {:?}",
             result.warnings
         );

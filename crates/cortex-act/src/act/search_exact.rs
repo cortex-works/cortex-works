@@ -34,7 +34,11 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| crate::act::pathing::resolve_path_string(workspace_roots, s))
-        .unwrap_or_else(|| crate::act::pathing::primary_root(workspace_roots).to_string_lossy().into_owned());
+        .unwrap_or_else(|| {
+            crate::act::pathing::primary_root(workspace_roots)
+                .to_string_lossy()
+                .into_owned()
+        });
     let project_path: &str = &project_path;
 
     // Optional extension filter: "rs", ".rs", "tsx" — normalised to lowercase no-dot.
@@ -61,8 +65,7 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
         .min(500); // hard ceiling to prevent runaway output
 
     // ── Compile regex ─────────────────────────────────────────────────────
-    let re = Regex::new(pattern)
-        .map_err(|e| format!("Invalid regex `{pattern}`: {e}"))?;
+    let re = Regex::new(pattern).map_err(|e| format!("Invalid regex `{pattern}`: {e}"))?;
 
     // Derive effective caps.
     let max_files = (max_results / 5).max(5).min(MAX_FILES * 5);
@@ -70,7 +73,7 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
     // ── Walk ──────────────────────────────────────────────────────────────
     let walker = WalkBuilder::new(project_path)
         .standard_filters(true) // honour .gitignore + skip .git/
-        .hidden(true)           // skip dot-prefixed files/dirs
+        .hidden(true) // skip dot-prefixed files/dirs
         .build();
 
     let mut match_lines: Vec<String> = Vec::new();
@@ -168,7 +171,7 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
         "## Exact Search — `{pattern}`\n\
          _{n} match(es) across {files_with_matches} file(s) ({files_scanned} scanned){ext_note}{cap_note}_\n\n\
          ```\n",
-        n        = match_lines.len(),
+        n = match_lines.len(),
         ext_note = ext_filter
             .as_deref()
             .map(|e| format!(" (*.{e})"))
