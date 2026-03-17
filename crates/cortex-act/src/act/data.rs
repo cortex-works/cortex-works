@@ -2,19 +2,23 @@
 //!
 //! SQL-powered query layer for local CSV, Parquet, and Excel files via Polars.
 //!
-//! | Tool                    | What it does                                        |
-//! |-------------------------|-----------------------------------------------------|
-//! | `cortex_os_data_schema` | Scan a file and return column names + data types.  |
-//! | `cortex_os_data_query`  | Run a SQL query over a file and return the result. |
+//! | Tool                       | What it does                                              |
+//! |----------------------------|-----------------------------------------------------------|
+//! | `cortex_os_data_schema`    | Scan a file and return column names + data types.         |
+//! | `cortex_os_data_query`     | Run a SQL query over a file and return the result.        |
+//! | `cortex_os_data_transform` | Apply a SQL transformation and write the result to disk.  |
 //!
-//! Both tools keep the LLM context window safe by never returning unbounded
-//! output — `cortex_os_data_query` caps at `MAX_ROWS` rows.
+//! `cortex_os_data_query` caps output at `MAX_ROWS` rows to protect the LLM
+//! context window.  `cortex_os_data_transform` bypasses this limit intentionally
+//! because it writes directly to disk and never returns row data to the agent.
 
 use anyhow::{bail, Result};
 use calamine::{Reader, Xlsx, open_workbook};
+use polars::io::SerWriter;
 use polars::prelude::*;
 use polars::sql::SQLContext;
 use serde_json::{json, Value};
+use std::fs::File;
 use std::path::Path;
 
 /// Maximum number of result rows returned to the agent.  Rows beyond this
@@ -22,6 +26,37 @@ use std::path::Path;
 const MAX_ROWS: usize = 100;
 
 // ── Public entry-points ──────────────────────────────────────────────────────
+
+pub fn transform(args: &Value) -> Result<String, String> {
+    let source_file = args
+        .get("source_file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("'source_file' is required")?;
+    let table_name = args
+        .get("table_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("'table_name' is required")?;
+    let sql_query = args
+        .get("sql_query")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("'sql_query' is required")?;
+    let output_file = args
+        .get("output_file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("'output_file' is required")?;
+    let output_format = args
+        .get("output_format")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("'output_format' is required (\"csv\" or \"parquet\")")?;
+
+    run_transform(source_file, table_name, sql_query, output_file, output_format)
+        .map_err(|e| format!("cortex_os_data_transform failed: {e}"))
+}
 
 pub fn schema(args: &Value) -> Result<String, String> {
     let file_path = args
@@ -55,6 +90,63 @@ pub fn query(args: &Value) -> Result<String, String> {
 }
 
 // ── Implementation ────────────────────────────────────────────────────────
+
+fn run_transform(
+    source_file: &str,
+    table_name: &str,
+    sql_query: &str,
+    output_file: &str,
+    output_format: &str,
+) -> Result<String> {
+    let lf = scan_file(source_file)?;
+
+    let mut ctx = SQLContext::new();
+    ctx.register(table_name, lf);
+
+    let result_lf = ctx
+        .execute(sql_query)
+        .map_err(|e| anyhow::anyhow!("SQL execution error: {e}"))?;
+
+    // Collect the full result — no row cap here; we're writing to disk.
+    let mut df = result_lf
+        .collect()
+        .map_err(|e| anyhow::anyhow!("DataFrame collection failed: {e}"))?;
+
+    let rows_written = df.height();
+
+    // Ensure parent directory exists.
+    if let Some(parent) = Path::new(output_file).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| anyhow::anyhow!("Cannot create output directory: {e}"))?;
+        }
+    }
+
+    match output_format.to_lowercase().as_str() {
+        "csv" => {
+            let mut file = File::create(output_file)
+                .map_err(|e| anyhow::anyhow!("Cannot create output file '{output_file}': {e}"))?;
+            CsvWriter::new(&mut file)
+                .finish(&mut df)
+                .map_err(|e| anyhow::anyhow!("CSV write failed: {e}"))?;
+        }
+        "parquet" => {
+            let mut file = File::create(output_file)
+                .map_err(|e| anyhow::anyhow!("Cannot create output file '{output_file}': {e}"))?;
+            ParquetWriter::new(&mut file)
+                .finish(&mut df)
+                .map_err(|e| anyhow::anyhow!("Parquet write failed: {e}"))?;
+        }
+        other => bail!(
+            "Unsupported output_format '{}'. Supported: \"csv\", \"parquet\".",
+            other
+        ),
+    }
+
+    Ok(format!(
+        "Transformation complete. {rows_written} row(s) written to '{output_file}' (format: {output_format})."
+    ))
+}
 
 fn run_schema(file_path: &str) -> Result<String> {
     let mut lf = scan_file(file_path)?;

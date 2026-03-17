@@ -618,5 +618,38 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                 },
                 "required": ["file_path", "table_name", "sql_query"]
             }
+        }),
+        // ── Phase 30: Data Janitor V2 — Transform & Export ────────────────────
+        json!({
+            "name": "cortex_os_data_transform",
+            "description": "Transform a large dataset (CSV, Parquet, Excel) using a SQL query and save the output to a new file. Use this to filter rows, clean data, create new columns, or aggregate metrics without loading the data into your context window. Writes the full result directly to disk — no row cap.",
+            "is_mutation": true,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_file": {
+                        "type": "string",
+                        "description": "Absolute path to the input dataset. Supported: .csv, .tsv, .parquet, .xlsx, .xls, .xlsm, .ods."
+                    },
+                    "table_name": {
+                        "type": "string",
+                        "description": "Alias for the source data used in the SQL FROM clause, e.g. 'sales'."
+                    },
+                    "sql_query": {
+                        "type": "string",
+                        "description": "SQL SELECT transformation to execute. Examples: 'SELECT * FROM sales WHERE revenue > 1000', 'SELECT region, SUM(revenue) AS total FROM sales GROUP BY region'."
+                    },
+                    "output_file": {
+                        "type": "string",
+                        "description": "Absolute path for the output file. Parent directories are created automatically."
+                    },
+                    "output_format": {
+                        "type": "string",
+                        "enum": ["csv", "parquet"],
+                        "description": "Output format. Prefer 'parquet' for large datasets (smaller, typed, faster to re-query). Use 'csv' for human-readable output or downstream compatibility."
+                    }
+                },
+                "required": ["source_file", "table_name", "sql_query", "output_file", "output_format"]
+            }
         }),    ]
 }
