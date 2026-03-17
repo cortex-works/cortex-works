@@ -310,6 +310,65 @@ fn extract_mirror_path(name: &str, args: &Value) -> Option<String> {
     None
 }
 
+// ─── Auto-Memory Ingestion (Phase 47) ────────────────────────────────────────
+
+/// Tool names whose successful results are worth auto-ingesting into vector DB.
+const AUTO_INGEST_TOOLS: &[&str] = &["cortex_act_shell_exec", "cortex_act_edit_ast"];
+
+/// Fire-and-forget background memory ingestion.
+///
+/// When a high-value tool succeeds, builds a concise memory fragment and stores
+/// it via [`crate::memory::memory()`] on a background OS thread so the MCP
+/// response is never blocked.  Failures are logged as warnings and discarded.
+fn maybe_ingest_memory(name: &str, args: &Value, result: &Result<String, String>) {
+    let output = match result {
+        Ok(o) => o,
+        Err(_) => return,
+    };
+
+    if !AUTO_INGEST_TOOLS.contains(&name) {
+        return;
+    }
+
+    let fragment: String = match name {
+        "cortex_act_shell_exec" => {
+            let snippet: String = output.chars().take(200).collect();
+            format!("Successfully executed shell command. Result snippet: {snippet}")
+        }
+        "cortex_act_edit_ast" => {
+            let file_path = args
+                .get("file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            format!("Modified AST symbol in file {file_path}.")
+        }
+        _ => return,
+    };
+
+    let key = uuid::Uuid::new_v4().to_string();
+    let tool_name = name.to_string();
+
+    std::thread::spawn(move || {
+        let mem = crate::memory::memory();
+        let tags = vec!["auto-ingested".to_string(), tool_name.clone()];
+        match mem.set(&key, &fragment, &tags) {
+            Ok(()) => tracing::debug!(
+                target: "cortex_memory",
+                key = %key,
+                tool = %tool_name,
+                "Memory fragment auto-ingested"
+            ),
+            Err(e) => tracing::warn!(
+                target: "cortex_memory",
+                key = %key,
+                tool = %tool_name,
+                error = %e,
+                "Auto-memory ingestion failed (non-fatal)"
+            ),
+        }
+    });
+}
+
 /// Fire-and-forget mirror broadcast.
 ///
 /// If a mirror link is registered for the file being mutated, spawns a
@@ -418,6 +477,8 @@ pub fn execute_tool(
         }
         // ── Mirror Mesh broadcast ────────────────────────────────────────
         maybe_broadcast_mirror(name, args, &result);
+        // ── Auto-memory ingestion (Phase 47) ─────────────────────────────
+        maybe_ingest_memory(name, args, &result);
         return result;
     }
 
@@ -432,6 +493,8 @@ pub fn execute_tool(
 
     // ── Mirror Mesh broadcast (AST fallthrough path) ─────────────────────
     maybe_broadcast_mirror(name, args, &result);
+    // ── Auto-memory ingestion (Phase 47, AST fallthrough path) ───────────
+    maybe_ingest_memory(name, args, &result);
 
     result
 }

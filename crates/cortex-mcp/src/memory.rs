@@ -22,12 +22,23 @@ const TABLE: &str = "cortex_agent_memory";
 const VECTOR_DIM: i32 = 256;
 const MODEL_ID: &str = "minishlab/potion-base-8M";
 
-static MEMORY: OnceLock<CortexMemory> = OnceLock::new();
+/// Global memory instance shared across tools and background auto-ingestion tasks.
+/// Initialised once (lazily) via [`memory()`]; can be cloned cheaply from any thread.
+pub static GLOBAL_MEMORY: OnceLock<Arc<CortexMemory>> = OnceLock::new();
 
-pub fn memory() -> &'static CortexMemory {
-    MEMORY.get_or_init(|| {
-        CortexMemory::new().expect("Failed to initialise Cortex agent memory (LanceDB)")
-    })
+/// Return the global `CortexMemory` instance, initialising it on first call.
+///
+/// Returns an `Arc` so callers can clone it into background threads without
+/// lifetime constraints.
+pub fn memory() -> Arc<CortexMemory> {
+    GLOBAL_MEMORY
+        .get_or_init(|| {
+            Arc::new(
+                CortexMemory::new()
+                    .expect("Failed to initialise Cortex agent memory (LanceDB)"),
+            )
+        })
+        .clone()
 }
 
 fn kv_schema() -> SchemaRef {
@@ -117,7 +128,7 @@ impl CortexMemory {
         Ok(embedding)
     }
 
-    async fn set_async(&self, key: &str, value: &str, tags: &[String]) -> anyhow::Result<()> {
+    pub async fn set_async(&self, key: &str, value: &str, tags: &[String]) -> anyhow::Result<()> {
         let table = get_table(&self.db).await?;
         let vector = self.get_embedding(value).await?;
 

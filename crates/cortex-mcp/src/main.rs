@@ -146,10 +146,12 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // the MCP thread's synchronous context.  Failure to bind is non-fatal:
     // we log and continue — the node registry simply stays empty.
 
-    // ── Phase 37: Initialise long-term memory DB on the main thread ──────
-    // `memory::memory()` opens ~/.cortex-works/memory.sqlite via OnceLock
-    // on first call.  Calling it here ensures the file is created and the
-    // schema is ready before any tool request arrives.
+    // ── Phase 47: Initialise GLOBAL_MEMORY (vector DB) before the MCP loop ─
+    // Eagerly populates `memory::GLOBAL_MEMORY` so that:
+    //   • The LanceDB table is provisioned (or auto-migrated) before the first
+    //     tool request arrives.
+    //   • Background auto-ingestion threads can call `memory::memory()` without
+    //     racing against a cold-start initialisation.
     let _ = memory::memory();
     std::thread::Builder::new()
         .name("cortex-fleet".into())
