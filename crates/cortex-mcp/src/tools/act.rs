@@ -36,6 +36,9 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_act_click_mouse",
         "cortex_act_type_keyboard",
         "cortex_act_press_key",
+        // Phase 22: OS Avatar
+        "cortex_os_mouse_macro",
+        "cortex_os_take_screenshot",
     ];
 
     act_schemas()
@@ -502,6 +505,66 @@ fn act_schemas() -> Vec<Value> {
                     }
                 },
                 "required": ["key"]
+            }
+        }),
+        // ── Phase 22: OS Avatar ─────────────────────────────────────────────────────────────
+        json!({
+            "name": "cortex_os_list_windows",
+            "description": "List all currently open desktop windows with title, app name, position (x/y), size (width/height), minimised state, and a window_id. \
+Use window_id with cortex_os_take_screenshot to capture a specific window.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "cortex_os_take_screenshot",
+            "description": "Capture a monitor or a specific window at 720p JPEG quality. Lower token cost than cortex_act_take_screenshot. \
+Call cortex_os_list_windows first to get window_ids.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "monitor_index": {
+                        "type": "integer",
+                        "description": "Zero-based monitor index (default 0). Ignored when window_id is set.",
+                        "default": 0
+                    },
+                    "window_id": {
+                        "type": "integer",
+                        "description": "Capture this window by its window_id from cortex_os_list_windows. Takes priority over monitor_index."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "cortex_os_mouse_macro",
+            "description": "Execute an ordered sequence of OS-level mouse and keyboard actions (move, click, scroll, type, press, delay) in one call. \
+Always call cortex_os_take_screenshot first to confirm current UI state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "actions": {
+                        "type": "array",
+                        "description": "Steps to execute synchronously.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type":      { "type": "string", "enum": ["move", "click", "scroll", "type", "press", "delay"] },
+                                "x":         { "type": "integer", "description": "X coordinate (move, click, scroll)." },
+                                "y":         { "type": "integer", "description": "Y coordinate (move, click, scroll)." },
+                                "button":    { "type": "string",  "enum": ["left", "right", "middle"], "description": "Mouse button (click). Default: left." },
+                                "dx":        { "type": "integer", "description": "Horizontal scroll ticks (scroll). Default: 0." },
+                                "dy":        { "type": "integer", "description": "Vertical scroll ticks (scroll, negative=up). Default: -3." },
+                                "text":      { "type": "string",  "description": "Text to type (type)." },
+                                "key":       { "type": "string",  "description": "Key name (press). E.g. 'Return', 'Escape', 'Tab'." },
+                                "modifiers": { "type": "array", "items": { "type": "string" }, "description": "Modifier keys (press). E.g. ['Control', 'Shift']." },
+                                "ms":        { "type": "integer", "description": "Delay duration in ms (delay)." }
+                            },
+                            "required": ["type"]
+                        }
+                    }
+                },
+                "required": ["actions"]
             }
         }),
         // ── Headless Output Router ────────────────────────────────────────────────

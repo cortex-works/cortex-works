@@ -537,6 +537,13 @@ pub fn execute_single(
 
         "cortex_act_press_key" => crate::act::computer::press_key(args),
 
+        // ── Phase 22: OS Avatar — window list, targeted screenshot, macro ─
+        "cortex_os_list_windows" => crate::act::computer::list_windows(args),
+
+        "cortex_os_take_screenshot" => crate::act::computer::os_take_screenshot(args),
+
+        "cortex_os_mouse_macro" => crate::act::computer::mouse_macro(args),
+
         other => Err(format!(
             "Unknown tool: '{}'. Available: cortex_act_edit_ast, cortex_fs_manage, \
              cortex_job_manager, \
@@ -547,7 +554,8 @@ pub fn execute_single(
              cortex_lsp_hover, cortex_lsp_goto_def, \
              cortex_save_checkpoint, cortex_search_checkpoint, \
              cortex_act_take_screenshot, cortex_act_capture_sequence, \
-             cortex_act_click_mouse, cortex_act_type_keyboard, cortex_act_press_key",
+             cortex_act_click_mouse, cortex_act_type_keyboard, cortex_act_press_key, \
+             cortex_os_list_windows, cortex_os_take_screenshot, cortex_os_mouse_macro",
             other
         )),
     }

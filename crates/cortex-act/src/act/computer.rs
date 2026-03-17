@@ -348,6 +348,229 @@ pub fn click_mouse(args: &Value) -> Result<String, String> {
     Ok(format!("Clicked {label} button at logical ({x}, {y})."))
 }
 
+// ── os_list_windows ─────────────────────────────────────────────────────────
+
+/// Return a JSON array of all open desktop windows with their geometry and IDs.
+pub fn list_windows(_args: &Value) -> Result<String, String> {
+    let windows =
+        xcap::Window::all().map_err(|e| format!("Window enumeration failed: {e}"))?;
+
+    let items: Vec<Value> = windows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, w)| {
+            json!({
+                "window_id":  idx,
+                "title":      w.title(),
+                "app_name":   w.app_name(),
+                "x":          w.x(),
+                "y":          w.y(),
+                "width":      w.width(),
+                "height":     w.height(),
+                "is_minimized": w.is_minimized(),
+            })
+        })
+        .collect();
+
+    serde_json::to_string_pretty(&items).map_err(|e| format!("JSON encode failed: {e}"))
+}
+
+// ── os_take_screenshot ────────────────────────────────────────────────────────
+
+/// Capture a monitor or specific window, downscale to 720p, encode as JPEG,
+/// and return an MCP multi-content item array (image + text summary).
+pub fn os_take_screenshot(args: &Value) -> Result<String, String> {
+    let monitor_index = args
+        .get("monitor_index")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+
+    let window_id = args
+        .get("window_id")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+
+    let (rgba_img, label): (image::RgbaImage, String) = if let Some(wid) = window_id {
+        // Window capture.
+        let windows =
+            xcap::Window::all().map_err(|e| format!("Window enumeration failed: {e}"))?;
+        let window = windows
+            .into_iter()
+            .nth(wid)
+            .ok_or_else(|| format!("Window ID {wid} not found"))?;
+        let title = window.title().to_string();
+        let img = window
+            .capture_image()
+            .map_err(|e| format!("Window capture failed: {e}"))?;
+        (img, format!("window:{wid} '{title}'"))
+    } else {
+        // Monitor capture.
+        let mon_idx = monitor_index.unwrap_or(0);
+        let monitors =
+            xcap::Monitor::all().map_err(|e| format!("Monitor enumeration failed: {e}"))?;
+        let monitor = monitors
+            .into_iter()
+            .nth(mon_idx)
+            .ok_or_else(|| format!("Monitor index {mon_idx} not found"))?;
+        let img = monitor
+            .capture_image()
+            .map_err(|e| format!("Screen capture failed: {e}"))?;
+        (img, format!("monitor:{mon_idx}"))
+    };
+
+    // Downscale to at most 1280×720 to save LLM vision tokens.
+    let dyn_img = image::DynamicImage::from(rgba_img);
+    let thumb = dyn_img.thumbnail(1280, 720);
+    let (out_w, out_h) = (thumb.width(), thumb.height());
+
+    let mut buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85);
+    encoder
+        .encode_image(&thumb)
+        .map_err(|e| format!("JPEG encoding failed: {e}"))?;
+
+    let encoded = BASE64_STANDARD.encode(&buf);
+    let summary = format!(
+        "Screenshot of {label}: {out_w}×{out_h} px (JPEG, ≤720p). \
+         Use window_id or monitor_index to target a specific surface."
+    );
+
+    let content = json!([
+        {{ "type": "image", "data": encoded, "mimeType": "image/jpeg" }},
+        {{ "type": "text",  "text": summary }}
+    ]);
+    serde_json::to_string(&content).map_err(|e| format!("JSON encode failed: {e}"))
+}
+
+// ── os_mouse_macro ────────────────────────────────────────────────────────────
+
+/// Execute a sequence of mouse/keyboard actions in one call.
+///
+/// Each action object has a required `"type"` field:
+///
+/// | type     | extra fields                            |
+/// |----------|-----------------------------------------|
+/// | `move`   | `x: i32`, `y: i32`                      |
+/// | `click`  | `x: i32`, `y: i32`, `button?: str`      |
+/// | `scroll` | `x: i32`, `y: i32`, `dx?: i64`, `dy?: i64` |
+/// | `type`   | `text: str`                             |
+/// | `press`  | `key: str`, `modifiers?: [str]`         |
+/// | `delay`  | `ms: u64`                               |
+pub fn mouse_macro(args: &Value) -> Result<String, String> {
+    use enigo::{Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+
+    let actions = args
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing required parameter: actions (array)".to_string())?;
+
+    let mut enigo =
+        Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
+
+    let mut log: Vec<String> = Vec::with_capacity(actions.len());
+
+    for (i, act) in actions.iter().enumerate() {
+        let kind = act
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        match kind {
+            "move" => {
+                let x = act.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y = act.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+                enigo
+                    .move_mouse(x, y, Coordinate::Abs)
+                    .map_err(|e| format!("step {i} move: {e:?}"))?;
+                log.push(format!("move ({x},{y})"));
+            }
+            "click" => {
+                let x = act.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y = act.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let btn = match act.get("button").and_then(Value::as_str).unwrap_or("left") {
+                    "right"  => Button::Right,
+                    "middle" => Button::Middle,
+                    _        => Button::Left,
+                };
+                enigo
+                    .move_mouse(x, y, Coordinate::Abs)
+                    .map_err(|e| format!("step {i} click-move: {e:?}"))?;
+                enigo
+                    .button(btn, Direction::Click)
+                    .map_err(|e| format!("step {i} click: {e:?}"))?;
+                log.push(format!("click ({x},{y})"));
+            }
+            "scroll" => {
+                let x  = act.get("x") .and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y  = act.get("y") .and_then(Value::as_i64).unwrap_or(0) as i32;
+                let dx = act.get("dx").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let dy = act.get("dy").and_then(Value::as_i64).unwrap_or(-3) as i32;
+                enigo
+                    .move_mouse(x, y, Coordinate::Abs)
+                    .map_err(|e| format!("step {i} scroll-move: {e:?}"))?;
+                enigo
+                    .scroll(dy, enigo::Axis::Vertical)
+                    .map_err(|e| format!("step {i} scroll-y: {e:?}"))?;
+                if dx != 0 {
+                    enigo
+                        .scroll(dx, enigo::Axis::Horizontal)
+                        .map_err(|e| format!("step {i} scroll-x: {e:?}"))?;
+                }
+                log.push(format!("scroll ({x},{y}) dx={dx} dy={dy}"));
+            }
+            "type" => {
+                let text = act
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("step {i} type: missing 'text'"))?;
+                enigo
+                    .text(text)
+                    .map_err(|e| format!("step {i} type: {e:?}"))?;
+                log.push(format!("type {:?}", text.chars().take(20).collect::<String>()));
+            }
+            "press" => {
+                let key_str = act
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("step {i} press: missing 'key'"))?;
+                let modifiers: Vec<&str> = act
+                    .get("modifiers")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+
+                for m in &modifiers {
+                    enigo
+                        .key(parse_key(m)?, Direction::Press)
+                        .map_err(|e| format!("step {i} mod-press: {e:?}"))?;
+                }
+                enigo
+                    .key(parse_key(key_str)?, Direction::Click)
+                    .map_err(|e| format!("step {i} key-click: {e:?}"))?;
+                for m in modifiers.iter().rev() {
+                    enigo
+                        .key(parse_key(m)?, Direction::Release)
+                        .map_err(|e| format!("step {i} mod-release: {e:?}"))?;
+                }
+                log.push(format!("press {key_str}"));
+            }
+            "delay" => {
+                let ms = act.get("ms").and_then(Value::as_u64).unwrap_or(100);
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                log.push(format!("delay {ms}ms"));
+            }
+            other => {
+                return Err(format!(
+                    "step {i}: unknown action type '{}'. Valid: move, click, scroll, type, press, delay",
+                    other
+                ));
+            }
+        }
+    }
+
+    Ok(format!("Macro executed {} steps: {}", log.len(), log.join(" → ")))
+}
+
 // ── parse_key (shared helper) ────────────────────────────────────────────────
 
 fn parse_key(name: &str) -> Result<enigo::Key, String> {
