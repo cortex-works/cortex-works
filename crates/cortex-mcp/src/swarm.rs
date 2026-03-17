@@ -1,84 +1,112 @@
-//! Swarm client — blocking HTTP delegation to Ollama / OpenAI (Phase 39).
+//! Swarm client — blocking delegation via centralized inference settings.
 //!
-//! # Design
-//!
-//! The MCP main thread is **fully synchronous** (no tokio runtime attached).
-//! We therefore spin up a short-lived `tokio::Runtime` for each delegation
-//! call, run the async `reqwest` HTTP request to completion, then drop it.
-//! This avoids any dependency on an external runtime while keeping the actual
-//! I/O non-blocking inside the temporary runtime.
-//!
-//! # Supported providers
-//!
-//! | Provider | Endpoint                                      | Auth                  |
-//! |----------|-----------------------------------------------|-----------------------|
-//! | `ollama` | `http://localhost:11434/api/chat`             | None (local)          |
-//! | `openai` | `https://api.openai.com/v1/chat/completions`  | `OPENAI_API_KEY` env  |
+//! The MCP process fetches daemon-managed inference settings from
+//! `cortex-sync` / `cortex-daemon` and routes sub-agent requests through that
+//! configured provider instead of using hardcoded local URLs or environment
+//! variables.
 
 use serde_json::{Value, json};
 
-// ── Public API ────────────────────────────────────────────────────────────────
+const INFERENCE_SETTINGS_URL: &str = "http://127.0.0.1:47474/api/inference/settings";
 
-/// Everything the caller needs to describe a sub-agent delegation request.
 pub struct DelegateRequest<'a> {
-    /// System prompt / persona for the sub-agent.
     pub agent_role: &'a str,
-    /// The actual task body sent as the user message.
     pub task: &'a str,
-    /// `"ollama"` or `"openai"`.
-    pub provider: &'a str,
-    /// E.g. `"llama3"`, `"gpt-4o"`, `"mistral"`.
-    pub model: &'a str,
 }
 
-/// Delegate a task to a secondary LLM and return its plain-text reply.
-///
-/// Blocking — creates a fresh tokio runtime internally.
+#[derive(Debug, serde::Deserialize)]
+struct InferenceSettings {
+    provider: String,
+    url: String,
+    api_key: String,
+    model: String,
+}
+
 pub fn delegate(req: DelegateRequest<'_>) -> Result<String, String> {
     let rt = tokio::runtime::Runtime::new()
         .map_err(|e| format!("swarm: failed to create tokio runtime: {e}"))?;
     rt.block_on(delegate_async(req))
 }
 
-// ── Async inner ───────────────────────────────────────────────────────────────
-
 async fn delegate_async(req: DelegateRequest<'_>) -> Result<String, String> {
-    match req.provider {
-        "ollama" => ollama_chat(req).await,
-        "openai" => openai_chat(req).await,
-        other    => Err(format!(
-            "Unknown provider '{other}'. Valid values: 'ollama', 'openai'."
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("swarm: failed to build HTTP client: {e}"))?;
+
+    let settings = fetch_inference_settings(&client).await?;
+
+    match settings.provider.trim().to_ascii_lowercase().as_str() {
+        "ollama" => ollama_chat(&client, req, &settings).await,
+        "openai" | "lmstudio" | "openrouter" => {
+            openai_compatible_chat(&client, req, &settings).await
+        }
+        other => Err(format!(
+            "swarm: unsupported centralized inference provider '{other}'"
         )),
     }
 }
 
-// ── Ollama ────────────────────────────────────────────────────────────────────
+async fn fetch_inference_settings(client: &reqwest::Client) -> Result<InferenceSettings, String> {
+    let resp = client
+        .get(INFERENCE_SETTINGS_URL)
+        .send()
+        .await
+        .map_err(|e| format!("swarm: failed to fetch centralized inference settings: {e}"))?;
 
-async fn ollama_chat(req: DelegateRequest<'_>) -> Result<String, String> {
-    const URL: &str = "http://localhost:11434/api/chat";
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("swarm: inference settings HTTP {status} — {text}"));
+    }
+
+    resp.json()
+        .await
+        .map_err(|e| format!("swarm: failed to parse inference settings response: {e}"))
+}
+
+fn resolve_chat_endpoint(settings: &InferenceSettings) -> Result<String, String> {
+    let base = settings.url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("swarm: centralized inference settings contain an empty base URL".to_string());
+    }
+
+    let provider = settings.provider.trim().to_ascii_lowercase();
+    Ok(if provider == "ollama" {
+        if base.ends_with("/api/chat") || base.contains("/api/chat?") {
+            base.to_string()
+        } else {
+            format!("{base}/api/chat")
+        }
+    } else if base.ends_with("/v1") || base.contains("/v1/") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    })
+}
+
+async fn ollama_chat(
+    client: &reqwest::Client,
+    req: DelegateRequest<'_>,
+    settings: &InferenceSettings,
+) -> Result<String, String> {
+    let url = resolve_chat_endpoint(settings)?;
 
     let body = json!({
-        "model": req.model,
+        "model": settings.model,
         "messages": [
             { "role": "system", "content": req.agent_role },
-            { "role": "user",   "content": req.task       },
+            { "role": "user",   "content": req.task       }
         ],
-        // stream=false → single JSON blob response (not NDJSON).
         "stream": false,
     });
 
-    let client = reqwest::Client::builder()
-        // Generous timeout — local models can be slow on first inference.
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| format!("swarm/ollama: failed to build HTTP client: {e}"))?;
-
     let resp = client
-        .post(URL)
+        .post(url)
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("swarm/ollama: request failed — is Ollama running? ({e})"))?;
+        .map_err(|e| format!("swarm/ollama: request failed via centralized inference hub ({e})"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -91,59 +119,50 @@ async fn ollama_chat(req: DelegateRequest<'_>) -> Result<String, String> {
         .await
         .map_err(|e| format!("swarm/ollama: failed to parse response JSON: {e}"))?;
 
-    // Ollama /api/chat (non-streaming) shape:
-    //   { "message": { "role": "assistant", "content": "<reply>" }, ... }
     json["message"]["content"]
         .as_str()
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("swarm/ollama: unexpected response shape: {json}"))
 }
 
-// ── OpenAI ────────────────────────────────────────────────────────────────────
-
-async fn openai_chat(req: DelegateRequest<'_>) -> Result<String, String> {
-    // Fail fast with a clear message rather than a cryptic 401.
-    let api_key = std::env::var("OPENAI_API_KEY")
-        .map_err(|_| "swarm/openai: OPENAI_API_KEY env var is not set".to_string())?;
-
-    const URL: &str = "https://api.openai.com/v1/chat/completions";
+async fn openai_compatible_chat(
+    client: &reqwest::Client,
+    req: DelegateRequest<'_>,
+    settings: &InferenceSettings,
+) -> Result<String, String> {
+    let url = resolve_chat_endpoint(settings)?;
 
     let body = json!({
-        "model": req.model,
+        "model": settings.model,
         "messages": [
             { "role": "system", "content": req.agent_role },
-            { "role": "user",   "content": req.task       },
-        ],
+            { "role": "user",   "content": req.task       }
+        ]
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| format!("swarm/openai: failed to build HTTP client: {e}"))?;
+    let mut request = client.post(url).json(&body);
+    if !settings.api_key.trim().is_empty() {
+        request = request.bearer_auth(settings.api_key.trim());
+    }
 
-    let resp = client
-        .post(URL)
-        .bearer_auth(&api_key)
-        .json(&body)
+    let resp = request
         .send()
         .await
-        .map_err(|e| format!("swarm/openai: request failed: {e}"))?;
+        .map_err(|e| format!("swarm/openai-compatible: request failed: {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("swarm/openai: HTTP {status} — {text}"));
+        return Err(format!("swarm/openai-compatible: HTTP {status} — {text}"));
     }
 
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("swarm/openai: failed to parse response JSON: {e}"))?;
+        .map_err(|e| format!("swarm/openai-compatible: failed to parse response JSON: {e}"))?;
 
-    // OpenAI chat completions shape:
-    //   { "choices": [ { "message": { "content": "<reply>" } } ] }
     json["choices"][0]["message"]["content"]
         .as_str()
         .map(ToOwned::to_owned)
-        .ok_or_else(|| format!("swarm/openai: unexpected response shape: {json}"))
+        .ok_or_else(|| format!("swarm/openai-compatible: unexpected response shape: {json}"))
 }

@@ -78,13 +78,13 @@ chrono = { version = "0.4", features = ["clock"] }
 lancedb.workspace     = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
+model2vec-rs.workspace = true
 
 # ── Phase 38: OS Intercom — native desktop notifications ─────────────────────
 notify-rust = "4"
 
 # ── Phase 39: Cortex Swarm — Agent Delegation ─────────────────────────────────
-# reqwest (with JSON + streaming) is already in the workspace; bring it in here
-# so the swarm module can POST to Ollama / OpenAI chat-completions endpoints.
+# reqwest remains only for inference-settings lookup and delegated chat calls.
 reqwest.workspace = true
 
 # ── Phase 41: Workspace Lifecycle & Artifact Exporter ────────────────────────

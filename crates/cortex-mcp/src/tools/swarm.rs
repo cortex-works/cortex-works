@@ -1,15 +1,10 @@
-//! Swarm tools exposed to the AI agent via MCP (Phase 39).
+//! Swarm tools exposed to the AI agent via MCP.
 //!
 //! | Tool                    | What it does                                             |
 //! |-------------------------|----------------------------------------------------------|
 //! | `cortex_swarm_delegate` | Delegate a sub-task to a secondary LLM and return reply. |
 //!
-//! # Supported providers
-//!
-//! * **ollama** — local Ollama server at `http://localhost:11434/api/chat`.
-//!   No authentication required.
-//! * **openai** — `https://api.openai.com/v1/chat/completions`.
-//!   Requires the `OPENAI_API_KEY` environment variable to be set.
+//! Requests are routed through centralized daemon-managed inference settings.
 
 use std::path::PathBuf;
 
@@ -45,39 +40,24 @@ fn delegate(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("'task' is required and must be a non-empty string")?;
 
-    let provider = args["provider"].as_str().unwrap_or("ollama");
-
-    let model = args["model"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("'model' is required and must be a non-empty string")?;
-
     tracing::info!(
         target: "cortex_mcp::swarm",
-        provider,
-        model,
         task_len = task.len(),
-        "delegating sub-task to secondary LLM"
+        "delegating sub-task via centralized inference settings"
     );
 
     let reply = swarm::delegate(swarm::DelegateRequest {
         agent_role,
         task,
-        provider,
-        model,
     })?;
 
     tracing::info!(
         target: "cortex_mcp::swarm",
-        provider,
-        model,
         reply_len = reply.len(),
         "sub-agent delegation complete"
     );
 
     Ok(json!({
-        "provider": provider,
-        "model":    model,
         "reply":    reply,
     })
     .to_string())
@@ -92,12 +72,13 @@ pub fn register_tools() -> Vec<CortexTool> {
             "name": "cortex_swarm_delegate",
             "description": concat!(
                 "Delegate a sub-task to a secondary LLM (sub-agent) and synchronously ",
-                "return its reply. Supports local Ollama models and OpenAI. ",
+                "return its reply. Routing uses the centralized inference settings ",
+                "served by cortex-sync / cortex-daemon. ",
                 "Use this to break complex tasks across multiple specialised agents."
             ),
             "inputSchema": {
                 "type": "object",
-                "required": ["agent_role", "task", "model"],
+                "required": ["agent_role", "task"],
                 "properties": {
                     "agent_role": {
                         "type": "string",
@@ -110,24 +91,6 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "task": {
                         "type": "string",
                         "description": "The specific task or question for the sub-agent to answer.",
-                    },
-                    "provider": {
-                        "type": "string",
-                        "enum": ["ollama", "openai"],
-                        "default": "ollama",
-                        "description": concat!(
-                            "LLM backend to use. 'ollama' targets a local Ollama server ",
-                            "(http://localhost:11434). 'openai' calls the OpenAI API ",
-                            "(requires OPENAI_API_KEY env var).",
-                        ),
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": concat!(
-                            "Model name understood by the chosen provider. ",
-                            "Ollama examples: 'llama3', 'mistral', 'phi3'. ",
-                            "OpenAI examples: 'gpt-4o', 'gpt-4o-mini', 'o1-mini'.",
-                        ),
                     },
                 },
             },

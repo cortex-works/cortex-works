@@ -2227,6 +2227,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "lancedb",
+ "model2vec-rs",
  "notify-rust",
  "reqwest 0.12.28",
  "serde",

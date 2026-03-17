@@ -7,6 +7,7 @@
 //! | `cortex_memory_search`  | Full-text tag search; returns all matching entries. |
 //! | `cortex_memory_delete`  | Remove an entry by key.                             |
 //! | `cortex_memory_list`    | List all stored entries for inspection.             |
+//! | `cortex_memory_semantic_search` | ANN search over value embeddings.          |
 
 use std::path::PathBuf;
 
@@ -27,6 +28,7 @@ pub fn memory_handler(
         "cortex_memory_store"    => store(args),
         "cortex_memory_retrieve" => retrieve(args),
         "cortex_memory_search"   => search(args),
+        "cortex_memory_semantic_search" => semantic_search(args),
         "cortex_memory_delete"   => delete(args),
         "cortex_memory_list"     => list(),
         _ => Err(format!("Unknown memory tool: {name}")),
@@ -94,6 +96,43 @@ fn search(args: &Value) -> Result<String, String> {
 
     serde_json::to_string(&entries)
         .map_err(|e| format!("Serialisation error: {e}"))
+}
+
+fn semantic_search(args: &Value) -> Result<String, String> {
+    let query = args["query"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'query' is required")?;
+
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(3)
+        .max(1);
+
+    let results = memory::memory().semantic_search(query, limit)?;
+
+    if results.is_empty() {
+        return Ok(format!("No semantic memory matches found for '{query}'"));
+    }
+
+    let rendered = results
+        .iter()
+        .enumerate()
+        .map(|(index, (key, value, distance))| {
+            format!(
+                "{}. key: {}\n   distance: {:.4}\n   value: {}",
+                index + 1,
+                key,
+                distance,
+                value
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    Ok(rendered)
 }
 
 fn delete(args: &Value) -> Result<String, String> {
@@ -203,6 +242,34 @@ pub fn register_tools() -> Vec<CortexTool> {
                         }
                     },
                     "required": ["tag"]
+                }
+            }),
+            handler:       ToolHandler::Sync(memory_handler),
+            is_mutation:   false,
+            is_rules_reader: false,
+        },
+
+        // ── cortex_memory_semantic_search ───────────────────────────────
+        CortexTool {
+            name: "cortex_memory_semantic_search".to_string(),
+            schema: json!({
+                "name": "cortex_memory_semantic_search",
+                "description": "Run semantic search over long-term memory using Ollama embeddings and LanceDB ANN. \
+                    Returns the nearest memory entries by embedding distance, which is useful when the exact key \
+                    or tag is unknown but the concept is similar.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Natural-language query to embed and search for similar memories."
+                        },
+                        "limit": {
+                            "type": "number",
+                            "description": "Maximum number of semantic matches to return. Defaults to 3."
+                        }
+                    },
+                    "required": ["query"]
                 }
             }),
             handler:       ToolHandler::Sync(memory_handler),
