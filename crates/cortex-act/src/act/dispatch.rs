@@ -545,6 +545,9 @@ pub fn execute_single(
         // ── Phase 30: Data Janitor V2 — Transform & Export ────────────────
         "cortex_os_data_transform" => crate::act::data::transform(args),
 
+        // ── Phase 31: Legacy Whisperer — Bulk Scaffold ───────────────────────
+        "cortex_act_bulk_scaffold" => crate::act::scaffold::bulk_scaffold(args),
+
         // ── Phase 22: OS Avatar — window list, targeted screenshot, macro ─
         "cortex_os_list_windows" => crate::act::computer::list_windows(args),
 
@@ -564,7 +567,8 @@ pub fn execute_single(
              cortex_act_take_screenshot, cortex_act_capture_sequence, \
              cortex_act_click_mouse, cortex_act_type_keyboard, cortex_act_press_key, \
              cortex_os_list_windows, cortex_os_take_screenshot, cortex_os_mouse_macro, \
-             cortex_os_data_schema, cortex_os_data_query, cortex_os_data_transform",
+             cortex_os_data_schema, cortex_os_data_query, cortex_os_data_transform, \
+             cortex_act_bulk_scaffold",
             other
         )),
     }

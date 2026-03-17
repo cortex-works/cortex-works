@@ -16,6 +16,7 @@ pub mod markup_editor;
 pub mod memory_retriever;
 pub mod pathing;
 pub mod review_diff;
+pub mod scaffold;
 pub mod search_exact;
 pub mod semantic_search;
 pub mod shell_exec;

@@ -40,6 +40,8 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_os_mouse_macro",
         "cortex_os_take_screenshot",
         // Phase 27: Structured Data Engine (read-only queries, not mutations)
+        // Phase 31: Legacy Whisperer
+        "cortex_act_bulk_scaffold",
     ];
 
     act_schemas()
@@ -650,6 +652,62 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                     }
                 },
                 "required": ["source_file", "table_name", "sql_query", "output_file", "output_format"]
+            }
+        }),
+        // ── Phase 31: Legacy Whisperer — Bulk Model Scaffolding ───────────────
+        json!({
+            "name": "cortex_act_bulk_scaffold",
+            "description": "Bulk-generate syntax-perfect data models (structs, classes, interfaces) \
+                            from a JSON definition and inject them into a target source file. \
+                            Appends to existing files; refuses to overwrite already-defined types. \
+                            Supported languages: rust, typescript, dart, python.",
+            "is_mutation": true,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "Absolute path to the target source file. Created (with parent dirs) if it does not exist; appended to if it does."
+                    },
+                    "language": {
+                        "type": "string",
+                        "enum": ["rust", "typescript", "dart", "python"],
+                        "description": "Target programming language for the generated code."
+                    },
+                    "models": {
+                        "type": "array",
+                        "description": "List of model definitions to scaffold.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": "string",
+                                    "description": "PascalCase type name, e.g. 'UserProfile'."
+                                },
+                                "type": {
+                                    "type": "string",
+                                    "enum": ["struct", "class", "interface"],
+                                    "description": "Model kind. Rust always emits a struct. TypeScript uses interface for struct/interface, class for class."
+                                },
+                                "fields": {
+                                    "type": "array",
+                                    "description": "Ordered list of fields for this model.",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "name": { "type": "string", "description": "snake_case field name." },
+                                            "type": { "type": "string", "description": "Field type, e.g. 'string', 'int', 'bool', 'float', or a custom type name." },
+                                            "description": { "type": "string", "description": "Optional doc-comment for the field." }
+                                        },
+                                        "required": ["name", "type"]
+                                    }
+                                }
+                            },
+                            "required": ["name", "fields"]
+                        }
+                    }
+                },
+                "required": ["file_path", "language", "models"]
             }
         }),    ]
 }
