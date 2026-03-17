@@ -36,6 +36,7 @@
 mod config;
 mod fleet;
 mod memory;
+mod swarm;
 mod tools;
 
 use std::io::{BufRead, Write};

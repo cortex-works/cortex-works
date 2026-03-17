@@ -79,4 +79,9 @@ rusqlite.workspace = true
 # ── Phase 38: OS Intercom — native desktop notifications ─────────────────────
 notify-rust = "4"
 
+# ── Phase 39: Cortex Swarm — Agent Delegation ─────────────────────────────────
+# reqwest (with JSON + streaming) is already in the workspace; bring it in here
+# so the swarm module can POST to Ollama / OpenAI chat-completions endpoints.
+reqwest.workspace = true
+
 

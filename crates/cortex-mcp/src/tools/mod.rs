@@ -17,6 +17,7 @@ pub mod memory;
 pub mod mesh;
 pub mod os;
 pub mod registry;
+pub mod swarm;
 
 mod compressor;
 mod db_rules;
@@ -123,6 +124,12 @@ fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
 
     // ── OS Intercom tools (Phase 38) ─────────────────────────────────────
     for tool in os::register_tools() {
+        order.push(tool.name.clone());
+        map.insert(tool.name.clone(), tool);
+    }
+
+    // ── Swarm / Agent Delegation tools (Phase 39) ─────────────────────────
+    for tool in swarm::register_tools() {
         order.push(tool.name.clone());
         map.insert(tool.name.clone(), tool);
     }
