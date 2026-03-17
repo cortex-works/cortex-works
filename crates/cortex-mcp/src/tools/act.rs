@@ -39,6 +39,7 @@ pub fn register_tools() -> Vec<CortexTool> {
         // Phase 22: OS Avatar
         "cortex_os_mouse_macro",
         "cortex_os_take_screenshot",
+        // Phase 27: Structured Data Engine (read-only queries, not mutations)
     ];
 
     act_schemas()
@@ -581,6 +582,41 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                 },
                 "required": ["robot_payload"]
             }
+        }),        // ── Phase 27: Structured Data Engine ─────────────────────────────────
+        json!({
+            "name": "cortex_os_data_schema",
+            "description": "Scan a CSV, TSV, Parquet, or Excel file and return its column names and data types without loading the full data. Always call this first to understand the schema before writing a SQL query with cortex_os_data_query.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "Absolute path to the data file. Supported formats: .csv, .tsv, .parquet, .xlsx, .xls, .xlsm, .ods."
+                    }
+                },
+                "required": ["file_path"]
+            }
         }),
-    ]
+        json!({
+            "name": "cortex_os_data_query",
+            "description": "Execute a SQL query over a local CSV, TSV, Parquet, or Excel file using the embedded Polars SQL engine. The result is returned as a Markdown table (capped at 100 rows to protect the context window). Call cortex_os_data_schema first to learn the column names and types.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "Absolute path to the data file. Supported: .csv, .tsv, .parquet, .xlsx, .xls, .xlsm, .ods."
+                    },
+                    "table_name": {
+                        "type": "string",
+                        "description": "Alias used to refer to the file in the SQL query, e.g. 'sales'. Use this name in the FROM clause."
+                    },
+                    "sql_query": {
+                        "type": "string",
+                        "description": "Standard SQL SELECT statement. Example: 'SELECT region, SUM(revenue) FROM sales GROUP BY region ORDER BY 2 DESC'. Only SELECT queries are supported."
+                    }
+                },
+                "required": ["file_path", "table_name", "sql_query"]
+            }
+        }),    ]
 }

@@ -537,6 +537,11 @@ pub fn execute_single(
 
         "cortex_act_press_key" => crate::act::computer::press_key(args),
 
+        // ── Phase 27: Structured Data Engine ─────────────────────────────────
+        "cortex_os_data_schema" => crate::act::data::schema(args),
+
+        "cortex_os_data_query" => crate::act::data::query(args),
+
         // ── Phase 22: OS Avatar — window list, targeted screenshot, macro ─
         "cortex_os_list_windows" => crate::act::computer::list_windows(args),
 
@@ -555,7 +560,8 @@ pub fn execute_single(
              cortex_save_checkpoint, cortex_search_checkpoint, \
              cortex_act_take_screenshot, cortex_act_capture_sequence, \
              cortex_act_click_mouse, cortex_act_type_keyboard, cortex_act_press_key, \
-             cortex_os_list_windows, cortex_os_take_screenshot, cortex_os_mouse_macro",
+             cortex_os_list_windows, cortex_os_take_screenshot, cortex_os_mouse_macro, \
+             cortex_os_data_schema, cortex_os_data_query",
             other
         )),
     }

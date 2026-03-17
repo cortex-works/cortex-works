@@ -2,6 +2,7 @@ pub mod auto_healer;
 pub mod batch_executor;
 pub mod checkpoint;
 pub mod computer;
+pub mod data;
 pub mod data_editor;
 pub mod dispatch;
 pub mod editor;

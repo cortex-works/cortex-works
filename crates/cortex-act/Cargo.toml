@@ -59,6 +59,13 @@ base64  = "0.22"
 # Computer Use — mouse / keyboard injection
 enigo   = "0.2"
 
+# Structured Data Engine (Phase 27)
+polars = { version = "0.46", default-features = false, features = [
+    "lazy", "sql", "csv", "parquet",
+    "dtype-full", "fmt",
+] }
+calamine = { version = "0.25", features = ["dates"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
