@@ -16,9 +16,13 @@
 //! crashing the MCP gateway.
 
 use std::fs;
+use std::fs::File;
 use std::path::PathBuf;
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::{Value, json};
+use tar::Builder;
 use uuid::Uuid;
 
 use super::registry::{CortexTool, ToolHandler};
@@ -32,9 +36,11 @@ pub fn os_handler(
     _workspace_names: &[String],
 ) -> Result<String, String> {
     match name {
-        "cortex_os_notify"          => notify(args),
+        "cortex_os_notify"           => notify(args),
         "cortex_os_create_workspace" => create_workspace(args),
-        "cortex_os_list_workspaces"  => list_workspaces(),
+        "cortex_os_list_workspaces"   => list_workspaces(),
+        "cortex_os_remove_workspace"  => remove_workspace(args),
+        "cortex_os_archive_workspace" => archive_workspace(args),
         _ => Err(format!("Unknown OS tool: {name}")),
     }
 }
@@ -44,6 +50,47 @@ pub fn os_handler(
 fn workspaces_root() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("Could not resolve home directory")?;
     Ok(home.join(".cortex-works").join("workspaces"))
+}
+
+fn validated_workspace_path(absolute_path: &str) -> Result<PathBuf, String> {
+    let root = workspaces_root()?;
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("Failed to create workspaces root '{}': {e}", root.display()))?;
+
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve workspaces root '{}': {e}", root.display()))?;
+
+    let input_path = PathBuf::from(absolute_path);
+    if !input_path.is_absolute() {
+        return Err("'absolute_path' must be an absolute path".to_string());
+    }
+
+    let canonical_path = input_path.canonicalize().map_err(|e| {
+        format!(
+            "Failed to resolve workspace path '{}': {e}",
+            input_path.display()
+        )
+    })?;
+
+    if !canonical_path.starts_with(&canonical_root) {
+        return Err(format!(
+            "Refusing to operate on '{}': path is outside managed workspaces root '{}'
+            ",
+            canonical_path.display(),
+            canonical_root.display()
+        )
+        .replace("\n            ", ""));
+    }
+
+    if !canonical_path.is_dir() {
+        return Err(format!(
+            "Refusing to operate on '{}': expected a workspace directory",
+            canonical_path.display()
+        ));
+    }
+
+    Ok(canonical_path)
 }
 
 fn sanitize_project_name(project_name: &str) -> String {
@@ -142,6 +189,82 @@ fn list_workspaces() -> Result<String, String> {
     Ok(json!({
         "root": root,
         "workspaces": workspaces,
+    })
+    .to_string())
+}
+
+fn remove_workspace(args: &Value) -> Result<String, String> {
+    let absolute_path = args["absolute_path"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("'absolute_path' is required and must be a non-empty string")?;
+
+    let workspace_path = validated_workspace_path(absolute_path)?;
+
+    fs::remove_dir_all(&workspace_path).map_err(|e| {
+        format!(
+            "Failed to remove workspace directory '{}': {e}",
+            workspace_path.display()
+        )
+    })?;
+
+    Ok(json!({
+        "status": "removed",
+        "absolute_path": workspace_path,
+        "message": format!(
+            "Removed isolated workspace at {}",
+            workspace_path.display()
+        ),
+    })
+    .to_string())
+}
+
+fn archive_workspace(args: &Value) -> Result<String, String> {
+    let absolute_path = args["absolute_path"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("'absolute_path' is required and must be a non-empty string")?;
+
+    let workspace_path = validated_workspace_path(absolute_path)?;
+    let folder_name = workspace_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Workspace path does not have a valid UTF-8 folder name")?;
+
+    let archive_name = format!("{folder_name}.tar.gz");
+    let archive_path = workspace_path.with_file_name(archive_name);
+
+    let archive_file = File::create(&archive_path).map_err(|e| {
+        format!(
+            "Failed to create archive '{}': {e}",
+            archive_path.display()
+        )
+    })?;
+
+    let encoder = GzEncoder::new(archive_file, Compression::default());
+    let mut builder = Builder::new(encoder);
+    builder
+        .append_dir_all(folder_name, &workspace_path)
+        .map_err(|e| format!("Failed to archive workspace '{}': {e}", workspace_path.display()))?;
+
+    let encoder = builder
+        .into_inner()
+        .map_err(|e| format!("Failed to finalize tar archive '{}': {e}", archive_path.display()))?;
+
+    encoder
+        .finish()
+        .map_err(|e| format!("Failed to finalize gzip archive '{}': {e}", archive_path.display()))?;
+
+    let absolute_archive_path = archive_path.canonicalize().unwrap_or(archive_path.clone());
+
+    Ok(json!({
+        "status": "archived",
+        "workspace_path": workspace_path,
+        "archive_path": absolute_archive_path,
+        "message": format!(
+            "Archived workspace to {}",
+            absolute_archive_path.display()
+        ),
     })
     .to_string())
 }
@@ -284,6 +407,46 @@ pub fn register_tools() -> Vec<CortexTool> {
             }),
             handler:       ToolHandler::Sync(os_handler),
             is_mutation:   false,
+            is_rules_reader: false,
+        },
+        CortexTool {
+            name: "cortex_os_remove_workspace".to_string(),
+            schema: json!({
+                "name": "cortex_os_remove_workspace",
+                "description": "Remove an isolated agent workspace directory and free its disk space. This only works for directories under ~/.cortex-works/workspaces/.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "absolute_path": {
+                            "type": "string",
+                            "description": "Absolute path to the managed workspace directory to remove. Must be inside ~/.cortex-works/workspaces/."
+                        }
+                    },
+                    "required": ["absolute_path"]
+                }
+            }),
+            handler:       ToolHandler::Sync(os_handler),
+            is_mutation:   true,
+            is_rules_reader: false,
+        },
+        CortexTool {
+            name: "cortex_os_archive_workspace".to_string(),
+            schema: json!({
+                "name": "cortex_os_archive_workspace",
+                "description": "Create a .tar.gz archive of an isolated agent workspace. Returns the absolute archive path so the artifact can be transferred through fleet tooling.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "absolute_path": {
+                            "type": "string",
+                            "description": "Absolute path to the managed workspace directory to archive. Must be inside ~/.cortex-works/workspaces/."
+                        }
+                    },
+                    "required": ["absolute_path"]
+                }
+            }),
+            handler:       ToolHandler::Sync(os_handler),
+            is_mutation:   true,
             is_rules_reader: false,
         },
     ]

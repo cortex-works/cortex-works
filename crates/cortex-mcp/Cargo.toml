@@ -84,4 +84,8 @@ notify-rust = "4"
 # so the swarm module can POST to Ollama / OpenAI chat-completions endpoints.
 reqwest.workspace = true
 
+# ── Phase 41: Workspace Lifecycle & Artifact Exporter ────────────────────────
+flate2 = "1"
+tar    = "0.4"
+
 
