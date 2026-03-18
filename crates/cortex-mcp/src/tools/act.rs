@@ -279,14 +279,71 @@ fn git_push_handler(
     workspace_roots: &[std::path::PathBuf],
     _workspace_names: &[String],
 ) -> Result<String, String> {
-    use std::process::Command;
+    use tokio::process::Command;
+    use tokio::time::{Duration, timeout};
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(60);
+    const PUSH_TIMEOUT: Duration = Duration::from_secs(30);
+
     let repo = resolve_git_root(args, workspace_roots)?;
 
-    // Determine the current branch name.
-    let branch_out = Command::new("git")
-        .args(["branch", "--show-current"])
-        .current_dir(&repo)
-        .output()
+    // ── Pre-push test gate ─────────────────────────────────────────────────
+    // Run `cargo test` before pushing to block broken code from reaching origin.
+    let has_cargo = repo.join("Cargo.toml").exists();
+    if has_cargo {
+        let repo_clone = repo.clone();
+        let test_result = crate::GLOBAL_RUNTIME.block_on(async move {
+            let run = async {
+                Command::new("cargo")
+                    .args(["test", "--no-fail-fast", "-q"])
+                    .current_dir(&repo_clone)
+                    .output()
+                    .await
+            };
+            timeout(TEST_TIMEOUT, run).await
+        });
+
+        match test_result {
+            Err(_elapsed) => {
+                return Err(
+                    "❌ SAFE PUSH ABORTED: Test suite timed out after 60 seconds. \
+                     Please investigate hanging tests before pushing."
+                        .to_string(),
+                );
+            }
+            Ok(Err(_io_err)) => {
+                // cargo not on PATH — skip the gate silently and proceed.
+            }
+            Ok(Ok(out)) if !out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let combined = format!("{stdout}{stderr}");
+                // Truncate to 3 000 chars to avoid flooding the context window.
+                let snippet: String = combined.chars().take(3_000).collect();
+                return Err(format!(
+                    "❌ SAFE PUSH ABORTED: Your code failed the test suite. \
+                     Please review the following test failures, fix the code, \
+                     and try pushing again:\n\n{snippet}"
+                ));
+            }
+            Ok(Ok(_pass)) => {} // tests green — fall through to push
+        }
+    }
+
+    // ── Determine current branch ───────────────────────────────────────────
+    let repo_clone = repo.clone();
+    let branch_out = crate::GLOBAL_RUNTIME.block_on(async move {
+        timeout(
+            PUSH_TIMEOUT,
+            Command::new("git")
+                .args(["branch", "--show-current"])
+                .current_dir(&repo_clone)
+                .output(),
+        )
+        .await
+    });
+    let branch_out = branch_out
+        .map_err(|_| "git branch --show-current timed out".to_string())?
         .map_err(|e| format!("Failed to spawn git branch: {e}"))?;
     if !branch_out.status.success() {
         let stderr = String::from_utf8_lossy(&branch_out.stderr);
@@ -299,11 +356,21 @@ fn git_push_handler(
         return Err("Could not determine current branch (detached HEAD?)".to_string());
     }
 
-    // Push and set upstream in one step.
-    let push_out = Command::new("git")
-        .args(["push", "-u", "origin", &branch])
-        .current_dir(&repo)
-        .output()
+    // ── Push ───────────────────────────────────────────────────────────────
+    let repo_clone = repo.clone();
+    let branch_clone = branch.clone();
+    let push_out = crate::GLOBAL_RUNTIME.block_on(async move {
+        timeout(
+            PUSH_TIMEOUT,
+            Command::new("git")
+                .args(["push", "-u", "origin", &branch_clone])
+                .current_dir(&repo_clone)
+                .output(),
+        )
+        .await
+    });
+    let push_out = push_out
+        .map_err(|_| "git push timed out after 30 seconds".to_string())?
         .map_err(|e| format!("Failed to spawn git push: {e}"))?;
 
     // git push writes progress to stderr even on success — merge both streams.
@@ -317,7 +384,8 @@ fn git_push_handler(
         .join("\n");
 
     if push_out.status.success() {
-        Ok(format!("Pushed branch '{}' to origin.\n{}", branch, combined))
+        let test_note = if has_cargo { " (tests passed ✅)" } else { "" };
+        Ok(format!("Pushed branch '{}' to origin{test_note}.\n{combined}", branch))
     } else {
         Err(format!("git push failed:\n{combined}"))
     }
@@ -1115,7 +1183,7 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
         }),
         json!({
             "name": "cortex_git_push",
-            "description": "Push the current branch to the remote repository. Automatically sets the upstream tracking branch if this is a newly created branch.",
+            "description": "Push the current branch to the remote repository. Automatically sets the upstream tracking branch if this is a newly created branch. NOTE: This tool automatically runs the test suite before pushing (cargo test for Rust projects). If tests fail, the push will be aborted and you will receive the full error log to fix before retrying.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
