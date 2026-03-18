@@ -26,9 +26,11 @@ use std::path::{Component, Path, PathBuf};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, timeout};
 
-use cortex_db::LanceDb;
-use cortex_db::code_store::{CodeNode, delete_file_nodes, get_content_hash, upsert_code_nodes};
-use cortex_db::embed::embed_code_node;
+use crate::storage_client::{client as storage_client, run_async};
+use crate::storage_client::proto::{
+    CodeIndexNode, DeleteCodeFileIndexRequest, GetCodeContentHashRequest,
+    ListIndexedProjectPathsRequest, PurgeExcludedCodeIndexRequest, UpsertCodeIndexRequest,
+};
 
 /// Rule-file names that trigger self-healing when deleted or modified.
 /// Checked as **relative paths from the project root** to avoid false positives
@@ -119,13 +121,13 @@ pub static GLOBAL_INDEXER_TX: std::sync::OnceLock<mpsc::Sender<IndexEvent>> =
 // ─── Spawn ────────────────────────────────────────────────────────────────────
 
 /// Spawn the background indexer and return its handle.
-pub fn spawn_indexer(db: LanceDb, shutdown_rx: watch::Receiver<bool>) -> IndexerHandle {
+pub fn spawn_indexer(shutdown_rx: watch::Receiver<bool>) -> IndexerHandle {
     let (tx, rx) = mpsc::channel::<IndexEvent>(512);
     // Publish the sender globally so cortex-act (fs_manage) can fire
     // tombstone / re-index events from the synchronous MCP main thread.
     let _ = GLOBAL_INDEXER_TX.set(tx.clone());
     tokio::spawn(async move {
-        indexer_loop(db, rx, shutdown_rx).await;
+        indexer_loop(rx, shutdown_rx).await;
     });
     IndexerHandle { tx }
 }
@@ -136,7 +138,6 @@ pub fn spawn_indexer(db: LanceDb, shutdown_rx: watch::Receiver<bool>) -> Indexer
 const DEBOUNCE_SECS: u64 = 5;
 
 async fn indexer_loop(
-    db: LanceDb,
     mut rx: mpsc::Receiver<IndexEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
@@ -169,8 +170,8 @@ async fn indexer_loop(
                             continue;
                         }
                         tracing::info!("[indexer] Starting full scan: {project_path}");
-                        scan_project(&db, &project_path);
-                        purge_excluded_nodes(&db, &project_path);
+                        scan_project(&project_path);
+                        purge_excluded_nodes(&project_path);
                         tracing::info!("[indexer] Full scan complete: {project_path}");
                         // Headless fallback: bootstrap all known rule files for
                         // projects scanned without an IDE open.  The in-memory
@@ -199,7 +200,7 @@ async fn indexer_loop(
                             continue;
                         }
                         let rel = rel_path(&project_path, &file_path);
-                        match delete_file_nodes(&db, &project_path, &rel) {
+                        match delete_file_nodes(&project_path, &rel) {
                             Ok(_) => tracing::debug!("[indexer] Tombstoned: {rel}"),
                             Err(e) => tracing::warn!("[indexer] Tombstone failed for {rel}: {e}"),
                         }
@@ -243,8 +244,8 @@ async fn indexer_loop(
                                     }
                                     // Scan arrived mid-debounce — handle immediately.
                                     tracing::info!("[indexer] Starting full scan (mid-debounce): {proj}");
-                                    scan_project(&db, &proj);
-                                    purge_excluded_nodes(&db, &proj);
+                                    scan_project(&proj);
+                                    purge_excluded_nodes(&proj);
                                     tracing::info!("[indexer] Full scan complete: {proj}");
                                     crate::bootstrapper::run_for_project(
                                         std::path::Path::new(&proj),
@@ -259,7 +260,7 @@ async fn indexer_loop(
                                     }
                                     // Tombstone immediately — no deferral.
                                     let rel = rel_path(&project_path, &file_path);
-                                    let _ = delete_file_nodes(&db, &project_path, &rel);
+                                    let _ = delete_file_nodes(&project_path, &rel);
                                     tracing::debug!("[indexer] Tombstoned (mid-debounce): {rel}");
                                 }
                                 _ => break,
@@ -268,7 +269,7 @@ async fn indexer_loop(
 
                         // Flush the deduplicated batch.
                         for ((proj, file), _) in pending.drain() {
-                            process_file(&db, &proj, &file);
+                            process_file(&proj, &file);
                         }
                     }
                 }
@@ -283,7 +284,7 @@ async fn indexer_loop(
 /// Walk `project_path` with `ignore::WalkBuilder` (respects `.gitignore`,
 /// skips `target/`, `node_modules/`, `.git/`, hidden files) and call
 /// [`process_file`] for every source file cortex-ast can parse.
-fn scan_project(db: &LanceDb, project_path: &str) {
+fn scan_project(project_path: &str) {
     let walker = ignore::WalkBuilder::new(project_path)
         .standard_filters(true) // honour .gitignore + skip .git/
         .hidden(true) // skip dot-prefixed files/dirs
@@ -303,7 +304,7 @@ fn scan_project(db: &LanceDb, project_path: &str) {
             continue;
         }
         if path.is_file() && is_indexable_extension(path) {
-            process_file(db, project_path, &path.to_string_lossy());
+            process_file(project_path, &path.to_string_lossy());
         }
     }
 }
@@ -315,9 +316,8 @@ fn scan_project(db: &LanceDb, project_path: &str) {
 ///
 /// Runs once at the end of every full scan to evict stale rows that were
 /// indexed before the exclusion rules were tightened.
-fn purge_excluded_nodes(db: &LanceDb, project_path: &str) {
-    use cortex_db::code_store::purge_excluded_file_paths;
-    match purge_excluded_file_paths(db, project_path) {
+fn purge_excluded_nodes(project_path: &str) {
+    match purge_excluded_file_paths(project_path) {
         Ok(0) => {} // nothing to clean up — normal path, stay quiet
         Ok(n) => tracing::info!("[indexer] Purged {n} excluded row(s) from '{project_path}'"),
         Err(e) => tracing::warn!("[indexer] purge_excluded_nodes failed for '{project_path}': {e}"),
@@ -336,13 +336,13 @@ fn purge_excluded_nodes(db: &LanceDb, project_path: &str) {
 /// 4. Call `cortexast::inspector::extract_symbols_from_source` — full
 ///    tree-sitter parse, returns typed `Symbol` structs with exact byte ranges.
 /// 5. Embed each symbol with `embed_code_node` and upsert the batch.
-fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
+fn process_file(project_path: &str, file_path: &str) {
     let content = match std::fs::read_to_string(file_path) {
         Ok(c) => c,
         Err(e) => {
             // File deleted or unreadable — remove any stale index rows.
             let rel = rel_path(project_path, file_path);
-            let _ = delete_file_nodes(db, project_path, &rel);
+            let _ = delete_file_nodes(project_path, &rel);
             tracing::debug!("[indexer] Cannot read {file_path}: {e}");
             return;
         }
@@ -353,13 +353,13 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
     let rel = rel_path(project_path, file_path);
     let sentinel_id = make_id(project_path, &rel, "");
 
-    match get_content_hash(db, &sentinel_id) {
+    match get_content_hash(&sentinel_id) {
         Ok(Some(stored)) if stored == file_hash => return,
         _ => {}
     }
 
     // ── Delete stale symbol rows ───────────────────────────────────────────
-    if let Err(e) = delete_file_nodes(db, project_path, &rel) {
+    if let Err(e) = delete_file_nodes(project_path, &rel) {
         tracing::warn!("[indexer] delete_file_nodes failed for {rel}: {e}");
     }
 
@@ -371,10 +371,10 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
     let symbols = cortexast::inspector::extract_symbols_from_source(&path, &content);
 
     // ── Build upsert batch ────────────────────────────────────────────────
-    let mut nodes: Vec<CodeNode> = Vec::with_capacity(symbols.len() + 1);
+    let mut nodes: Vec<CodeIndexNode> = Vec::with_capacity(symbols.len() + 1);
 
     // Sentinel — carries only the file-level hash for skip-unchanged logic.
-    nodes.push(CodeNode {
+    nodes.push(CodeIndexNode {
         id: sentinel_id,
         project_path: project_path.to_string(),
         file_path: rel.clone(),
@@ -382,7 +382,7 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
         kind: "file".to_string(),
         content_hash: file_hash,
         tags: String::new(),
-        vector: vec![0.0_f32; 512],
+        embed_text: String::new(),
     });
 
     // One row per tree-sitter symbol.
@@ -396,8 +396,10 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
         let sym_hash = format!("{:x}", md5::compute(sym_text.as_bytes()));
 
         let sig = sym.signature.as_deref().unwrap_or("");
-        let vec = embed_code_node(project_path, &rel, &sym.kind, &sym.name, "", sig)
-            .unwrap_or_else(|| vec![0.0_f32; 512]);
+        let embed_text = format!(
+            "Project: {project_path} | File: {rel} | {}: {} | Docs:  | Signature: {sig}",
+            sym.kind, sym.name,
+        );
 
         // ── Orphan Tracker ────────────────────────────────────────────────
         // Tag symbols that contain incomplete stubs or live in test/mock files.
@@ -414,7 +416,7 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
         }
         let tags = tag_set.join(",");
 
-        nodes.push(CodeNode {
+        nodes.push(CodeIndexNode {
             id: make_id(project_path, &rel, &sym.name),
             project_path: project_path.to_string(),
             file_path: rel.clone(),
@@ -422,14 +424,81 @@ fn process_file(db: &LanceDb, project_path: &str, file_path: &str) {
             kind: sym.kind.clone(),
             content_hash: sym_hash,
             tags,
-            vector: vec,
+            embed_text,
         });
     }
 
-    match upsert_code_nodes(db, &nodes) {
+    match upsert_code_nodes(nodes) {
         Ok(_) => tracing::debug!("[indexer] Indexed {} symbol(s) in {rel}", symbols.len(),),
         Err(e) => tracing::warn!("[indexer] upsert failed for {rel}: {e}"),
     }
+}
+
+pub fn list_indexed_project_paths() -> Result<Vec<String>, String> {
+    run_async(async move {
+        let mut client = storage_client();
+        client
+            .list_indexed_project_paths(ListIndexedProjectPathsRequest {})
+            .await
+            .map(|resp| resp.into_inner().paths)
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn get_content_hash(id: &str) -> Result<Option<String>, String> {
+    run_async(async move {
+        let mut client = storage_client();
+        client
+            .get_code_content_hash(GetCodeContentHashRequest { id: id.to_string() })
+            .await
+            .map(|resp| {
+                let inner = resp.into_inner();
+                if inner.found {
+                    Some(inner.content_hash)
+                } else {
+                    None
+                }
+            })
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn delete_file_nodes(project_path: &str, file_path: &str) -> Result<(), String> {
+    run_async(async move {
+        let mut client = storage_client();
+        client
+            .delete_code_file_index(DeleteCodeFileIndexRequest {
+                project_path: project_path.to_string(),
+                file_path: file_path.to_string(),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn purge_excluded_file_paths(project_path: &str) -> Result<u64, String> {
+    run_async(async move {
+        let mut client = storage_client();
+        client
+            .purge_excluded_code_index(PurgeExcludedCodeIndexRequest {
+                project_path: project_path.to_string(),
+            })
+            .await
+            .map(|resp| resp.into_inner().deleted)
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn upsert_code_nodes(nodes: Vec<CodeIndexNode>) -> Result<(), String> {
+    run_async(async move {
+        let mut client = storage_client();
+        client
+            .upsert_code_index(UpsertCodeIndexRequest { nodes })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

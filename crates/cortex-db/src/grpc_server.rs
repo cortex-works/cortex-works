@@ -39,18 +39,25 @@ pub mod proto {
 }
 
 use proto::{
-    ClearJournalMemoryRequest, ClearJournalMemoryResponse, CountJournalMemoryRequest,
-    CountJournalMemoryResponse, DeleteJournalMemoryByProjectRequest,
+    CodeIndexNode, ClearJournalMemoryRequest, ClearJournalMemoryResponse,
+    CountJournalMemoryRequest,
+    CountJournalMemoryResponse, DeleteCodeFileIndexRequest,
+    DeleteCodeFileIndexResponse,
+    DeleteJournalMemoryByProjectRequest,
     DeleteJournalMemoryByProjectResponse, DeleteJournalMemoryRequest,
     DeleteJournalMemoryResponse, DeleteMemoryRequest, DeleteMemoryResponse,
     DeleteRuleRequest, DeleteRuleResponse, EmbedRequest, EmbedResponse,
+    GetCodeContentHashRequest, GetCodeContentHashResponse,
     GetJournalMemoryRequest, GetJournalMemoryResponse, GetMemoryRequest,
     GetMemoryResponse, JournalMemoryEntry, ListAllRequest, ListJournalMemoryRequest,
+    ListIndexedProjectPathsRequest, ListIndexedProjectPathsResponse,
     ListJournalMemoryResponse, ListRulesRequest, ListRulesResponse,
     MemoryHit, RuleEntry, SearchByTagRequest, SearchRequest, SearchResponse,
     StoreJournalRequest, StoreJournalResponse, StoreMemoryRequest, StoreMemoryResponse,
     StoreRuleRequest, StoreRuleResponse, UpdateJournalMemoryRequest,
     UpdateJournalMemoryResponse,
+    PurgeExcludedCodeIndexRequest, PurgeExcludedCodeIndexResponse,
+    UpsertCodeIndexRequest, UpsertCodeIndexResponse,
     cortex_storage_server::{CortexStorage, CortexStorageServer},
 };
 
@@ -341,6 +348,79 @@ impl CortexStorage for CortexStorageService {
         Ok(Response::new(CountJournalMemoryResponse {
             count: count as u64,
         }))
+    }
+
+    async fn upsert_code_index(
+        &self,
+        request: Request<UpsertCodeIndexRequest>,
+    ) -> Result<Response<UpsertCodeIndexResponse>, Status> {
+        let req = request.into_inner();
+        let model = self.model_large.clone();
+
+        let nodes = tokio::task::spawn_blocking(move || {
+            req.nodes
+                .into_iter()
+                .map(|node| grpc_code_node_to_store_node(node, &model))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| Status::internal(format!("upsert_code_index spawn: {e}")))?;
+
+        crate::code_store::upsert_code_nodes(&self.db, &nodes)
+            .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(UpsertCodeIndexResponse {
+            success: true,
+            message: "ok".into(),
+        }))
+    }
+
+    async fn delete_code_file_index(
+        &self,
+        request: Request<DeleteCodeFileIndexRequest>,
+    ) -> Result<Response<DeleteCodeFileIndexResponse>, Status> {
+        let req = request.into_inner();
+        crate::code_store::delete_file_nodes(&self.db, &req.project_path, &req.file_path)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(DeleteCodeFileIndexResponse {
+            success: true,
+            message: "ok".into(),
+        }))
+    }
+
+    async fn get_code_content_hash(
+        &self,
+        request: Request<GetCodeContentHashRequest>,
+    ) -> Result<Response<GetCodeContentHashResponse>, Status> {
+        let id = request.into_inner().id;
+        let content_hash = crate::code_store::get_content_hash(&self.db, &id)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(GetCodeContentHashResponse {
+            found: content_hash.is_some(),
+            content_hash: content_hash.unwrap_or_default(),
+        }))
+    }
+
+    async fn purge_excluded_code_index(
+        &self,
+        request: Request<PurgeExcludedCodeIndexRequest>,
+    ) -> Result<Response<PurgeExcludedCodeIndexResponse>, Status> {
+        let project_path = request.into_inner().project_path;
+        let deleted = crate::code_store::purge_excluded_file_paths(&self.db, &project_path)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(PurgeExcludedCodeIndexResponse {
+            deleted,
+            message: "ok".into(),
+        }))
+    }
+
+    async fn list_indexed_project_paths(
+        &self,
+        _request: Request<ListIndexedProjectPathsRequest>,
+    ) -> Result<Response<ListIndexedProjectPathsResponse>, Status> {
+        let paths = crate::project_store::list_paths(&self.db)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(ListIndexedProjectPathsResponse { paths }))
     }
 
     async fn list_rules(
@@ -654,6 +734,29 @@ fn journal_entry_from_json(data: &str) -> Option<JournalMemoryEntry> {
         timestamp,
         project_path,
     })
+}
+
+fn grpc_code_node_to_store_node(
+    node: CodeIndexNode,
+    model: &StaticModel,
+) -> crate::code_store::CodeNode {
+    let vector = if node.embed_text.trim().is_empty() {
+        vec![0.0_f32; 512]
+    } else {
+        let passage = format!("passage: {}", node.embed_text);
+        model.encode_single(&passage)
+    };
+
+    crate::code_store::CodeNode {
+        id: node.id,
+        project_path: node.project_path,
+        file_path: node.file_path,
+        symbol_name: node.symbol_name,
+        kind: node.kind,
+        content_hash: node.content_hash,
+        tags: node.tags,
+        vector,
+    }
 }
 
 async fn store_entry(db: &LanceDb, key: &str, value: &str, tags: &str, vector: &[f32]) -> Result<()> {

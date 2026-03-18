@@ -47,6 +47,21 @@ service CortexStorage {
     // Return the number of stored journal entries.
     rpc CountJournalMemory (CountJournalMemoryRequest) returns (CountJournalMemoryResponse);
 
+    // Upsert a batch of code index nodes into code_nodes.
+    rpc UpsertCodeIndex (UpsertCodeIndexRequest) returns (UpsertCodeIndexResponse);
+
+    // Delete all code index rows for one file.
+    rpc DeleteCodeFileIndex (DeleteCodeFileIndexRequest) returns (DeleteCodeFileIndexResponse);
+
+    // Fetch the content hash for one indexed symbol/file sentinel row.
+    rpc GetCodeContentHash (GetCodeContentHashRequest) returns (GetCodeContentHashResponse);
+
+    // Purge code index rows under excluded directories for one project.
+    rpc PurgeExcludedCodeIndex (PurgeExcludedCodeIndexRequest) returns (PurgeExcludedCodeIndexResponse);
+
+    // Return all indexed project paths from known_projects.
+    rpc ListIndexedProjectPaths (ListIndexedProjectPathsRequest) returns (ListIndexedProjectPathsResponse);
+
     // Return stored rules from the agent_rules table.
     rpc ListRules (ListRulesRequest) returns (ListRulesResponse);
 
@@ -201,6 +216,60 @@ message CountJournalMemoryRequest {}
 
 message CountJournalMemoryResponse {
     uint64 count = 1;
+}
+
+message CodeIndexNode {
+    string id = 1;
+    string project_path = 2;
+    string file_path = 3;
+    string symbol_name = 4;
+    string kind = 5;
+    string content_hash = 6;
+    string tags = 7;
+    string embed_text = 8;
+}
+
+message UpsertCodeIndexRequest {
+    repeated CodeIndexNode nodes = 1;
+}
+
+message UpsertCodeIndexResponse {
+    bool success = 1;
+    string message = 2;
+}
+
+message DeleteCodeFileIndexRequest {
+    string project_path = 1;
+    string file_path = 2;
+}
+
+message DeleteCodeFileIndexResponse {
+    bool success = 1;
+    string message = 2;
+}
+
+message GetCodeContentHashRequest {
+    string id = 1;
+}
+
+message GetCodeContentHashResponse {
+    bool found = 1;
+    string content_hash = 2;
+}
+
+message PurgeExcludedCodeIndexRequest {
+    string project_path = 1;
+}
+
+message PurgeExcludedCodeIndexResponse {
+    uint64 deleted = 1;
+    string message = 2;
+}
+
+message ListIndexedProjectPathsRequest {}
+
+message ListIndexedProjectPathsResponse {
+    repeated string paths = 1;
 }
 
 message RuleEntry {

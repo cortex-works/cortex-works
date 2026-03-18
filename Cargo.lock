@@ -2427,7 +2427,6 @@ dependencies = [
  "axum 0.8.8",
  "base64 0.22.1",
  "chrono",
- "cortex-db",
  "cortexast",
  "dirs 6.0.0",
  "futures-util",

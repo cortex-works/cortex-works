@@ -271,16 +271,6 @@ pub async fn start_daemon(
         }
     }
 
-    // ── Database initialisation (before watchers) ──────────────────────────
-    // Initialise DB early so bootstrap + watcher startup order is deterministic.
-    let indexer_db = match cortex_db::LanceDb::open_default_sync() {
-        Ok(db) => Some(db),
-        Err(e) => {
-            eprintln!("[cortex_sync] Code indexer unavailable (DB open failed): {e}");
-            None
-        }
-    };
-
     // ── Exclusive port ownership ─────────────────────────────────────────────
     // Always kill any stale process on our port before binding so that
     // `cargo run` / restart never fails with "port in use".
@@ -417,31 +407,22 @@ pub async fn start_daemon(
     });
 
     // ── Background code indexer ──────────────────────────────────────────────
-    // Opens its own LanceDB connection so it never contends with the journal
-    // writer.  Soft-fail: if the DB can't be opened the daemon still works,
-    // just without code-symbol indexing.
-    let indexer_handle: Option<indexer::IndexerHandle> = match indexer_db {
-        Some(idx_db) => {
-            eprintln!("[cortex_sync] Code indexer started.");
-            let handle = indexer::spawn_indexer(idx_db, shutdown_rx.clone());
-            // Trigger an immediate full scan of the discovered workspace
-            // root so the LanceDB `code_nodes` table is populated on first
-            // boot without waiting for individual file-touch events.
-            if found_workspace_marker {
-                let scan_path = cwd.to_string_lossy().to_string();
-                let _ = handle
-                    .tx
-                    .try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
-                eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
-            } else {
-                eprintln!(
-                    "[cortex_sync] Skipping initial full scan (no workspace marker found from cwd={})",
-                    cwd.display()
-                );
-            }
-            Some(handle)
+    let indexer_handle: Option<indexer::IndexerHandle> = {
+        eprintln!("[cortex_sync] Code indexer started.");
+        let handle = indexer::spawn_indexer(shutdown_rx.clone());
+        if found_workspace_marker {
+            let scan_path = cwd.to_string_lossy().to_string();
+            let _ = handle
+                .tx
+                .try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
+            eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
+        } else {
+            eprintln!(
+                "[cortex_sync] Skipping initial full scan (no workspace marker found from cwd={})",
+                cwd.display()
+            );
         }
-        None => None,
+        Some(handle)
     };
 
     // ── OS file-delete watcher (Tombstone Protocol) ──────────────────────────
@@ -449,81 +430,69 @@ pub async fn start_daemon(
     // When a file is removed from disk the ghost code_nodes rows are purged
     // immediately via IndexEvent::FileDeleted — no re-index needed.
     if let Some(ref idx_handle) = indexer_handle {
-        match cortex_db::LanceDb::open_default_sync() {
-            Ok(watcher_db) => {
-                let projects =
-                    cortex_db::project_store::list_paths(&watcher_db).unwrap_or_default();
-                if !projects.is_empty() {
-                    let idx_tx = idx_handle.tx.clone();
-                    let mut watch_rx = shutdown_rx.clone();
-                    tokio::task::spawn_blocking(move || {
-                        use notify::{
-                            Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-                        };
-                        let (ntx, nrx) =
-                            std::sync::mpsc::channel::<notify::Result<notify::Event>>();
-                        let mut watcher = match RecommendedWatcher::new(ntx, Config::default()) {
-                            Ok(w) => w,
-                            Err(e) => {
-                                eprintln!("[cortex_sync] file-delete watcher init failed: {e}");
-                                return;
-                            }
-                        };
-                        for proj in &projects {
-                            let _ =
-                                watcher.watch(std::path::Path::new(proj), RecursiveMode::Recursive);
+        match indexer::list_indexed_project_paths() {
+            Ok(projects) if !projects.is_empty() => {
+                let idx_tx = idx_handle.tx.clone();
+                let mut watch_rx = shutdown_rx.clone();
+                tokio::task::spawn_blocking(move || {
+                    use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+                    let (ntx, nrx) =
+                        std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+                    let mut watcher = match RecommendedWatcher::new(ntx, Config::default()) {
+                        Ok(w) => w,
+                        Err(e) => {
+                            eprintln!("[cortex_sync] file-delete watcher init failed: {e}");
+                            return;
                         }
-                        eprintln!(
-                            "[cortex_sync] File-delete watcher active on {} project(s)",
-                            projects.len()
-                        );
-                        loop {
-                            if *watch_rx.borrow_and_update() {
-                                break;
-                            }
-                            match nrx.recv_timeout(std::time::Duration::from_secs(1)) {
-                                Ok(Ok(event)) => {
-                                    let is_tombstone = matches!(
-                                        event.kind,
-                                        EventKind::Remove(_)
-                                            | EventKind::Modify(notify::event::ModifyKind::Name(_))
-                                    );
-                                    if is_tombstone {
-                                        for path in &event.paths {
-                                            // Skip build artefact dirs — never
-                                            // tombstone anything inside target/,
-                                            // node_modules/, .git/, dist/, etc.
-                                            if indexer::is_hard_excluded_path(path) {
-                                                continue;
-                                            }
-                                            let file_str = path.to_string_lossy().to_string();
-                                            // Map file → owning project by prefix.
-                                            if let Some(proj) = projects
-                                                .iter()
-                                                .find(|p| file_str.starts_with(p.as_str()))
-                                            {
-                                                let _ = idx_tx.try_send(
-                                                    indexer::IndexEvent::FileDeleted {
-                                                        project_path: proj.clone(),
-                                                        file_path: file_str,
-                                                    },
-                                                );
-                                            }
+                    };
+                    for proj in &projects {
+                        let _ = watcher.watch(std::path::Path::new(proj), RecursiveMode::Recursive);
+                    }
+                    eprintln!(
+                        "[cortex_sync] File-delete watcher active on {} project(s)",
+                        projects.len()
+                    );
+                    loop {
+                        if *watch_rx.borrow_and_update() {
+                            break;
+                        }
+                        match nrx.recv_timeout(std::time::Duration::from_secs(1)) {
+                            Ok(Ok(event)) => {
+                                let is_tombstone = matches!(
+                                    event.kind,
+                                    EventKind::Remove(_)
+                                        | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                                );
+                                if is_tombstone {
+                                    for path in &event.paths {
+                                        if indexer::is_hard_excluded_path(path) {
+                                            continue;
+                                        }
+                                        let file_str = path.to_string_lossy().to_string();
+                                        if let Some(proj) = projects
+                                            .iter()
+                                            .find(|p| file_str.starts_with(p.as_str()))
+                                        {
+                                            let _ = idx_tx.try_send(indexer::IndexEvent::FileDeleted {
+                                                project_path: proj.clone(),
+                                                file_path: file_str,
+                                            });
                                         }
                                     }
                                 }
-                                Ok(Err(e)) => {
-                                    tracing::debug!("[cortex_sync] watch event error: {e}");
-                                }
-                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                                Err(_) => break, // channel closed
                             }
+                            Ok(Err(e)) => {
+                                tracing::debug!("[cortex_sync] watch event error: {e}");
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(_) => break,
                         }
-                        tracing::info!("[cortex_sync] File-delete watcher stopped.");
-                    });
-                }
+                    }
+                    tracing::info!("[cortex_sync] File-delete watcher stopped.");
+                });
             }
-            Err(e) => eprintln!("[cortex_sync] File-delete watcher: DB open failed: {e}"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[cortex_sync] File-delete watcher: gRPC query failed: {e}"),
         }
     }
 
