@@ -1,6 +1,7 @@
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
 import BrainPage from "./pages/BrainPage";
+import ChronosPage from "./pages/ChronosPage";
 import TimelinePage from "./pages/TimelinePage";
 import DashboardPage from "./pages/DashboardPage";
 import ByCodebasePage from "./pages/ByCodebasePage";
@@ -31,6 +32,7 @@ export default function App() {
           {/* ── Cortex Memory ───────────────────────────── */}
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/brain" element={<BrainPage />} />
+          <Route path="/chronos" element={<ChronosPage />} />
           <Route path="/timeline" element={<TimelinePage />} />
           <Route path="/topics" element={<TopicsPage />} />
           <Route path="/codebase" element={<ByCodebasePage />} />

@@ -2410,6 +2410,7 @@ dependencies = [
  "cortex-db",
  "cortex_sync",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

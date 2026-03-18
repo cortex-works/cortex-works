@@ -61,7 +61,7 @@ export default function BrainPage() {
           <div>
             <h1 className="text-xl font-semibold tracking-tight">Brain</h1>
             <p className="mt-1 text-[13px] text-zinc-500 max-w-2xl">
-              Search captured engineering memory across intent, decision, tags, files, and project context.
+              Semantic retrieval over captured engineering memory using the journal vector store.
             </p>
           </div>
 
@@ -115,7 +115,7 @@ export default function BrainPage() {
             </h2>
             <p className="mt-1 text-[12px] text-zinc-500">
               {activeQuery
-                ? "Keyword-ranked matches from the journal-backed memory store."
+                ? "Semantic matches from cortex-db journal vectors."
                 : "Most recent journal memories, ready for inspection or deletion."}
             </p>
           </div>

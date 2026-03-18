@@ -78,6 +78,13 @@ const IconAstManager = () => (
     <path d="M8 4.5v3.5L3 10.5M8 8l5 2.5" />
   </svg>
 );
+const IconChronos = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+    strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="M8 4.5V8l2 1.5M3.5 2.8l1.4 1.1M12.5 2.8l-1.4 1.1" />
+  </svg>
+);
 const IconCodebaseSync = () => (
   <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
     strokeLinecap="round" strokeLinejoin="round">
@@ -357,6 +364,7 @@ export default function Sidebar() {
         <Section label="AST Orchestration">
           <NavItem to="/ast/overview" icon={<IconAstOverview />} label="Overview" />
           <NavItem to="/ast/manager" icon={<IconAstManager />} label="AST Manager" />
+          <NavItem to="/chronos" icon={<IconChronos />} label="Time Machine" />
           <NavItem to="/ast/codebase-sync" icon={<IconCodebaseSync />} label="Codebase Sync" />
           <NavItem to="/ast/rules" icon={<IconRules />} label="Rules Engine" />
           <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" />

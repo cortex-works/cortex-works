@@ -52,7 +52,8 @@ use proto::{
     GetMemoryResponse, JournalMemoryEntry, ListAllRequest, ListJournalMemoryRequest,
     ListIndexedProjectPathsRequest, ListIndexedProjectPathsResponse,
     ListJournalMemoryResponse, ListRulesRequest, ListRulesResponse,
-    MemoryHit, RuleEntry, SearchByTagRequest, SearchRequest, SearchResponse,
+    MemoryHit, RuleEntry, SearchByTagRequest, SearchJournalRequest,
+    SearchJournalResponse, SearchRequest, SearchResponse,
     StoreJournalRequest, StoreJournalResponse, StoreMemoryRequest, StoreMemoryResponse,
     StoreRuleRequest, StoreRuleResponse, UpdateJournalMemoryRequest,
     UpdateJournalMemoryResponse,
@@ -348,6 +349,38 @@ impl CortexStorage for CortexStorageService {
         Ok(Response::new(CountJournalMemoryResponse {
             count: count as u64,
         }))
+    }
+
+    async fn semantic_search_journal(
+        &self,
+        request: Request<SearchJournalRequest>,
+    ) -> Result<Response<SearchJournalResponse>, Status> {
+        let req = request.into_inner();
+        let query = req.query.trim().to_string();
+        if query.is_empty() {
+            return Ok(Response::new(SearchJournalResponse { entries: Vec::new() }));
+        }
+
+        let model = self.model_large.clone();
+        let top_k = (req.top_k as usize).max(1);
+        let threshold = if req.distance_threshold == 0.0 {
+            1.5_f32
+        } else {
+            req.distance_threshold
+        };
+
+        let query_vec = tokio::task::spawn_blocking(move || {
+            let prefixed = format!("query: {query}");
+            model.encode_single(&prefixed)
+        })
+        .await
+        .map_err(|e| Status::internal(format!("journal query embed spawn: {e}")))?;
+
+        let entries = semantic_search_journal_impl(&self.db, &query_vec, top_k, threshold)
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(SearchJournalResponse { entries }))
     }
 
     async fn upsert_code_index(
@@ -865,6 +898,46 @@ async fn semantic_search_impl(
         }
     }
     Ok(hits)
+}
+
+async fn semantic_search_journal_impl(
+    db: &LanceDb,
+    query_vec: &[f32],
+    top_k: usize,
+    threshold: f32,
+) -> Result<Vec<JournalMemoryEntry>> {
+    let table = db.conn().open_table("memory_entries").execute().await?;
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .nearest_to(query_vec)?
+        .limit(top_k * 4)
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    let mut entries = Vec::new();
+    'outer: for batch in &batches {
+        for row in 0..batch.num_rows() {
+            let distance = read_f32(batch, "_distance", row);
+            if distance > threshold {
+                continue;
+            }
+
+            entries.push(JournalMemoryEntry {
+                id: read_str(batch, "id", row),
+                data_json: read_str(batch, "data", row),
+                timestamp: read_str(batch, "ts", row),
+                project_path: read_str(batch, "project_path", row),
+            });
+
+            if entries.len() >= top_k {
+                break 'outer;
+            }
+        }
+    }
+
+    Ok(entries)
 }
 
 // ── Arrow serialisation helpers ───────────────────────────────────────────────

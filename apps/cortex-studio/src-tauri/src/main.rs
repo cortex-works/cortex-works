@@ -23,6 +23,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use cortex_sync::schema::SourceIde;
+use rusqlite::{Connection, params};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -81,6 +82,16 @@ pub struct FrontendEntry {
     pub os_user: String,
     pub agent_model: Option<String>,
     pub is_manual: bool,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct ChronosCheckpointPayload {
+    pub id: String,
+    pub namespace: String,
+    pub tag: String,
+    pub file_path: String,
+    pub symbol_name: String,
+    pub created_at: String,
 }
 
 const CORTEX_SYNC_API_BASE: &str = "http://127.0.0.1:47474";
@@ -290,6 +301,10 @@ fn memory_journal_path() -> PathBuf {
     cortexast_dir().join("global_memory.jsonl")
 }
 
+fn chronos_db_path() -> PathBuf {
+    cortex_data_dir().join("cortex_ast.db")
+}
+
 fn topics_journal_path() -> PathBuf {
     cortexast_dir().join("global_topics.jsonl")
 }
@@ -369,6 +384,24 @@ fn backup_existing_path(target: &Path, backup_root: &Path, label: &str) -> Resul
 fn write_string_file(path: &Path, content: &str) -> Result<(), String> {
     ensure_parent_dir(path)?;
     fs::write(path, content).map_err(|e| e.to_string())
+}
+
+fn sqlite_value_to_string(row: &rusqlite::Row<'_>, index: usize) -> Result<String, rusqlite::Error> {
+    use rusqlite::types::ValueRef;
+
+    match row.get_ref(index)? {
+        ValueRef::Null => Ok(String::new()),
+        ValueRef::Integer(value) => Ok(value.to_string()),
+        ValueRef::Real(value) => Ok(value.to_string()),
+        ValueRef::Text(value) => Ok(String::from_utf8_lossy(value).into_owned()),
+        ValueRef::Blob(value) => Ok(format!(
+            "0x{}",
+            value
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )),
+    }
 }
 
 fn load_memory_entries() -> Vec<cortex_sync::schema::MemoryEntry> {
@@ -726,6 +759,71 @@ fn delete_memory_entry(id: String) -> Result<bool, String> {
         .call()
         .map(|_| true)
         .map_err(|err| format!("Failed to delete memory entry: {err}"))
+}
+
+#[tauri::command]
+fn get_chronos_checkpoints(namespace: Option<String>) -> Result<Vec<ChronosCheckpointPayload>, String> {
+    let db_path = chronos_db_path();
+    if !db_path.exists() {
+        return Err(format!("Chronos DB not found at {}", db_path.display()));
+    }
+
+    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open Chronos DB: {e}"))?;
+    let query_all = "
+        SELECT id, namespace, tag, file_path, symbol_name, created_at
+        FROM checkpoints
+        ORDER BY tag DESC, created_at DESC
+    ";
+    let query_ns = "
+        SELECT id, namespace, tag, file_path, symbol_name, created_at
+        FROM checkpoints
+        WHERE namespace = ?1
+        ORDER BY tag DESC, created_at DESC
+    ";
+
+    let trimmed = namespace.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let mut rows = if let Some(value) = trimmed {
+        let mut stmt = conn
+            .prepare(query_ns)
+            .map_err(|e| format!("Failed to prepare checkpoints query: {e}"))?;
+        let mapped = stmt
+            .query_map(params![value], |row| {
+                Ok(ChronosCheckpointPayload {
+                    id: sqlite_value_to_string(row, 0)?,
+                    namespace: sqlite_value_to_string(row, 1)?,
+                    tag: sqlite_value_to_string(row, 2)?,
+                    file_path: sqlite_value_to_string(row, 3)?,
+                    symbol_name: sqlite_value_to_string(row, 4)?,
+                    created_at: sqlite_value_to_string(row, 5)?,
+                })
+            })
+            .map_err(|e| format!("Failed to query checkpoints: {e}"))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Failed to decode checkpoints: {e}"))?
+    } else {
+        let mut stmt = conn
+            .prepare(query_all)
+            .map_err(|e| format!("Failed to prepare checkpoints query: {e}"))?;
+        let mapped = stmt
+            .query_map([], |row| {
+                Ok(ChronosCheckpointPayload {
+                    id: sqlite_value_to_string(row, 0)?,
+                    namespace: sqlite_value_to_string(row, 1)?,
+                    tag: sqlite_value_to_string(row, 2)?,
+                    file_path: sqlite_value_to_string(row, 3)?,
+                    symbol_name: sqlite_value_to_string(row, 4)?,
+                    created_at: sqlite_value_to_string(row, 5)?,
+                })
+            })
+            .map_err(|e| format!("Failed to query checkpoints: {e}"))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Failed to decode checkpoints: {e}"))?
+    };
+
+    rows.shrink_to_fit();
+    Ok(rows)
 }
 
 /// Retrieve generic chat topics from global_topics.jsonl
@@ -1918,6 +2016,7 @@ fn main() {
             get_memories,
             get_memory_entries,
             delete_memory_entry,
+            get_chronos_checkpoints,
             get_topics,
             is_syncing,
             full_sync_codebase,

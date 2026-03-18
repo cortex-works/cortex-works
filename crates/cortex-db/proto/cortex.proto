@@ -47,6 +47,9 @@ service CortexStorage {
     // Return the number of stored journal entries.
     rpc CountJournalMemory (CountJournalMemoryRequest) returns (CountJournalMemoryResponse);
 
+    // Semantic nearest-neighbour search over stored journal entries.
+    rpc SemanticSearchJournal (SearchJournalRequest) returns (SearchJournalResponse);
+
     // Upsert a batch of code index nodes into code_nodes.
     rpc UpsertCodeIndex (UpsertCodeIndexRequest) returns (UpsertCodeIndexResponse);
 
@@ -216,6 +219,16 @@ message CountJournalMemoryRequest {}
 
 message CountJournalMemoryResponse {
     uint64 count = 1;
+}
+
+message SearchJournalRequest {
+    string query = 1;
+    uint32 top_k = 2;
+    float distance_threshold = 3;
+}
+
+message SearchJournalResponse {
+    repeated JournalMemoryEntry entries = 1;
 }
 
 message CodeIndexNode {

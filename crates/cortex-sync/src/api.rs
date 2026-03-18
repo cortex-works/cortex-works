@@ -50,7 +50,7 @@ use crate::storage_client::client as storage_client;
 use crate::storage_client::proto::{
     ClearJournalMemoryRequest, CountJournalMemoryRequest, DeleteJournalMemoryByProjectRequest,
     DeleteJournalMemoryRequest, GetJournalMemoryRequest, ListJournalMemoryRequest,
-    UpdateJournalMemoryRequest,
+    SearchJournalRequest, UpdateJournalMemoryRequest,
 };
 use crate::writer::JournalWriter;
 
@@ -445,40 +445,29 @@ async fn handle_memory_search(
     State(state): State<AppState>,
     Query(query): Query<MemorySearchQuery>,
 ) -> impl IntoResponse {
-    const DEFAULT_LIMIT: usize = 100;
-    const MAX_LIMIT: usize = 200;
-
     let _ = state;
-    let limit = query
-        .limit
-        .map(|value| value.clamp(1, MAX_LIMIT as u32) as usize)
-        .unwrap_or(DEFAULT_LIMIT);
-    let needle = query.q.unwrap_or_default().trim().to_ascii_lowercase();
-
-    let rows = list_journal_memory_json(MAX_LIMIT as u32)
-        .await
-        .unwrap_or_default();
-
-    let mut matches: Vec<(i32, DateTime<Utc>, serde_json::Value)> = rows
-        .into_iter()
-        .filter_map(|line| serde_json::from_str::<MemoryEntry>(&line).ok())
-        .filter_map(|entry| {
-            let score = score_memory_search(&entry, &needle);
-            if score <= 0 {
-                return None;
-            }
-
-            Some((score, entry.timestamp, entry_to_frontend_json(&entry)))
-        })
-        .collect();
-
-    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let limit = query.limit.map(|value| value.clamp(1, 100)).unwrap_or(25);
+    let needle = query.q.unwrap_or_default();
+    if needle.trim().is_empty() {
+        return Json(
+            list_journal_memory_json(limit)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|line| serde_json::from_str::<MemoryEntry>(&line).ok())
+                .map(|entry| entry_to_frontend_json(&entry))
+                .collect::<Vec<_>>(),
+        )
+        .into_response();
+    }
 
     Json(
-        matches
+        semantic_search_journal_json(needle.trim(), limit)
+            .await
+            .unwrap_or_default()
             .into_iter()
-            .take(limit)
-            .map(|(_, _, value)| value)
+            .filter_map(|line| serde_json::from_str::<MemoryEntry>(&line).ok())
+            .map(|entry| entry_to_frontend_json(&entry))
             .collect::<Vec<_>>(),
     )
     .into_response()
@@ -573,43 +562,6 @@ fn dedupe_strings(values: Vec<String>) -> Vec<String> {
         }
     }
     out
-}
-
-fn score_memory_search(entry: &MemoryEntry, needle: &str) -> i32 {
-    if needle.is_empty() {
-        return 1;
-    }
-
-    let mut score = 0;
-    score += weighted_substring_score(&entry.intent, needle, 12);
-    score += weighted_substring_score(&entry.decision, needle, 8);
-    score += weighted_substring_score(&entry.project_path, needle, 6);
-    score += weighted_substring_score(&entry.machine_name, needle, 2);
-    score += weighted_substring_score(&entry.os_user, needle, 2);
-    score += entry
-        .agent_model
-        .as_deref()
-        .map(|value| weighted_substring_score(value, needle, 3))
-        .unwrap_or(0);
-    score += entry
-        .tags
-        .iter()
-        .map(|tag| weighted_substring_score(tag, needle, 5))
-        .sum::<i32>();
-    score += entry
-        .files_touched
-        .iter()
-        .map(|path| weighted_substring_score(path, needle, 4))
-        .sum::<i32>();
-    score
-}
-
-fn weighted_substring_score(haystack: &str, needle: &str, weight: i32) -> i32 {
-    if haystack.to_ascii_lowercase().contains(needle) {
-        weight
-    } else {
-        0
-    }
 }
 
 fn upsert_chat_history(items: &mut Vec<ChatHistoryEntry>, item: ChatHistoryEntry) {
@@ -2346,6 +2298,25 @@ async fn list_journal_memory_json(limit: u32) -> Result<Vec<String>, String> {
         .list_journal_memory(ListJournalMemoryRequest {
             limit,
             project_path: String::new(),
+        })
+        .await
+        .map(|resp| {
+            resp.into_inner()
+                .entries
+                .into_iter()
+                .map(|entry| entry.data_json)
+                .collect()
+        })
+        .map_err(|e| e.to_string())
+}
+
+async fn semantic_search_journal_json(query: &str, limit: u32) -> Result<Vec<String>, String> {
+    let mut client = storage_client();
+    client
+        .semantic_search_journal(SearchJournalRequest {
+            query: query.to_string(),
+            top_k: limit,
+            distance_threshold: 1.5,
         })
         .await
         .map(|resp| {
