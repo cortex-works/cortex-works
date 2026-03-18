@@ -17,6 +17,93 @@ fn act_handler(
     cortex_act::act::dispatch::execute_single(name, args, workspace_roots, workspace_names)
 }
 
+/// Restore symbols from a named chronos auto-snapshot tag.
+///
+/// For each `CheckpointRecord` whose `tag` matches the requested tag, calls
+/// `cortex_act_edit_ast` with `action=replace` and the stored code, effectively
+/// reverting every symbol that was modified in that editing session.
+fn chronos_rollback_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    let tag = args
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "'tag' is required (e.g. 'auto-pre-edit-1234567890')".to_string())?;
+    let namespace = args
+        .get("namespace")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let repo_root = workspace_roots.first().ok_or_else(|| {
+        "No workspace root known; pass 'repoPath' to establish the workspace.".to_string()
+    })?;
+
+    let cfg = cortexast::config::load_config(repo_root);
+    let records =
+        cortexast::chronos::load_checkpoints_for_rollback(repo_root, &cfg, namespace, tag);
+
+    if records.is_empty() {
+        return Ok(format!(
+            "No checkpoints found for tag `{tag}` in namespace `{}`.\n\
+             Tip: run cortex_chronos(action=list_checkpoints, namespace={}) to see available tags.",
+            namespace.unwrap_or("auto"),
+            namespace.unwrap_or("auto"),
+        ));
+    }
+
+    let mut restored: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+
+    for rec in &records {
+        if dry_run {
+            restored.push(format!("[dry-run] would restore `{}` in `{}`", rec.symbol, rec.path));
+            continue;
+        }
+        let edit_args = json!({
+            "file": rec.path,
+            "edits": [{ "target": rec.symbol, "action": "replace", "code": rec.code }]
+        });
+        match cortex_act::act::dispatch::execute_single(
+            "cortex_act_edit_ast",
+            &edit_args,
+            workspace_roots,
+            workspace_names,
+        ) {
+            Ok(_) => restored.push(format!("✅ `{}` in `{}`", rec.symbol, rec.path)),
+            Err(e) => failed.push(format!("❌ `{}` in `{}`: {e}", rec.symbol, rec.path)),
+        }
+    }
+
+    let mut out = format!(
+        "Rollback from tag `{tag}` (namespace `{}`):\n",
+        namespace.unwrap_or("auto")
+    );
+    if !restored.is_empty() {
+        out.push_str(&format!("\nRestored ({}):\n", restored.len()));
+        for line in &restored {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    if !failed.is_empty() {
+        out.push_str(&format!("\nFailed ({}):\n", failed.len()));
+        for line in &failed {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    if failed.is_empty() && !dry_run {
+        out.push_str("\nAll symbols restored successfully.");
+    }
+    Ok(out)
+}
+
 /// Return all cortex-act tool registry entries (schema + handler + gate flags).
 ///
 /// Replaces the old fragmented `pub const TOOL_NAMES` + `pub fn tools()` split.
@@ -42,6 +129,8 @@ pub fn register_tools() -> Vec<CortexTool> {
         // Phase 27: Structured Data Engine (read-only queries, not mutations)
         // Phase 31: Legacy Whisperer
         "cortex_act_bulk_scaffold",
+        // Phase 53: Chronos rollback
+        "cortex_chronos_rollback",
     ];
 
     act_schemas()
@@ -51,7 +140,13 @@ pub fn register_tools() -> Vec<CortexTool> {
             CortexTool {
                 is_rules_reader: name == "cortex_memory_retriever",
                 is_mutation: MUTATION_TOOLS.contains(&name.as_str()),
-                handler: ToolHandler::Sync(act_handler),
+                // cortex_chronos_rollback is an in-process handler; every other
+                // act tool is dispatched through cortex_act::execute_single.
+                handler: if name == "cortex_chronos_rollback" {
+                    ToolHandler::Sync(chronos_rollback_handler)
+                } else {
+                    ToolHandler::Sync(act_handler)
+                },
                 schema,
                 name,
             }
@@ -708,6 +803,31 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                     }
                 },
                 "required": ["file_path", "language", "models"]
+            }
+        }),
+        // ── Chronos Rollback (Phase 53) ────────────────────────────────────
+        json!({
+            "name": "cortex_chronos_rollback",
+            "description": "Restore symbols to their pre-edit state using an auto-snapshot tag. Before every cortex_act_edit_ast call, a snapshot is saved under namespace 'auto' with a tag like 'auto-pre-edit-<timestamp>'. Pass that tag here to revert all symbols touched in that editing session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tag": {
+                        "type": "string",
+                        "description": "The snapshot tag to restore from (e.g. 'auto-pre-edit-1234567890'). Use cortex_chronos(action=list_checkpoints, namespace=auto) to enumerate available tags."
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Checkpoint namespace (default: 'auto', where auto-snapshots are stored).",
+                        "default": "auto"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "If true, list what would be restored without writing any files.",
+                        "default": false
+                    }
+                },
+                "required": ["tag"]
             }
         }),    ]
 }

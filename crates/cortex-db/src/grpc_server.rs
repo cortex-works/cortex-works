@@ -207,7 +207,7 @@ impl CortexStorage for CortexStorageService {
         let key = request.into_inner().key;
         match delete_entry(&self.db, &key).await {
             Ok(existed) => Ok(Response::new(DeleteMemoryResponse { existed, ok: true })),
-            Err(e) => Ok(Response::new(DeleteMemoryResponse {
+            Err(_e) => Ok(Response::new(DeleteMemoryResponse {
                 existed: false,
                 ok: false,
             })),

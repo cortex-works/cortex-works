@@ -646,3 +646,23 @@ pub fn compare_symbol(
 
     Ok(out)
 }
+
+/// Return all checkpoint records whose `tag` matches `semantic_tag`, searching
+/// the given namespace (defaults to `"auto"` which is where auto-snapshots land).
+///
+/// Used by `cortex_chronos_rollback` in `cortex-mcp` to locate the records it
+/// needs to restore.  The records are returned newest-first.
+pub fn load_checkpoints_for_rollback(
+    repo_root: &Path,
+    cfg: &Config,
+    namespace: Option<&str>,
+    semantic_tag: &str,
+) -> Vec<CheckpointRecord> {
+    let ns = namespace.unwrap_or("auto").trim();
+    let ns = if ns.is_empty() { "auto" } else { ns };
+    let dir = checkpoints_dir(repo_root, cfg, ns);
+    load_all(&dir)
+        .into_iter()
+        .filter(|r| r.tag == semantic_tag)
+        .collect()
+}

@@ -369,6 +369,75 @@ fn maybe_ingest_memory(name: &str, args: &Value, result: &Result<String, String>
     });
 }
 
+// ─── Auto-Snapshot before cortex_act_edit_ast (Phase 53) ────────────────────
+
+/// Take a pre-edit snapshot of every symbol that `cortex_act_edit_ast` is about
+/// to modify.
+///
+/// Snapshots land in the `auto` namespace with a tag of
+/// `auto-pre-edit-<unix_ms>` so they are easy to find with
+/// `cortex_chronos(action=list_checkpoints, namespace=auto)`.
+///
+/// Non-fatal: failures are logged as warnings and never block the actual edit.
+fn maybe_auto_snapshot(name: &str, args: &Value, workspace_roots: &[PathBuf]) {
+    if name != "cortex_act_edit_ast" {
+        return;
+    }
+    let file = match args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        Some(f) => f.to_string(),
+        None => return,
+    };
+    let edits = match args.get("edits").and_then(|v| v.as_array()) {
+        Some(a) => a.clone(),
+        None => return,
+    };
+    let targets: Vec<String> = edits
+        .iter()
+        .filter_map(|e| e.get("target").and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let repo_root = match workspace_roots.first() {
+        Some(r) => r.clone(),
+        None => return,
+    };
+    let cfg = cortexast::config::load_config(&repo_root);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let tag = format!("auto-pre-edit-{ts}");
+    for target in &targets {
+        match cortexast::chronos::checkpoint_symbol(
+            &repo_root,
+            workspace_roots,
+            &cfg,
+            &file,
+            target,
+            &tag,
+            Some("auto"),
+        ) {
+            Ok(_) => tracing::debug!(
+                target: "cortex_chronos",
+                file = %file,
+                symbol = %target,
+                tag = %tag,
+                "Auto-snapshot saved before edit"
+            ),
+            Err(e) => tracing::warn!(
+                target: "cortex_chronos",
+                file = %file,
+                symbol = %target,
+                error = %e,
+                "Auto-snapshot failed (non-fatal)"
+            ),
+        }
+    }
+}
+
 /// Fire-and-forget mirror broadcast.
 ///
 /// If a mirror link is registered for the file being mutated, spawns a
@@ -460,6 +529,9 @@ pub fn execute_tool(
     if let Some(tool) = registry.get(name) {
         let _mutation_gate_metadata = tool.is_mutation;
 
+        // ── Pre-edit auto-snapshot (Phase 53) ─────────────────────────────
+        maybe_auto_snapshot(name, args, ast_state.workspace_roots());
+
         // ── Dispatch ──────────────────────────────────────────────────────
         let result = match &tool.handler {
             ToolHandler::Sync(f) => f(
@@ -484,6 +556,8 @@ pub fn execute_tool(
 
     // ── AST tool fallthrough ──────────────────────────────────────────────
     // Any name not in the registry is forwarded to cortex-ast.
+    // ── Pre-edit auto-snapshot (Phase 53, AST fallthrough path) ──────────
+    maybe_auto_snapshot(name, args, ast_state.workspace_roots());
     let result = ast_execute(ast_state, name, args);
 
     // cortex_get_rules is AST-native and also unlocks the mutation gate.
