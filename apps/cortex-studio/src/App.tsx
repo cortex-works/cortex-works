@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
 import BrainPage from "./pages/BrainPage";
@@ -22,7 +23,36 @@ import ProjectMapPage from "./pages/ProjectMapPage";
 import CodeIndexPage from "./pages/CodeIndexPage";
 import FleetPage from "./pages/FleetPage";
 
+type CortexSyncEventDetail = {
+  type: string;
+  [key: string]: unknown;
+};
+
 export default function App() {
+  useEffect(() => {
+    const source = new EventSource("http://127.0.0.1:47474/api/events");
+
+    const forwardEvent = (event: MessageEvent<string>) => {
+      try {
+        const detail = JSON.parse(event.data) as CortexSyncEventDetail;
+        window.dispatchEvent(new CustomEvent<CortexSyncEventDetail>("cortex-sync-event", { detail }));
+      } catch {
+        // Ignore malformed SSE payloads so the UI stream stays resilient.
+      }
+    };
+
+    source.addEventListener("MemoryUpdated", forwardEvent);
+    source.addEventListener("RuleUpdated", forwardEvent);
+    source.addEventListener("ChronosCheckpointCreated", forwardEvent);
+    source.addEventListener("ChatHistoryUpdated", forwardEvent);
+    source.addEventListener("QueueUpdated", forwardEvent);
+    source.addEventListener("TopicUpdated", forwardEvent);
+
+    return () => {
+      source.close();
+    };
+  }, []);
+
   return (
     <HashRouter>
       <Routes>

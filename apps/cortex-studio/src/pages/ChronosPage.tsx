@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+type CortexSyncEventDetail = {
+  type: string;
+  tag?: string | null;
+  namespace?: string | null;
+};
+
 interface ChronosCheckpoint {
   id: string;
   namespace: string;
@@ -53,6 +59,21 @@ export default function ChronosPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedTag, setCopiedTag] = useState<string | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  useEffect(() => {
+    const onSyncEvent = (event: Event) => {
+      const detail = (event as CustomEvent<CortexSyncEventDetail>).detail;
+      if (detail?.type === "chronos_checkpoint_created") {
+        setRefreshNonce((current) => current + 1);
+      }
+    };
+
+    window.addEventListener("cortex-sync-event", onSyncEvent as EventListener);
+    return () => {
+      window.removeEventListener("cortex-sync-event", onSyncEvent as EventListener);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,7 +104,7 @@ export default function ChronosPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeNamespace]);
+  }, [activeNamespace, refreshNonce]);
 
   const groups = useMemo(() => {
     const map = new Map<string, ChronosCheckpoint[]>();

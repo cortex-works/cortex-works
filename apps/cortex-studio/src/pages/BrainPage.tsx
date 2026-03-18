@@ -3,12 +3,34 @@ import { invoke } from "@tauri-apps/api/core";
 import MemoryCard from "../components/MemoryCard";
 import { MemoryEntry } from "../types/memory";
 
+type CortexSyncEventDetail = {
+  type: string;
+  action?: string;
+  id?: string | null;
+  project_path?: string | null;
+};
+
 export default function BrainPage() {
   const [entries, setEntries] = useState<MemoryEntry[]>([]);
   const [queryInput, setQueryInput] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  useEffect(() => {
+    const onSyncEvent = (event: Event) => {
+      const detail = (event as CustomEvent<CortexSyncEventDetail>).detail;
+      if (detail?.type === "memory_updated") {
+        setRefreshNonce((current) => current + 1);
+      }
+    };
+
+    window.addEventListener("cortex-sync-event", onSyncEvent as EventListener);
+    return () => {
+      window.removeEventListener("cortex-sync-event", onSyncEvent as EventListener);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -39,7 +61,7 @@ export default function BrainPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeQuery]);
+  }, [activeQuery, refreshNonce]);
 
   async function handleDelete(id: string) {
     await invoke<boolean>("delete_memory_entry", { id });

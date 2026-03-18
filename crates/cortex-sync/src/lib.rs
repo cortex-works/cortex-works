@@ -23,6 +23,7 @@ pub mod adapters;
 pub mod api;
 pub mod bootstrapper;
 pub mod config;
+pub mod events;
 pub mod full_sync;
 pub mod indexer;
 pub mod platform;

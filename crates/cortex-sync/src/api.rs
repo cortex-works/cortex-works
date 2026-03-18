@@ -4,6 +4,7 @@
 //! - `GET /`                    — Single-page timeline dashboard (HTML inlined at compile time)
 //! - `GET /api/memory`          — Last 200 JSONL entries as a JSON array (vector field stripped)
 //! - `GET /api/memory/stream`   — SSE stream of newly written entries (zero-latency push)
+//! - `GET /api/events`          — Global SSE stream of reactive UI events for Studio/extensions
 //! - `GET /api/status`          — JSON: `{paused, entry_count, journal_path}`
 //! - `POST /api/pause`          — Toggle the watcher pause flag; returns `{paused}`
 //! - `POST /api/remember`       — Append a new memory entry (called by the `cortex_remember` MCP tool)
@@ -43,6 +44,7 @@ use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::bootstrapper;
+use crate::events::{self, SyncEvent};
 use crate::rules_compiler;
 use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicEntry, TopicMessage};
 use crate::settings_sync;
@@ -502,6 +504,27 @@ async fn handle_memory_stream(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// `GET /api/events` — global reactive event stream for UI clients.
+async fn handle_events() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = events::subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(sync_event) => {
+                    let json = serde_json::to_string(&sync_event).unwrap_or_else(|_| "{}".to_string());
+                    let event = Event::default()
+                        .event(sync_event.event_name())
+                        .data(json);
+                    return Some((Ok::<Event, Infallible>(event), rx));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
 /// `GET /api/status` — Return current daemon status.
 async fn handle_status(State(state): State<AppState>) -> Json<StatusResponse> {
     let entry_count = count_entries().await;
@@ -605,7 +628,14 @@ fn save_history_memory_entry(
 
     match state.writer.lock() {
         Ok(mut w) => match w.write_entry(&entry) {
-            Ok(_) => Ok::<String, String>(format!("{}", entry.id)),
+            Ok(_) => {
+                events::publish(SyncEvent::MemoryUpdated {
+                    action: if is_manual { "manual_created" } else { "created" }.to_string(),
+                    id: Some(entry.id.to_string()),
+                    project_path: Some(entry.project_path.clone()),
+                });
+                Ok::<String, String>(format!("{}", entry.id))
+            }
             Err(e) => Err(format!("write_entry failed: {e}")),
         },
         Err(_) => Err("writer mutex poisoned".to_string()),
@@ -651,7 +681,14 @@ async fn handle_delete_memory(
     match delete_journal_memory(&id).await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, format!("entry {id} not found")).into_response(),
-        Ok(true) => Json(serde_json::json!({"ok": true, "deleted": id})).into_response(),
+        Ok(true) => {
+            events::publish(SyncEvent::MemoryUpdated {
+                action: "deleted".to_string(),
+                id: Some(id.clone()),
+                project_path: None,
+            });
+            Json(serde_json::json!({"ok": true, "deleted": id})).into_response()
+        }
     }
 }
 
@@ -689,7 +726,18 @@ async fn handle_edit_memory(
     };
     match update_journal_memory(&id, &new_json).await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
-        Ok(_) => Json(serde_json::json!({"ok": true, "updated": id})).into_response(),
+        Ok(_) => {
+            let project_path = v
+                .get("project_path")
+                .and_then(|value| value.as_str())
+                .map(|value| value.to_string());
+            events::publish(SyncEvent::MemoryUpdated {
+                action: "updated".to_string(),
+                id: Some(id.clone()),
+                project_path,
+            });
+            Json(serde_json::json!({"ok": true, "updated": id})).into_response()
+        }
     }
 }
 
@@ -772,6 +820,11 @@ async fn handle_purge_codebase(
     match delete_journal_memory_by_project(&path).await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
         Ok(deleted) => {
+            events::publish(SyncEvent::MemoryUpdated {
+                action: "project_purged".to_string(),
+                id: None,
+                project_path: Some(path.clone()),
+            });
             Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response()
         }
     }
@@ -836,11 +889,16 @@ async fn handle_compile_rules(Json(payload): Json<CompileRulesPayload>) -> impl 
     }
 
     match rules_compiler::write_rules_file(path, &payload.ide, &content) {
-        Ok(_) => Json(serde_json::json!({
-            "ok": true,
-            "msg": format!("Successfully compiled {} rules for {}", mode, payload.ide)
-        }))
-        .into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::RuleUpdated {
+                scope: format!("compiled:{}", payload.ide),
+            });
+            Json(serde_json::json!({
+                "ok": true,
+                "msg": format!("Successfully compiled {} rules for {}", mode, payload.ide)
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to write rules: {e}"),
@@ -859,7 +917,12 @@ async fn handle_set_rules_bootstrap_settings(
     Json(payload): Json<bootstrapper::RulesBootstrapSettings>,
 ) -> impl IntoResponse {
     match bootstrapper::write_settings(&payload) {
-        Ok(_) => Json(serde_json::json!({ "ok": true, "settings": payload })).into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::RuleUpdated {
+                scope: "bootstrap_settings".to_string(),
+            });
+            Json(serde_json::json!({ "ok": true, "settings": payload })).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to save bootstrap settings: {e}"),
@@ -877,7 +940,14 @@ async fn handle_format_journal(State(state): State<AppState>) -> impl IntoRespon
     let _ = state;
     match clear_journal_memory().await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(()) => {
+            events::publish(SyncEvent::MemoryUpdated {
+                action: "cleared".to_string(),
+                id: None,
+                project_path: None,
+            });
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
     }
 }
 
@@ -972,6 +1042,10 @@ async fn handle_sync_topic(
         )
             .into_response();
     }
+
+    events::publish(SyncEvent::TopicUpdated {
+        id: entry.id.to_string(),
+    });
 
     (
         StatusCode::OK,
@@ -1185,7 +1259,12 @@ async fn handle_set_inference_settings(
     }
     match serde_json::to_string_pretty(&payload) {
         Ok(json) => match std::fs::write(&path, json) {
-            Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+            Ok(_) => {
+                events::publish(SyncEvent::RuleUpdated {
+                    scope: "inference_settings".to_string(),
+                });
+                (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+            }
             Err(e) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "ok": false, "error": format!("{e}") })),
@@ -1939,13 +2018,20 @@ async fn handle_get_chat_history(Query(q): Query<ChatHistoryQuery>) -> impl Into
 /// `POST /api/chat/history` — Save a new chat history entry.
 async fn handle_add_chat_history(Json(item): Json<ChatHistoryEntry>) -> impl IntoResponse {
     let mut items = load_chat_history();
+    let history_id = item.id.clone();
     upsert_chat_history(&mut items, item);
     // Retain last 500 entries to keep file small
     if items.len() > 500 {
         items.drain(..items.len() - 500);
     }
     match save_chat_history(&items) {
-        Ok(_) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::ChatHistoryUpdated {
+                action: "upserted".to_string(),
+                id: Some(history_id),
+            });
+            (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -2065,15 +2151,21 @@ async fn handle_sync_chat_history(
     let history_id = item.id.clone();
 
     match save_chat_history(&items) {
-        Ok(_) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "id": history_id,
-                "memory_entry_id": memory_entry_id
-            })),
-        )
-            .into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::ChatHistoryUpdated {
+                action: "synced".to_string(),
+                id: Some(history_id.clone()),
+            });
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "id": history_id,
+                    "memory_entry_id": memory_entry_id
+                })),
+            )
+                .into_response()
+        }
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": error })),
@@ -2095,7 +2187,13 @@ async fn handle_delete_chat_history(AxumPath(id): AxumPath<String>) -> impl Into
             .into_response();
     }
     match save_chat_history(&items) {
-        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::ChatHistoryUpdated {
+                action: "deleted".to_string(),
+                id: Some(id),
+            });
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -2134,9 +2232,16 @@ async fn handle_get_queue() -> impl IntoResponse {
 /// POST /api/queue
 async fn handle_add_queue_item(Json(item): Json<PendingQueueItem>) -> impl IntoResponse {
     let mut items = load_queue();
+    let queue_id = item.id.clone();
     items.push(item);
     match save_queue(&items) {
-        Ok(_) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::QueueUpdated {
+                action: "created".to_string(),
+                id: Some(queue_id),
+            });
+            (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -2158,7 +2263,13 @@ async fn handle_delete_queue_item(AxumPath(id): AxumPath<String>) -> impl IntoRe
             .into_response();
     }
     match save_queue(&items) {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Ok(_) => {
+            events::publish(SyncEvent::QueueUpdated {
+                action: "deleted".to_string(),
+                id: Some(id),
+            });
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -2187,6 +2298,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/memory", get(handle_memory))
         .route("/api/memory/search", get(handle_memory_search))
         .route("/api/memory/stream", get(handle_memory_stream))
+        .route("/api/events", get(handle_events))
         .route("/api/memory/manual", post(handle_manual_memory))
         .route("/api/memory/{id}", put(handle_edit_memory))
         .route("/api/memory/{id}", delete(handle_delete_memory))
