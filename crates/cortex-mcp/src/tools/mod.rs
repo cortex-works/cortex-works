@@ -370,6 +370,26 @@ fn maybe_ingest_memory(name: &str, args: &Value, result: &Result<String, String>
     });
 }
 
+fn maybe_emit_sync_event(name: &str, args: &Value, result: &Result<String, String>) {
+    if result.is_err() {
+        return;
+    }
+
+    if name == "cortex_learn_rule" {
+        let scope = args
+            .get("scope")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("global");
+        crate::events::fire_sync_event(
+            "RuleUpdated",
+            json!({
+                "scope": scope,
+            }),
+        );
+    }
+}
+
 // ─── Auto-Snapshot before cortex_act_edit_ast (Phase 53) ────────────────────
 
 /// Take a pre-edit snapshot of every symbol that `cortex_act_edit_ast` is about
@@ -411,6 +431,7 @@ fn maybe_auto_snapshot(name: &str, args: &Value, workspace_roots: &[PathBuf]) {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let tag = format!("auto-pre-edit-{ts}");
+    let mut checkpoint_saved = false;
     for target in &targets {
         match cortexast::chronos::checkpoint_symbol(
             &repo_root,
@@ -421,13 +442,16 @@ fn maybe_auto_snapshot(name: &str, args: &Value, workspace_roots: &[PathBuf]) {
             &tag,
             Some("auto"),
         ) {
-            Ok(_) => tracing::debug!(
-                target: "cortex_chronos",
-                file = %file,
-                symbol = %target,
-                tag = %tag,
-                "Auto-snapshot saved before edit"
-            ),
+            Ok(_) => {
+                checkpoint_saved = true;
+                tracing::debug!(
+                    target: "cortex_chronos",
+                    file = %file,
+                    symbol = %target,
+                    tag = %tag,
+                    "Auto-snapshot saved before edit"
+                )
+            }
             Err(e) => tracing::warn!(
                 target: "cortex_chronos",
                 file = %file,
@@ -436,6 +460,15 @@ fn maybe_auto_snapshot(name: &str, args: &Value, workspace_roots: &[PathBuf]) {
                 "Auto-snapshot failed (non-fatal)"
             ),
         }
+    }
+    if checkpoint_saved {
+        crate::events::fire_sync_event(
+            "ChronosCheckpointCreated",
+            json!({
+                "tag": tag,
+                "namespace": "auto"
+            }),
+        );
     }
 }
 
@@ -751,6 +784,8 @@ pub fn execute_tool(
         maybe_broadcast_mirror(name, args, &result);
         // ── Auto-memory ingestion (Phase 47) ─────────────────────────────
         maybe_ingest_memory(name, args, &result);
+        // ── Reactive sync bridge (Phase 67) ──────────────────────────────
+        maybe_emit_sync_event(name, args, &result);
         // ── Auto-lint feedback (Phase 54) ─────────────────────────────────
         let result = maybe_append_lint(name, args, result, ast_state.workspace_roots());
         return result;
@@ -771,6 +806,8 @@ pub fn execute_tool(
     maybe_broadcast_mirror(name, args, &result);
     // ── Auto-memory ingestion (Phase 47, AST fallthrough path) ───────────
     maybe_ingest_memory(name, args, &result);
+    // ── Reactive sync bridge (Phase 67, AST fallthrough path) ────────────
+    maybe_emit_sync_event(name, args, &result);
     // ── Auto-lint feedback (Phase 54, AST fallthrough path) ──────────────
     let result = maybe_append_lint(name, args, result, ast_state.workspace_roots());
 

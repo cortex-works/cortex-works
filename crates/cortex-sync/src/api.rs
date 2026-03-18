@@ -5,6 +5,7 @@
 //! - `GET /api/memory`          — Last 200 JSONL entries as a JSON array (vector field stripped)
 //! - `GET /api/memory/stream`   — SSE stream of newly written entries (zero-latency push)
 //! - `GET /api/events`          — Global SSE stream of reactive UI events for Studio/extensions
+//! - `POST /api/internal/events/fire` — Internal localhost bridge to publish a `SyncEvent`
 //! - `GET /api/status`          — JSON: `{paused, entry_count, journal_path}`
 //! - `POST /api/pause`          — Toggle the watcher pause flag; returns `{paused}`
 //! - `POST /api/remember`       — Append a new memory entry (called by the `cortex_remember` MCP tool)
@@ -117,6 +118,11 @@ struct StatusResponse {
     paused: bool,
     entry_count: usize,
     journal_path: String,
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -525,6 +531,12 @@ async fn handle_events() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// `POST /api/internal/events/fire` — localhost bridge for direct MCP-side mutations.
+async fn handle_internal_fire_event(Json(event): Json<SyncEvent>) -> StatusCode {
+    events::publish(event);
+    StatusCode::OK
+}
+
 /// `GET /api/status` — Return current daemon status.
 async fn handle_status(State(state): State<AppState>) -> Json<StatusResponse> {
     let entry_count = count_entries().await;
@@ -533,6 +545,11 @@ async fn handle_status(State(state): State<AppState>) -> Json<StatusResponse> {
         entry_count,
         journal_path: state.journal_path.display().to_string(),
     })
+}
+
+/// `GET /api/health` — fast readiness probe for startup orchestrators.
+async fn handle_health() -> Json<HealthResponse> {
+    Json(HealthResponse { status: "ok" })
 }
 
 /// `POST /api/pause` — Toggle the pause flag, return new state.
@@ -2299,9 +2316,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/memory/search", get(handle_memory_search))
         .route("/api/memory/stream", get(handle_memory_stream))
         .route("/api/events", get(handle_events))
+        .route("/api/internal/events/fire", post(handle_internal_fire_event))
         .route("/api/memory/manual", post(handle_manual_memory))
         .route("/api/memory/{id}", put(handle_edit_memory))
         .route("/api/memory/{id}", delete(handle_delete_memory))
+        .route("/api/health", get(handle_health))
         .route("/api/status", get(handle_status))
         .route("/api/pause", post(handle_pause))
         .route("/api/remember", post(handle_remember))

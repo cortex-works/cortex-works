@@ -12,6 +12,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use serde_json::json;
+
 /// Generated protobuf client for the `cortex.storage` gRPC package.
 pub mod cortex_storage {
     tonic::include_proto!("cortex.storage");
@@ -108,6 +110,14 @@ impl CortexMemory {
         if !resp.ok {
             anyhow::bail!("StoreMemory failed: {}", resp.message);
         }
+        crate::events::fire_sync_event(
+            "MemoryUpdated",
+            json!({
+                "action": "upsert",
+                "id": key,
+                "project_path": null
+            }),
+        );
         tracing::debug!(target: "cortex_memory", key = %key, "memory entry stored via gRPC");
         Ok(())
     }
@@ -119,6 +129,16 @@ impl CortexMemory {
             .await
             .map_err(|e| anyhow::anyhow!("gRPC DeleteMemory: {e}"))?
             .into_inner();
+        if resp.existed {
+            crate::events::fire_sync_event(
+                "MemoryUpdated",
+                json!({
+                    "action": "delete",
+                    "id": key,
+                    "project_path": null
+                }),
+            );
+        }
         Ok(resp.existed)
     }
 

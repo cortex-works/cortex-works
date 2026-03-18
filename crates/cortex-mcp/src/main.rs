@@ -36,6 +36,7 @@
 //! Default level: `info`.
 
 mod config;
+mod events;
 mod fleet;
 mod memory;
 mod swarm;

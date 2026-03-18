@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cortex_sync::ModuleFlags;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
     AppHandle, Manager,
     menu::{MenuBuilder, SubmenuBuilder},
@@ -111,6 +113,58 @@ fn write_sync_state(running: bool) {
         updated_at_ms
     );
     let _ = std::fs::write(path, payload);
+}
+
+fn http_health_ready() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 47474));
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+
+    let req = b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    if stream.write_all(req).is_err() {
+        return false;
+    }
+
+    let mut resp = String::new();
+    if stream.read_to_string(&mut resp).is_err() {
+        return false;
+    }
+
+    (resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200"))
+        && resp.contains("\"status\":\"ok\"")
+}
+
+fn grpc_ready() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 47477));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
+}
+
+fn wait_for_ready(max_wait: Duration, poll_every: Duration) -> Result<(), String> {
+    let start = Instant::now();
+
+    loop {
+        let last_http_ok = http_health_ready();
+        let last_grpc_ok = grpc_ready();
+
+        if last_http_ok && last_grpc_ok {
+            return Ok(());
+        }
+
+        if start.elapsed() >= max_wait {
+            return Err(format!(
+                "startup readiness timeout after {}s (api/health={}, grpc:47477={})",
+                max_wait.as_secs(),
+                last_http_ok,
+                last_grpc_ok
+            ));
+        }
+
+        std::thread::sleep(poll_every);
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -588,13 +642,57 @@ fn main() {
 
             // ── Start cortex-sync daemon ───────────────────────────────────
             let storage = storage_setup.clone();
+            let run_flag = flag_setup.clone();
+            let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 match cortex_sync::start_daemon(flag_setup, mods_setup).await {
                     Ok(h) => {
-                        eprintln!("[cortex_daemon] Sync daemon started.");
-                        write_sync_state(true);
                         if let Ok(mut g) = storage.lock() {
                             *g = Some(h);
+                        }
+
+                        eprintln!(
+                            "[cortex_daemon] Waiting for readiness: http://127.0.0.1:47474/api/health + tcp://127.0.0.1:47477"
+                        );
+
+                        let readiness = tauri::async_runtime::spawn_blocking(|| {
+                            wait_for_ready(Duration::from_secs(30), Duration::from_secs(1))
+                        })
+                        .await;
+
+                        match readiness {
+                            Ok(Ok(())) => {
+                                write_sync_state(true);
+                                eprintln!(
+                                    "🚀 Cortex-Works is fully online and ready for connections!"
+                                );
+                            }
+                            Ok(Err(err)) => {
+                                eprintln!("[cortex_daemon] CRITICAL: {err}");
+                                run_flag.store(false, Ordering::SeqCst);
+                                write_sync_state(false);
+                                if let Ok(mut g) = storage.lock() {
+                                    drop(g.take());
+                                }
+                                if let Some(exiting) = app_handle.try_state::<Exiting>() {
+                                    exiting.0.store(true, Ordering::SeqCst);
+                                }
+                                app_handle.exit(1);
+                            }
+                            Err(join_err) => {
+                                eprintln!(
+                                    "[cortex_daemon] CRITICAL: readiness join failure: {join_err}"
+                                );
+                                run_flag.store(false, Ordering::SeqCst);
+                                write_sync_state(false);
+                                if let Ok(mut g) = storage.lock() {
+                                    drop(g.take());
+                                }
+                                if let Some(exiting) = app_handle.try_state::<Exiting>() {
+                                    exiting.0.store(true, Ordering::SeqCst);
+                                }
+                                app_handle.exit(1);
+                            }
                         }
                     }
                     Err(e) => eprintln!("[cortex_daemon] Sync daemon failed: {e:#}"),
