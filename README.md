@@ -38,6 +38,8 @@ The script performs the production packaging flow in order:
 3. `vsce package` inside `apps/cortex-chat-ext` after the webview verification step.
 4. Collects release outputs into `release_artifacts/`.
 
+`release_artifacts/` is generated output from the release script. It is intended for local inspection or manual distribution and should not be committed.
+
 Expected collected artifacts include:
 
 - release Rust binaries under `release_artifacts/bin/`
@@ -63,6 +65,7 @@ Notes:
 - `./scripts/build_daemon.sh` and `./scripts/build_studio.sh` detect `macOS`, `Windows`, and `Linux`, then run `cargo tauri build` and print the generated bundle or installer artifacts for that platform.
 - `./scripts/install_app.sh` performs the install flow on macOS and skips installation on Windows/Linux after building the platform artifacts.
 - `./scripts/build_studio.sh` bootstraps frontend dependencies automatically when needed.
+- `./scripts/build_chat_ext.sh`, `./scripts/install_chat_ext.sh`, and `./scripts/release_chat_ext.sh` are the supported root wrappers for the chat extension build, local install, and release flows.
 - `bash scripts/release.sh` cross-compiles and packages the CLI gateway binary (`cortex-mcp`). It does not attempt to cross-compile or package the Tauri desktop apps.
 - `bash scripts/release.sh` on macOS emits the supported asset set only: `macos-arm64`, `linux-arm64`, `windows-arm64`, and `windows-x64`.
 - `bash scripts/build_linux_x64.sh` is the dedicated native build path for Linux x86_64 users.

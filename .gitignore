@@ -18,6 +18,7 @@ node_modules/
 **/build/
 /out/
 **/out/
+/release_artifacts/
 .cortexast
 # ─── Tauri generated files ─────────────────────────────────────────────────
 apps/cortex-studio/src-tauri/target/

@@ -2326,6 +2326,7 @@ dependencies = [
  "md5",
  "serde",
  "serde_json",
+ "sysinfo 0.32.1",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tower-http",
@@ -11299,6 +11300,8 @@ checksum = "4c33cd241af0f2e9e3b5c32163b873b29956890b5342e6745b917ce9d490f4af"
 dependencies = [
  "core-foundation-sys 0.8.7",
  "libc",
+ "memchr",
+ "ntapi",
  "windows 0.56.0",
 ]
 

@@ -63,9 +63,32 @@ pub fn fleet_handler(
 // ── cortex_fleet_network_map ─────────────────────────────────────────────────
 
 fn fleet_network_map() -> Result<String, String> {
-    let nodes: Vec<String> = fleet::NODE_REGISTRY
+    let nodes: Vec<Value> = fleet::NODE_REGISTRY
         .iter()
-        .map(|e| e.key().clone())
+        .map(|entry| {
+            let heartbeat_age = std::time::Instant::now().duration_since(entry.last_seen);
+            let vram_pressure = entry.telemetry.vram_pressure().map(f64::from);
+
+            json!({
+                "hostname": entry.hostname,
+                "os": entry.os,
+                "arch": entry.arch,
+                "heartbeat_ms_ago": fleet::duration_ms_u64(heartbeat_age),
+                "watchdog_interval_secs": fleet::WATCHDOG_INTERVAL.as_secs(),
+                "watchdog_timeout_secs": fleet::NODE_TIMEOUT.as_secs(),
+                "watchdog_window_ratio": fleet::heartbeat_ratio(heartbeat_age),
+                "telemetry": {
+                    "updated_at_ms": entry.telemetry.updated_at_ms,
+                    "cpu_usage_percent": entry.telemetry.cpu_usage_percent,
+                    "cpu_temp_celsius": entry.telemetry.cpu_temp_celsius,
+                    "thermal_throttling": entry.telemetry.thermal_throttling,
+                    "low_priority": entry.telemetry.low_priority,
+                    "vram_total_bytes": entry.telemetry.vram_total_bytes,
+                    "vram_used_bytes": entry.telemetry.vram_used_bytes,
+                    "vram_pressure": vram_pressure,
+                }
+            })
+        })
         .collect();
 
     let active_mirrors: Vec<Value> = fleet::MIRROR_LINKS
@@ -87,6 +110,8 @@ fn fleet_network_map() -> Result<String, String> {
     serde_json::to_string_pretty(&json!({
         "fleet_status":        fleet_status,
         "active_nodes_count":  nodes.len(),
+        "watchdog_interval_secs": fleet::WATCHDOG_INTERVAL.as_secs(),
+        "watchdog_timeout_secs": fleet::NODE_TIMEOUT.as_secs(),
         "nodes":               nodes,
         "active_mirrors":      active_mirrors,
     }))

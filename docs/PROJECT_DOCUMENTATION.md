@@ -143,6 +143,7 @@ Desktop workflows:
 ```bash
 ./scripts/build_daemon.sh
 ./scripts/build_studio.sh
+./scripts/build_release.sh
 ```
 
 Direct per-app builds:
@@ -165,6 +166,8 @@ Desktop workflows:
 ./scripts/install_app.sh studio
 ./scripts/setup_macos_apps.sh
 ```
+
+Release packaging writes generated outputs into `release_artifacts/`. Treat that directory as disposable build output rather than tracked source.
 
 Cargo aliases still available in `.cargo/config.toml`:
 - `cargo tauri-daemon`

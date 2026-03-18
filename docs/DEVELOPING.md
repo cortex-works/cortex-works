@@ -65,10 +65,11 @@ Keep the public script surface on these four commands. The old per-app install w
 ### Production release (full optimization, ~8–10 min, use for releases only)
 
 ```bash
-cargo build --release -p cortex-mcp
-cargo build --release -p cortex_daemon
+bash scripts/build_release.sh
 
 ```
+
+`scripts/build_release.sh` rebuilds the workspace, packages Studio and the VS Code extension, then refreshes `release_artifacts/`. That directory is generated output and should stay out of version control.
 
 ### Check for errors across entire workspace
 

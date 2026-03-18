@@ -40,6 +40,7 @@ dashmap       = "6"
 
 # ── Node identity ───────────────────────────────────────────────────────────
 whoami        = { workspace = true }
+sysinfo       = { version = "0.32", default-features = false, features = ["system"] }
 
 # ── Computer Use — screen capture ──────────────────────────────────────────
 xcap          = "0.3"

@@ -21,10 +21,12 @@
 //! Messages are plain JSON-RPC 2.0 text frames — same schema as the HTTP
 //! `/message` endpoint in passive mode.  No envelope wrapper is applied.
 
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use sysinfo::System;
 use tokio_tungstenite::tungstenite::{
     Message,
     client::IntoClientRequest,
@@ -37,6 +39,7 @@ use crate::server;
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+const TELEMETRY_INTERVAL: Duration = Duration::from_secs(15);
 
 // ── Token resolution ──────────────────────────────────────────────────────────
 
@@ -119,64 +122,167 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
     }
 
     let (mut sink, mut stream) = ws_stream.split();
+    let mut telemetry_tick = tokio::time::interval(TELEMETRY_INTERVAL);
+    let mut system = System::new_all();
 
-    while let Some(msg_result) = stream.next().await {
-        let msg = msg_result.context("WS receive error")?;
+    loop {
+        tokio::select! {
+            _ = telemetry_tick.tick() => {
+                let notification = telemetry_notification(&mut system);
+                let encoded = serde_json::to_string(&notification)
+                    .context("failed to serialize fleet telemetry notification")?;
 
-        match msg {
-            // ── Incoming JSON-RPC request from the commander ──────────────
-            Message::Text(text) => {
-                let payload: serde_json::Value = match serde_json::from_str(text.as_ref()) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            raw   = %text,
-                            "received non-JSON text frame; skipping"
-                        );
-                        continue;
-                    }
+                sink.send(Message::Text(encoded.into()))
+                    .await
+                    .context("WS telemetry send error")?;
+            }
+            msg_result = stream.next() => {
+                let Some(msg_result) = msg_result else {
+                    break;
                 };
+                let msg = msg_result.context("WS receive error")?;
 
-                let response = server::dispatch(payload).await;
+                match msg {
+                    // ── Incoming JSON-RPC request from the commander ──────────────
+                    Message::Text(text) => {
+                        let payload: serde_json::Value = match serde_json::from_str(text.as_ref()) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    raw   = %text,
+                                    "received non-JSON text frame; skipping"
+                                );
+                                continue;
+                            }
+                        };
 
-                // Notifications (e.g. `notifications/initialized`) produce a
-                // null response — nothing to send back.
-                if response.is_null() {
-                    continue;
+                        let response = server::dispatch(payload).await;
+
+                        // Notifications (e.g. `notifications/initialized`) produce a
+                        // null response — nothing to send back.
+                        if response.is_null() {
+                            continue;
+                        }
+
+                        let response_str = serde_json::to_string(&response)
+                            .context("failed to serialize JSON-RPC response")?;
+
+                        sink.send(Message::Text(response_str.into()))
+                            .await
+                            .context("WS send error")?;
+                    }
+
+                    // ── Keepalive: reply to Ping with Pong ────────────────────────
+                    Message::Ping(data) => {
+                        sink.send(Message::Pong(data))
+                            .await
+                            .context("WS pong send failed")?;
+                    }
+
+                    // ── Graceful close from server ────────────────────────────────
+                    Message::Close(frame) => {
+                        tracing::info!(
+                            code = frame.as_ref().map(|f| f.code.into()).unwrap_or(0u16),
+                            reason = frame.as_ref().map(|f| f.reason.as_ref()).unwrap_or(""),
+                            "WS server sent Close frame"
+                        );
+                        break;
+                    }
+
+                    // Binary / Pong / raw Frame — not expected on this channel; ignore.
+                    _ => {}
                 }
-
-                let response_str = serde_json::to_string(&response)
-                    .context("failed to serialize JSON-RPC response")?;
-
-                sink.send(Message::Text(response_str.into()))
-                    .await
-                    .context("WS send error")?;
             }
-
-            // ── Keepalive: reply to Ping with Pong ────────────────────────
-            Message::Ping(data) => {
-                sink.send(Message::Pong(data))
-                    .await
-                    .context("WS pong send failed")?;
-            }
-
-            // ── Graceful close from server ────────────────────────────────
-            Message::Close(frame) => {
-                tracing::info!(
-                    code = frame.as_ref().map(|f| f.code.into()).unwrap_or(0u16),
-                    reason = frame.as_ref().map(|f| f.reason.as_ref()).unwrap_or(""),
-                    "WS server sent Close frame"
-                );
-                break;
-            }
-
-            // Binary / Pong / raw Frame — not expected on this channel; ignore.
-            _ => {}
         }
     }
 
     Ok(())
+}
+
+fn telemetry_notification(system: &mut System) -> serde_json::Value {
+    system.refresh_cpu_usage();
+
+    let cpu_usage_percent = {
+        let usage = system.global_cpu_usage();
+        if usage.is_finite() {
+            Some((usage * 10.0).round() / 10.0)
+        } else {
+            None
+        }
+    };
+
+    let (vram_total_bytes, vram_used_bytes) = read_vram_bytes();
+    let vram_pressure = match (vram_used_bytes, vram_total_bytes) {
+        (Some(used), Some(total)) if total > 0 => Some(used as f32 / total as f32),
+        _ => None,
+    };
+    let low_priority = cpu_usage_percent.map(|value| value >= 85.0).unwrap_or(false)
+        || vram_pressure.map(|value| value >= 0.9).unwrap_or(false);
+
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "fleet/telemetry",
+        "params": {
+            "updated_at_ms": unix_ms_now(),
+            "cpu_usage_percent": cpu_usage_percent,
+            "cpu_temp_celsius": serde_json::Value::Null,
+            "thermal_throttling": false,
+            "low_priority": low_priority,
+            "vram_total_bytes": vram_total_bytes,
+            "vram_used_bytes": vram_used_bytes,
+        }
+    })
+}
+
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+fn read_vram_bytes() -> (Option<u64>, Option<u64>) {
+    let output = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=memory.total,memory.used",
+            "--format=csv,noheader,nounits",
+        ])
+        .output();
+
+    let Ok(output) = output else {
+        return (None, None);
+    };
+    if !output.status.success() {
+        return (None, None);
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut total_mib = 0u64;
+    let mut used_mib = 0u64;
+
+    for line in stdout.lines() {
+        let mut parts = line.split(',').map(str::trim);
+        let Some(total) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(used) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+            continue;
+        };
+
+        total_mib = total_mib.saturating_add(total);
+        used_mib = used_mib.saturating_add(used);
+    }
+
+    if total_mib == 0 {
+        return (None, None);
+    }
+
+    (
+        Some(total_mib.saturating_mul(1024 * 1024)),
+        Some(used_mib.saturating_mul(1024 * 1024)),
+    )
 }
 
 async fn request_fleet_config(

@@ -43,7 +43,7 @@
 //! existing deployments keep working while migrating to the new name.
 
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use axum::{
@@ -56,7 +56,7 @@ use axum::{
 };
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tower_http::services::ServeDir;
 
@@ -82,6 +82,33 @@ struct InferenceSettingsPayload {
 // ── Node registry ─────────────────────────────────────────────────────────────
 
 /// A currently-connected remote node.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NodeTelemetry {
+    #[serde(default)]
+    pub updated_at_ms: Option<u64>,
+    #[serde(default)]
+    pub cpu_usage_percent: Option<f32>,
+    #[serde(default)]
+    pub cpu_temp_celsius: Option<f32>,
+    #[serde(default)]
+    pub thermal_throttling: bool,
+    #[serde(default)]
+    pub low_priority: bool,
+    #[serde(default)]
+    pub vram_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub vram_used_bytes: Option<u64>,
+}
+
+impl NodeTelemetry {
+    pub(crate) fn vram_pressure(&self) -> Option<f32> {
+        match (self.vram_used_bytes, self.vram_total_bytes) {
+            (Some(used), Some(total)) if total > 0 => Some(used as f32 / total as f32),
+            _ => None,
+        }
+    }
+}
+
 pub struct RemoteNode {
     /// Hostname declared by the node in `X-Node-Hostname`.
     pub hostname: String,
@@ -96,6 +123,8 @@ pub struct RemoteNode {
     /// Updated by `drive_socket` on every `Text` or `Ping` frame; used by
     /// `spawn_health_watchdog` to detect stale/disconnected nodes.
     pub last_seen: Instant,
+    /// Latest telemetry snapshot pushed by the remote node.
+    pub telemetry: NodeTelemetry,
 }
 
 /// Global map of active nodes, keyed by hostname.
@@ -517,10 +546,27 @@ async fn network_map_handler() -> impl IntoResponse {
     let nodes: Vec<serde_json::Value> = NODE_REGISTRY
         .iter()
         .map(|e| {
+            let heartbeat_age = Instant::now().duration_since(e.last_seen);
+            let watchdog_window_ratio = heartbeat_ratio(heartbeat_age);
+            let vram_pressure = e.telemetry.vram_pressure();
             serde_json::json!({
                 "hostname": e.hostname,
                 "os":       e.os,
                 "arch":     e.arch,
+                "heartbeat_ms_ago": duration_ms_u64(heartbeat_age),
+                "watchdog_interval_secs": WATCHDOG_INTERVAL.as_secs(),
+                "watchdog_timeout_secs": NODE_TIMEOUT.as_secs(),
+                "watchdog_window_ratio": watchdog_window_ratio,
+                "telemetry": {
+                    "updated_at_ms": e.telemetry.updated_at_ms,
+                    "cpu_usage_percent": e.telemetry.cpu_usage_percent,
+                    "cpu_temp_celsius": e.telemetry.cpu_temp_celsius,
+                    "thermal_throttling": e.telemetry.thermal_throttling,
+                    "low_priority": e.telemetry.low_priority,
+                    "vram_total_bytes": e.telemetry.vram_total_bytes,
+                    "vram_used_bytes": e.telemetry.vram_used_bytes,
+                    "vram_pressure": vram_pressure,
+                },
             })
         })
         .collect();
@@ -570,6 +616,8 @@ async fn network_map_handler() -> impl IntoResponse {
     let body = serde_json::json!({
         "fleet_status":       fleet_status,
         "active_nodes_count": nodes.len(),
+        "watchdog_interval_secs": WATCHDOG_INTERVAL.as_secs(),
+        "watchdog_timeout_secs": NODE_TIMEOUT.as_secs(),
         "nodes":              nodes,
         "active_mirrors":     active_mirrors,
         "schedules":          schedules,
@@ -640,6 +688,7 @@ async fn handle_node(socket: WebSocket, hostname: String, os: String, arch: Stri
             arch: arch.clone(),
             tx,
             last_seen: Instant::now(),
+            telemetry: NodeTelemetry::default(),
         },
     );
 
@@ -758,40 +807,76 @@ async fn handle_node_rpc_request(
     hostname: &str,
     request: &serde_json::Value,
 ) -> Option<serde_json::Value> {
-    let id = request.get("id")?.clone();
     let method = request.get("method")?.as_str()?;
 
     match method {
-        "fleet/get_config" => match fetch_fleet_config().await {
-            Ok(result) => {
-                tracing::info!(hostname, "served central fleet config to remote node");
-                Some(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": result,
-                }))
-            }
-            Err(error) => {
-                tracing::error!(hostname, error = %error, "failed to build fleet config response");
-                Some(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {
-                        "code": -32000,
-                        "message": error.to_string(),
+        "fleet/telemetry" => {
+            let params = request
+                .get("params")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+
+            match serde_json::from_value::<NodeTelemetry>(params) {
+                Ok(telemetry) => {
+                    if let Some(mut node) = NODE_REGISTRY.get_mut(hostname) {
+                        node.last_seen = Instant::now();
+                        node.telemetry = telemetry;
                     }
-                }))
+                }
+                Err(error) => {
+                    tracing::warn!(hostname, error = %error, "failed to decode fleet telemetry payload");
+                }
             }
-        },
-        other => Some(serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": -32601,
-                "message": format!("Method not found: {other}"),
+
+            None
+        }
+        "fleet/get_config" => {
+            let id = request.get("id")?.clone();
+            match fetch_fleet_config().await {
+                Ok(result) => {
+                    tracing::info!(hostname, "served central fleet config to remote node");
+                    Some(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": result,
+                    }))
+                }
+                Err(error) => {
+                    tracing::error!(hostname, error = %error, "failed to build fleet config response");
+                    Some(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32000,
+                            "message": error.to_string(),
+                        }
+                    }))
+                }
             }
-        })),
+        }
+        other => request.get("id").cloned().map(|id| {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {other}"),
+                }
+            })
+        }),
     }
+}
+
+pub(crate) fn heartbeat_ratio(age: Duration) -> f32 {
+    let timeout = NODE_TIMEOUT.as_secs_f32();
+    if timeout <= 0.0 {
+        return 0.0;
+    }
+    (age.as_secs_f32() / timeout).clamp(0.0, 1.0)
+}
+
+pub(crate) fn duration_ms_u64(duration: Duration) -> u64 {
+    duration.as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 async fn fetch_fleet_config() -> anyhow::Result<serde_json::Value> {
@@ -1086,10 +1171,10 @@ fn fire_scheduled_job(
 // ── Phase 32: Fleet Health Monitor & Alerting Engine ───────────────────────
 
 /// How often the watchdog wakes up to inspect node health.
-const WATCHDOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const WATCHDOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// After this long without a message, a node is considered offline.
-const NODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const NODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Spawn a background tokio task that periodically checks `NODE_REGISTRY` for
 /// stale nodes and evicts them.
