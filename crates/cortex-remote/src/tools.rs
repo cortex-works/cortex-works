@@ -1712,6 +1712,14 @@ async fn ast_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
 /// own Tokio multi-thread runtime.  We run it inside `spawn_blocking` so the
 /// calling async executor is never stalled.
 async fn scout_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
+    if let Some(config) = crate::fleet_config::cached() {
+        tracing::debug!(
+            model = %config.inference.model,
+            provider = %config.inference.provider,
+            "dispatching scout tool with cached central config"
+        );
+    }
+
     let name_owned = name.to_string();
     let args = arguments.clone();
     let result =

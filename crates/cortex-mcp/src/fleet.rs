@@ -56,14 +56,28 @@ use axum::{
 };
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
 use tokio::sync::mpsc;
 use tower_http::services::ServeDir;
+
+use crate::memory::cortex_storage::{ListRulesRequest, cortex_storage_client::CortexStorageClient};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /// Port the Fleet Commander listens on (separate from cortex-sync's 47474 and
 /// cortex-remote's passive 47475).
 pub const FLEET_PORT: u16 = 47476;
+const STORAGE_GRPC_ENDPOINT: &str = "http://[::1]:47477";
+const CORTEX_SYNC_API_BASE: &str = "http://127.0.0.1:47474";
+const BOOTSTRAP_RULE_SCOPE: &str = "bootstrap_payload";
+
+#[derive(Deserialize)]
+struct InferenceSettingsPayload {
+    provider: String,
+    url: String,
+    api_key: String,
+    model: String,
+}
 
 // ── Node registry ─────────────────────────────────────────────────────────────
 
@@ -681,7 +695,23 @@ async fn drive_socket(socket: WebSocket, mut rx: mpsc::Receiver<String>, hostnam
                         let routed = if let Ok(val) =
                             serde_json::from_str::<serde_json::Value>(text.as_ref())
                         {
-                            if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
+                            if val.get("method").and_then(|v| v.as_str()).is_some() {
+                                if let Some(response) = handle_node_rpc_request(hostname, &val).await {
+                                    let response_text = match serde_json::to_string(&response) {
+                                        Ok(encoded) => encoded,
+                                        Err(error) => {
+                                            tracing::error!(hostname, error = %error, "failed to serialize fleet RPC response");
+                                            continue;
+                                        }
+                                    };
+                                    if sink.send(Message::Text(response_text.into())).await.is_err() {
+                                        break;
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
                                 if let Some((_, pending_tx)) = PENDING_REQUESTS.remove(id) {
                                     pending_tx.send(text.to_string()).ok();
                                     true
@@ -722,6 +752,117 @@ async fn drive_socket(socket: WebSocket, mut rx: mpsc::Receiver<String>, hostnam
             }
         }
     }
+}
+
+async fn handle_node_rpc_request(
+    hostname: &str,
+    request: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let id = request.get("id")?.clone();
+    let method = request.get("method")?.as_str()?;
+
+    match method {
+        "fleet/get_config" => match fetch_fleet_config().await {
+            Ok(result) => {
+                tracing::info!(hostname, "served central fleet config to remote node");
+                Some(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            }
+            Err(error) => {
+                tracing::error!(hostname, error = %error, "failed to build fleet config response");
+                Some(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32000,
+                        "message": error.to_string(),
+                    }
+                }))
+            }
+        },
+        other => Some(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32601,
+                "message": format!("Method not found: {other}"),
+            }
+        })),
+    }
+}
+
+async fn fetch_fleet_config() -> anyhow::Result<serde_json::Value> {
+    let agent_rules = fetch_bootstrap_agent_rules().await?;
+    let inference = fetch_inference_settings().await?;
+
+    Ok(serde_json::json!({
+        "agent_rules": agent_rules,
+        "inference": {
+            "provider": inference.provider,
+            "base_url": normalize_inference_base_url(&inference),
+            "api_key": inference.api_key,
+            "model": inference.model,
+        }
+    }))
+}
+
+async fn fetch_bootstrap_agent_rules() -> anyhow::Result<String> {
+    let channel = tonic::transport::Channel::from_static(STORAGE_GRPC_ENDPOINT).connect_lazy();
+    let mut client = CortexStorageClient::new(channel);
+    let response = client
+        .list_rules(ListRulesRequest {
+            scopes: vec![BOOTSTRAP_RULE_SCOPE.to_string()],
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("gRPC ListRules failed: {error}"))?
+        .into_inner();
+
+    Ok(response
+        .rules
+        .into_iter()
+        .filter(|entry| entry.scope.trim().eq_ignore_ascii_case(BOOTSTRAP_RULE_SCOPE))
+        .map(|entry| entry.rule.trim().to_string())
+        .filter(|rule| !rule.is_empty())
+        .last()
+        .unwrap_or_default())
+}
+
+async fn fetch_inference_settings() -> anyhow::Result<InferenceSettingsPayload> {
+    let response = reqwest::get(format!("{CORTEX_SYNC_API_BASE}/api/inference/settings"))
+        .await
+        .map_err(|error| anyhow::anyhow!("request to cortex-sync inference settings failed: {error}"))?;
+    response
+        .error_for_status()
+        .map_err(|error| anyhow::anyhow!("cortex-sync inference settings returned error: {error}"))?
+        .json::<InferenceSettingsPayload>()
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to decode inference settings JSON: {error}"))
+}
+
+fn normalize_inference_base_url(settings: &InferenceSettingsPayload) -> String {
+    let mut base = settings.url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return String::new();
+    }
+
+    if let Some(stripped) = base.strip_suffix("/chat/completions") {
+        base = stripped.trim_end_matches('/').to_string();
+    }
+    if let Some(stripped) = base.strip_suffix("/api/chat") {
+        base = stripped.trim_end_matches('/').to_string();
+    }
+
+    let provider = settings.provider.trim().to_ascii_lowercase();
+    if base.ends_with("/v1") {
+        return base;
+    }
+    if provider == "ollama" {
+        return format!("{base}/v1");
+    }
+    format!("{base}/v1")
 }
 
 // ── Public API for tool handlers ─────────────────────────────────────────────

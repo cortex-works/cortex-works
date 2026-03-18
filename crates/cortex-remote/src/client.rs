@@ -31,6 +31,7 @@ use tokio_tungstenite::tungstenite::{
     http::{HeaderName, HeaderValue, header::AUTHORIZATION},
 };
 
+use crate::fleet_config::FleetConfigPayload;
 use crate::server;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -107,11 +108,15 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
         );
     }
 
-    let (ws_stream, _response) = tokio_tungstenite::connect_async(req)
+    let (mut ws_stream, _response) = tokio_tungstenite::connect_async(req)
         .await
         .context("WebSocket handshake failed")?;
 
     tracing::info!(url, "reverse WS tunnel established");
+
+    if let Err(error) = request_fleet_config(&mut ws_stream).await {
+        tracing::warn!(url, error = %error, "failed to refresh central fleet config; continuing with cached/local state");
+    }
 
     let (mut sink, mut stream) = ws_stream.split();
 
@@ -172,6 +177,86 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn request_fleet_config(
+    ws_stream: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Result<()> {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "fleet/get_config",
+        "params": {}
+    });
+    let request_text = serde_json::to_string(&request).context("serialize fleet/get_config request")?;
+    ws_stream
+        .send(Message::Text(request_text.into()))
+        .await
+        .context("send fleet/get_config request")?;
+
+    loop {
+        let Some(msg_result) = ws_stream.next().await else {
+            anyhow::bail!("connection closed before fleet config response arrived");
+        };
+        match msg_result.context("WS receive error while awaiting fleet config")? {
+            Message::Text(text) => {
+                let payload: serde_json::Value = serde_json::from_str(text.as_ref())
+                    .with_context(|| "failed to parse JSON-RPC frame while awaiting fleet config")?;
+
+                let response_id = payload.get("id");
+                let matches_request = response_id
+                    .and_then(serde_json::Value::as_str)
+                    .map(|id| id == request_id)
+                    .unwrap_or(false);
+
+                if matches_request {
+                    if let Some(error) = payload.get("error") {
+                        anyhow::bail!("fleet/get_config failed: {error}");
+                    }
+                    let result = payload
+                        .get("result")
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("fleet/get_config response missing result"))?;
+                    let config: FleetConfigPayload = serde_json::from_value(result)
+                        .context("decode fleet config payload")?;
+                    crate::fleet_config::cache(config)?;
+                    tracing::info!("central fleet config synchronized");
+                    return Ok(());
+                }
+
+                if payload.get("method").is_some() {
+                    let response = server::dispatch(payload).await;
+                    if !response.is_null() {
+                        let response_text = serde_json::to_string(&response)
+                            .context("serialize JSON-RPC response while awaiting fleet config")?;
+                        ws_stream
+                            .send(Message::Text(response_text.into()))
+                            .await
+                            .context("send JSON-RPC response while awaiting fleet config")?;
+                    }
+                } else {
+                    tracing::debug!(payload = %text, "ignoring unrelated JSON-RPC frame while awaiting fleet config");
+                }
+            }
+            Message::Ping(data) => {
+                ws_stream
+                    .send(Message::Pong(data))
+                    .await
+                    .context("WS pong send failed while awaiting fleet config")?;
+            }
+            Message::Close(frame) => {
+                anyhow::bail!(
+                    "WS server closed connection before fleet config sync: code={} reason={}",
+                    frame.as_ref().map(|value| u16::from(value.code)).unwrap_or(0),
+                    frame.as_ref().map(|value| value.reason.as_ref()).unwrap_or("")
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────

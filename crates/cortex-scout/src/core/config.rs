@@ -126,6 +126,7 @@ impl ShadowDeepResearchConfig {
 #[derive(serde::Deserialize, Default, Clone, Debug)]
 pub struct ShadowConfig {
     pub deep_research: ShadowDeepResearchConfig,
+    pub agent_rules: Option<String>,
 }
 
 /// Load `cortex-scout.json` from standard locations.
@@ -133,7 +134,8 @@ pub struct ShadowConfig {
 /// Search order (first found wins):
 /// 1. `./cortex-scout.json`  (process cwd — inside the mcp-server dir during `cargo run`)
 /// 2. `../cortex-scout.json` (one level up — repo root when running from `mcp-server/`)
-/// 3. `CORTEX_SCOUT_CONFIG` env var path
+/// 3. `~/.cortex/cortex-scout.json` (global per-user cache)
+/// 4. `CORTEX_SCOUT_CONFIG` env var path
 ///
 /// Missing file → `ShadowConfig::default()` (silent, all env-var fallbacks apply).
 /// Parse error → log a warning, return `ShadowConfig::default()`.
@@ -143,6 +145,9 @@ pub fn load_shadow_config() -> ShadowConfig {
             std::path::PathBuf::from("cortex-scout.json"),
             std::path::PathBuf::from("../cortex-scout.json"),
         ];
+        if let Some(home) = dirs::home_dir() {
+            v.push(home.join(".cortex").join("cortex-scout.json"));
+        }
         if let Ok(env_path) = std::env::var("CORTEX_SCOUT_CONFIG") {
             v.insert(0, std::path::PathBuf::from(env_path));
         }

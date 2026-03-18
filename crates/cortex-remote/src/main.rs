@@ -31,6 +31,7 @@
 //! | `tools`     | Tool registry and execution logic.                        |
 
 mod client;
+mod fleet_config;
 mod server;
 mod tools;
 

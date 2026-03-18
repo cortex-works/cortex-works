@@ -315,7 +315,15 @@ async fn llm_synthesize_report_openai(
         return Ok(None);
     }
 
-    let system_prompt = "You are a data-synthesis core operating for an AI agent. Your goal is maximum information density. Extract concrete facts, metrics, architectures, and code/tool names. STRICT RULE: NO introductions, NO conclusions, NO conversational filler. Use strict Markdown formats (bullet points, tables, code blocks).";
+    let base_system_prompt = "You are a data-synthesis core operating for an AI agent. Your goal is maximum information density. Extract concrete facts, metrics, architectures, and code/tool names. STRICT RULE: NO introductions, NO conclusions, NO conversational filler. Use strict Markdown formats (bullet points, tables, code blocks).";
+    let system_prompt = state
+        .shadow_config
+        .agent_rules
+        .as_deref()
+        .map(str::trim)
+        .filter(|rules| !rules.is_empty())
+        .map(|rules| format!("{base_system_prompt}\n\nGlobal Agent Rules:\n{rules}"))
+        .unwrap_or_else(|| base_system_prompt.to_string());
     let user_prompt = format!(
         "Synthesize a dense technical fact-sheet from these sources based on the query: {}.\nIgnore marketing fluff. Output only: key facts, metrics, architecture names, tool names, code references, known limitations.\n\nSources:\n{}",
         query, packed_sources
