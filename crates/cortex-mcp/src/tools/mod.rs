@@ -509,7 +509,7 @@ fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, Stri
 ///
 /// Runs on `crate::GLOBAL_RUNTIME` with a **10-second timeout** so a hanging
 /// `cargo` lock or registry fetch can never freeze the stdio MCP loop.
-fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<String> {
+pub(super) fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<String> {
     use std::path::Path;
     use tokio::process::Command;
     use tokio::time::{Duration, timeout};

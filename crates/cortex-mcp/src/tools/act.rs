@@ -17,6 +17,166 @@ fn act_handler(
     cortex_act::act::dispatch::execute_single(name, args, workspace_roots, workspace_names)
 }
 
+/// Meta-tool wrapper for `cortex_act_edit_ast` with an internal retry loop.
+///
+/// Flow:
+/// 1) Apply the initial edit payload via `cortex_act_edit_ast`.
+/// 2) Run Phase-54 auto-linter.
+/// 3) On lint failure, ask a fast delegated model for corrected symbol source
+///    and re-apply as `action=replace` (up to 3 retries).
+fn act_auto_fix_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    const MAX_RETRIES: usize = 3;
+
+    let file = args
+        .get("file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "'file' is required (same as cortex_act_edit_ast)".to_string())?
+        .to_string();
+
+    let edits = args
+        .get("edits")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "'edits' must be a non-empty array (same as cortex_act_edit_ast)".to_string())?
+        .clone();
+
+    if edits.is_empty() {
+        return Err("'edits' must be a non-empty array (same as cortex_act_edit_ast)".to_string());
+    }
+
+    let symbol_name = edits
+        .iter()
+        .filter_map(|edit| edit.get("target").and_then(|v| v.as_str()))
+        .find(|target| !target.trim().is_empty())
+        .map(|target| target.to_string())
+        .ok_or_else(|| "Auto-fix requires at least one edit target symbol".to_string())?;
+
+    let mut current_edit_args = args.clone();
+    let mut last_apply_output = cortex_act::act::dispatch::execute_single(
+        "cortex_act_edit_ast",
+        &current_edit_args,
+        workspace_roots,
+        workspace_names,
+    )?;
+
+    let mut retry_count = 0usize;
+    loop {
+        let lint_output = match super::run_auto_linter(&file, workspace_roots) {
+            Some(errors) => errors,
+            None => {
+                if retry_count == 0 {
+                    return Ok(last_apply_output);
+                }
+                return Ok(format!(
+                    "{last_apply_output}\n\n✅ AUTO-FIX: lint passed after {retry_count} retry attempt(s)."
+                ));
+            }
+        };
+
+        if retry_count >= MAX_RETRIES {
+            return Err(format!(
+                "AUTO-FIX FAILED: exceeded {MAX_RETRIES} retries for symbol '{symbol_name}'.\n\
+Last linter output:\n```\n{lint_output}\n```"
+            ));
+        }
+
+        retry_count += 1;
+
+        let fallback_symbol_code = current_edit_args
+            .get("edits")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().find_map(|edit| {
+                    let target_ok = edit
+                        .get("target")
+                        .and_then(|v| v.as_str())
+                        .map(|t| t == symbol_name)
+                        .unwrap_or(false);
+                    if !target_ok {
+                        return None;
+                    }
+                    edit.get("code").and_then(|v| v.as_str()).map(|s| s.to_string())
+                })
+            })
+            .unwrap_or_default();
+
+        let task = format!(
+            "The previous edit failed with this error:\n{lint_output}\n\n\
+Please provide ONLY the corrected complete content for the symbol {symbol_name}.\n\
+Do not include explanations. Do not include markdown fences.\n\
+Current attempted content:\n{fallback_symbol_code}"
+        );
+
+        let delegate_reply = crate::swarm::delegate(crate::swarm::DelegateRequest {
+            agent_role: "You fix compile/lint errors in code edits. Return only valid complete symbol source. No markdown, no commentary.",
+            task: &task,
+        })
+        .map_err(|e| format!("AUTO-FIX delegation failed on retry {retry_count}: {e}"))?;
+
+        let corrected_symbol_code = strip_code_fences(delegate_reply.trim());
+        if corrected_symbol_code.trim().is_empty() {
+            return Err(format!(
+                "AUTO-FIX delegation returned empty code for symbol '{symbol_name}' on retry {retry_count}."
+            ));
+        }
+
+        current_edit_args = json!({
+            "file": file,
+            "edits": [
+                {
+                    "target": symbol_name,
+                    "action": "replace",
+                    "code": corrected_symbol_code
+                }
+            ]
+        });
+        if let Some(llm_url) = args
+            .get("llm_url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Some(obj) = current_edit_args.as_object_mut() {
+                obj.insert("llm_url".to_string(), Value::String(llm_url.to_string()));
+            }
+        }
+
+        last_apply_output = cortex_act::act::dispatch::execute_single(
+            "cortex_act_edit_ast",
+            &current_edit_args,
+            workspace_roots,
+            workspace_names,
+        )
+        .map_err(|e| {
+            format!(
+                "AUTO-FIX reapply failed on retry {retry_count} for symbol '{symbol_name}': {e}"
+            )
+        })?;
+    }
+}
+
+fn strip_code_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("```") {
+        return trimmed.to_string();
+    }
+
+    let mut lines = trimmed.lines();
+    let _opening = lines.next();
+    let mut body: Vec<&str> = Vec::new();
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            break;
+        }
+        body.push(line);
+    }
+    body.join("\n").trim().to_string()
+}
+
 /// Restore symbols from a named chronos auto-snapshot tag.
 ///
 /// For each `CheckpointRecord` whose `tag` matches the requested tag, calls
@@ -425,6 +585,7 @@ pub fn register_tools() -> Vec<CortexTool> {
     /// Tools that require the mutation gate to be unlocked before executing.
     const MUTATION_TOOLS: &[&str] = &[
         "cortex_act_edit_ast",
+        "cortex_act_auto_fix",
         "cortex_act_edit_data_graph",
         "cortex_act_edit_markup",
         "cortex_act_sql_surgery",
@@ -461,6 +622,7 @@ pub fn register_tools() -> Vec<CortexTool> {
                 is_mutation: MUTATION_TOOLS.contains(&name.as_str()),
                 // In-process handlers for tools not routed through cortex_act.
                 handler: match name.as_str() {
+                    "cortex_act_auto_fix" => ToolHandler::Sync(act_auto_fix_handler),
                     "cortex_chronos_rollback" => ToolHandler::Sync(chronos_rollback_handler),
                     "cortex_git_checkout_branch" => ToolHandler::Sync(git_checkout_handler),
                     "cortex_git_commit_semantic" => ToolHandler::Sync(git_commit_handler),
@@ -489,6 +651,31 @@ fn act_schemas() -> Vec<Value> {
                     "edits": {
                         "type": "array",
                         "description": "Edits to apply (bottom-up order enforced automatically).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "Symbol name or 'kind:name' (e.g. 'login' or 'function:login')." },
+                                "action": { "type": "string", "enum": ["replace", "delete"], "description": "replace: swap entire symbol body. delete: remove symbol." },
+                                "code":   { "type": "string", "description": "Full replacement source (required for replace)." }
+                            },
+                            "required": ["target", "action"]
+                        }
+                    },
+                    "llm_url": { "type": "string", "description": "Auto-Healer LLM endpoint override. Default: http://127.0.0.1:1234/v1/chat/completions." }
+                },
+                "required": ["file", "edits"]
+            }
+        }),
+        json!({
+            "name": "cortex_act_auto_fix",
+            "description": "Edit an AST symbol and automatically attempt to fix any linter or compiler errors up to 3 times before returning. Use this for complex edits where syntax errors are likely.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
+                    "edits": {
+                        "type": "array",
+                        "description": "Same edit payload as cortex_act_edit_ast.",
                         "items": {
                             "type": "object",
                             "properties": {
