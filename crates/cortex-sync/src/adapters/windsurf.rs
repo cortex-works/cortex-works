@@ -524,7 +524,7 @@ impl WindsurfWatcher {
     pub fn new(tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
         let storage_root = default_storage_root()?;
         let session_states = load_state();
-        eprintln!(
+        tracing::info!(
             "[windsurf] Watching {} — event-driven (no polling). \
              Loaded {} persisted session offset(s).",
             storage_root.display(),
@@ -546,25 +546,25 @@ impl WindsurfWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("[windsurf] ERROR: cannot create watcher: {e}");
+                tracing::error!("[windsurf] ERROR: cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
-            eprintln!(
+            tracing::info!(
                 "[windsurf] WARN: cannot watch {}: {e}",
                 self.storage_root.display()
             );
             // Fall through — caller already logged the error; daemon continues for other adapters.
             return;
         }
-        eprintln!("[windsurf] Active — OS events only (kqueue/inotify). Zero CPU between writes.");
+        tracing::info!("[windsurf] Active — OS events only (kqueue/inotify). Zero CPU between writes.");
 
         loop {
             // Check shutdown before blocking on the channel.
             if *shutdown_rx.borrow() {
-                eprintln!("[windsurf] Shutdown — saving state.");
+                tracing::info!("[windsurf] Shutdown — saving state.");
                 save_state(&self.session_states);
                 break;
             }
@@ -583,10 +583,10 @@ impl WindsurfWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => eprintln!("[windsurf] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[windsurf] WARN: notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} // normal
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    eprintln!("[windsurf] Notify channel disconnected.");
+                    tracing::info!("[windsurf] Notify channel disconnected.");
                     break;
                 }
             }
@@ -724,7 +724,7 @@ impl WindsurfWatcher {
             // Same hash as the current pending — still within silence window.
             Some(p) if p.hash == current_hash => {
                 // `check_debounce_timeouts` will emit when 7 s have elapsed.
-                eprintln!("[windsurf] {filename}: hash stable, awaiting 3 s silence…");
+                tracing::info!("[windsurf] {filename}: hash stable, awaiting 3 s silence…");
             }
             // New or changed hash — reset the silence countdown.
             _ => {
@@ -741,7 +741,7 @@ impl WindsurfWatcher {
                     },
                     first_seen: Instant::now(),
                 });
-                eprintln!("[windsurf] {filename}: pending (silence countdown reset)");
+                tracing::info!("[windsurf] {filename}: pending (silence countdown reset)");
             }
         }
     }
@@ -767,9 +767,9 @@ impl WindsurfWatcher {
             let fname = PathBuf::from(&key);
             let fname = fname.file_name().unwrap_or_default().to_string_lossy();
             if let Err(e) = self.tx.blocking_send(event) {
-                eprintln!("[windsurf] WARN: channel closed: {e}");
+                tracing::warn!("[windsurf] WARN: channel closed: {e}");
             } else {
-                eprintln!("[windsurf] {fname}: emitted after ≥3 s silence");
+                tracing::info!("[windsurf] {fname}: emitted after ≥3 s silence");
             }
             if let Some(s) = self.session_states.get_mut(&key) {
                 s.committed_hash = hash;

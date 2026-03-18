@@ -14,6 +14,14 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 
+fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_target(true)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // App-state wrappers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -52,10 +60,10 @@ fn force_kill_pid(pid: u32, label: &str) {
     #[cfg(unix)]
     {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        eprintln!("[housekeeper] SIGKILL → zombie PID {pid} ({label})");
+        tracing::warn!("[housekeeper] SIGKILL → zombie PID {pid} ({label})");
     }
     #[cfg(not(unix))]
-    eprintln!("[housekeeper] zombie PID {pid} ({label}) — kill not supported on this platform");
+    tracing::warn!("[housekeeper] zombie PID {pid} ({label}) — kill not supported on this platform");
 }
 
 /// Drain completed-task entries: for each entry whose PID is still alive,
@@ -285,7 +293,7 @@ fn set_launch_on_login(enable: bool) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Err(e) = std::fs::write(&path, plist) {
-            eprintln!("[cortex_daemon] Failed to write LaunchAgent: {e}");
+            tracing::info!("[cortex_daemon] Failed to write LaunchAgent: {e}");
         } else {
             let _ = std::process::Command::new("launchctl")
                 .args(["load", "-w", &path.to_string_lossy()])
@@ -491,7 +499,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             let was = app.state::<SyncRunning>().0.fetch_not(Ordering::AcqRel);
             let now_running = !was;
             write_sync_state(now_running);
-            eprintln!(
+            tracing::info!(
                 "[cortex_daemon] Sync {}.",
                 if now_running { "resumed" } else { "paused" }
             );
@@ -499,7 +507,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "mod_sync_history" => {
             let flags = &app.state::<Modules>().0;
             let now = !flags.sync_history.fetch_not(Ordering::AcqRel);
-            eprintln!(
+            tracing::info!(
                 "[cortex_daemon] Memory history → {}.",
                 if now { "on" } else { "off" }
             );
@@ -508,7 +516,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             let flags = &app.state::<Modules>().0;
             let now = !flags.sync_rules.fetch_not(Ordering::AcqRel);
             cortex_sync::bootstrapper::RULES_SYNC_ENABLED.store(now, Ordering::Relaxed);
-            eprintln!(
+            tracing::info!(
                 "[cortex_daemon] Rules bootstrap → {}.",
                 if now { "on" } else { "off" }
             );
@@ -529,7 +537,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 _ => return,
             };
             let now = !flag.fetch_not(Ordering::AcqRel);
-            eprintln!(
+            tracing::info!(
                 "[cortex_daemon] Module '{id}' → {}.",
                 if now { "on" } else { "off" }
             );
@@ -537,7 +545,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "settings" => {
             let dir = cortex_sync::config::cortexast_dir();
             if let Err(e) = std::fs::create_dir_all(&dir) {
-                eprintln!("[cortex_daemon] Cannot create config dir: {e}");
+                tracing::error!("[cortex_daemon] Cannot create config dir: {e}");
                 return;
             }
             #[cfg(target_os = "macos")]
@@ -568,7 +576,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         _ => {}
     }
     if let Err(e) = refresh_tray_menu(app) {
-        eprintln!("[cortex_daemon] Menu refresh failed: {e}");
+        tracing::warn!("[cortex_daemon] Menu refresh failed: {e}");
     }
 }
 
@@ -577,6 +585,8 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn main() {
+    init_tracing();
+
     let sync_running: Arc<AtomicBool> = Arc::new(AtomicBool::new(true));
     let exiting_flag: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     write_sync_state(true);
@@ -651,7 +661,7 @@ fn main() {
                             *g = Some(h);
                         }
 
-                        eprintln!(
+                        tracing::info!(
                             "[cortex_daemon] Waiting for readiness: http://127.0.0.1:47474/api/health + tcp://127.0.0.1:47477"
                         );
 
@@ -663,12 +673,12 @@ fn main() {
                         match readiness {
                             Ok(Ok(())) => {
                                 write_sync_state(true);
-                                eprintln!(
+                                tracing::info!(
                                     "🚀 Cortex-Works is fully online and ready for connections!"
                                 );
                             }
                             Ok(Err(err)) => {
-                                eprintln!("[cortex_daemon] CRITICAL: {err}");
+                                tracing::error!("[cortex_daemon] CRITICAL: {err}");
                                 run_flag.store(false, Ordering::SeqCst);
                                 write_sync_state(false);
                                 if let Ok(mut g) = storage.lock() {
@@ -680,7 +690,7 @@ fn main() {
                                 app_handle.exit(1);
                             }
                             Err(join_err) => {
-                                eprintln!(
+                                tracing::error!(
                                     "[cortex_daemon] CRITICAL: readiness join failure: {join_err}"
                                 );
                                 run_flag.store(false, Ordering::SeqCst);
@@ -695,7 +705,7 @@ fn main() {
                             }
                         }
                     }
-                    Err(e) => eprintln!("[cortex_daemon] Sync daemon failed: {e:#}"),
+                    Err(e) => tracing::error!("[cortex_daemon] Sync daemon failed: {e:#}"),
                 }
             });
 

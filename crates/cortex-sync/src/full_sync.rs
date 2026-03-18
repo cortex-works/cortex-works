@@ -670,7 +670,7 @@ where
     {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("[full_sync] Cannot open journal for writing: {e}");
+            tracing::info!("[full_sync] Cannot open journal for writing: {e}");
             return SyncResult {
                 imported: 0,
                 skipped: total,
@@ -747,7 +747,7 @@ where
                 imported += 1;
             }
             Err(e) => {
-                eprintln!("[full_sync] Serialization error: {e}");
+                tracing::info!("[full_sync] Serialization error: {e}");
                 skipped += 1;
             }
         }

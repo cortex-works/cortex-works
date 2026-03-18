@@ -2282,6 +2282,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tokio",
+ "toml 0.8.2",
  "tonic",
  "tonic-build",
  "tower-http",
@@ -2399,6 +2400,8 @@ dependencies = [
  "sysinfo 0.32.1",
  "tauri",
  "tauri-build",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

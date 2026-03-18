@@ -223,7 +223,7 @@ impl ClaudeWatcher {
             home.join(".claude").join("projects").join("__pending")
         });
 
-        eprintln!(
+        tracing::info!(
             "[claude_code] Watching {} (JSONL dir: {})",
             project_path.display(),
             project_dir.display()
@@ -245,7 +245,7 @@ impl ClaudeWatcher {
     pub fn run_blocking(self, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
         // Ensure the target directory exists (create it if necessary).
         if let Err(e) = std::fs::create_dir_all(&self.project_dir) {
-            eprintln!(
+            tracing::info!(
                 "[claude_code] WARN: cannot create project dir {}: {e}",
                 self.project_dir.display()
             );
@@ -257,19 +257,19 @@ impl ClaudeWatcher {
         let mut watcher = match RecommendedWatcher::new(notify_tx, notify::Config::default()) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("[claude_code] ERROR: cannot create watcher: {e}");
+                tracing::error!("[claude_code] ERROR: cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.project_dir, RecursiveMode::NonRecursive) {
-            eprintln!(
+            tracing::info!(
                 "[claude_code] WARN: cannot watch {}: {e}",
                 self.project_dir.display()
             );
         }
 
-        eprintln!(
+        tracing::info!(
             "[claude_code] Active — watching for *.jsonl events in {}",
             self.project_dir.display()
         );
@@ -281,7 +281,7 @@ impl ClaudeWatcher {
         loop {
             // Check shutdown flag between events (non-blocking).
             if *shutdown_rx.borrow() {
-                eprintln!("[claude_code] Shutdown signal — stopping.");
+                tracing::info!("[claude_code] Shutdown signal — stopping.");
                 break;
             }
 
@@ -291,13 +291,13 @@ impl ClaudeWatcher {
                     self.handle_notify_event(event);
                 }
                 Ok(Err(e)) => {
-                    eprintln!("[claude_code] WARN: notify error: {e}");
+                    tracing::warn!("[claude_code] WARN: notify error: {e}");
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     // Normal — just loop and re-check shutdown.
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    eprintln!("[claude_code] Notify channel disconnected — stopping.");
+                    tracing::info!("[claude_code] Notify channel disconnected — stopping.");
                     break;
                 }
             }
@@ -317,7 +317,7 @@ impl ClaudeWatcher {
                 continue;
             }
 
-            eprintln!("[claude_code] Event on: {}", path.display());
+            tracing::info!("[claude_code] Event on: {}", path.display());
             self.process_jsonl_file(&path);
         }
     }
@@ -327,7 +327,7 @@ impl ClaudeWatcher {
         match parse_jsonl_session(path) {
             Ok((session_id, intent, decision)) => {
                 if intent.is_empty() && decision.is_empty() {
-                    eprintln!("[claude_code] WARN: {} — no messages yet", path.display());
+                    tracing::warn!("[claude_code] WARN: {} — no messages yet", path.display());
                     return;
                 }
 
@@ -351,10 +351,10 @@ impl ClaudeWatcher {
                 };
 
                 if let Err(e) = self.tx.blocking_send(event) {
-                    eprintln!("[claude_code] WARN: channel closed: {e}");
+                    tracing::warn!("[claude_code] WARN: channel closed: {e}");
                 }
             }
-            Err(e) => eprintln!("[claude_code] ERROR: parse_jsonl_session: {e}"),
+            Err(e) => tracing::error!("[claude_code] ERROR: parse_jsonl_session: {e}"),
         }
     }
 }

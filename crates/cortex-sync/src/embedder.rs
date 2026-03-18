@@ -128,7 +128,7 @@ mod tests {
             cosine < 0.99,
             "Different texts should produce distinct vectors (cosine={cosine:.4})"
         );
-        println!("  cosine similarity between different texts: {cosine:.4}");
+        tracing::info!("  cosine similarity between different texts: {cosine:.4}");
     }
 
     /// Embedder::shared() wraps in Arc correctly.

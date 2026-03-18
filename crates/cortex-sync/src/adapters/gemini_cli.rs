@@ -94,7 +94,7 @@ impl GeminiWatcher {
         if !self.storage_root.exists() {
             return;
         }
-        eprintln!(
+        tracing::info!(
             "[gemini_cli] Active — OS events only (kqueue/inotify). Zero CPU between writes."
         );
 
@@ -105,13 +105,13 @@ impl GeminiWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("[gemini_cli] ERROR: cannot create watcher: {e}");
+                tracing::error!("[gemini_cli] ERROR: cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
-            eprintln!(
+            tracing::info!(
                 "[gemini_cli] WARN: cannot watch {}: {e}",
                 self.storage_root.display()
             );
@@ -120,7 +120,7 @@ impl GeminiWatcher {
 
         loop {
             if *shutdown_rx.borrow() {
-                eprintln!("[gemini_cli] Shutdown — saving state.");
+                tracing::info!("[gemini_cli] Shutdown — saving state.");
                 save_state(&self.session_states);
                 break;
             }
@@ -136,10 +136,10 @@ impl GeminiWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => eprintln!("[gemini_cli] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[gemini_cli] WARN: notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    eprintln!("[gemini_cli] Notify channel disconnected.");
+                    tracing::info!("[gemini_cli] Notify channel disconnected.");
                     break;
                 }
             }

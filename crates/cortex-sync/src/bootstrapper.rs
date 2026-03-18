@@ -126,7 +126,7 @@ pub fn run_for_project_with_ide(project_path: &Path, ide: Option<&str>) {
 
     let disable_flag = canonical.join(".cortex_disable_rules");
     if disable_flag.exists() {
-        eprintln!(
+        tracing::info!(
             "[cortex_sync] bootstrapper: opt-out flag detected ({}), skipping",
             disable_flag.display()
         );
@@ -136,7 +136,7 @@ pub fn run_for_project_with_ide(project_path: &Path, ide: Option<&str>) {
     let targets = targets_for_ide(&canonical, ide);
     for target in &targets {
         if let Err(e) = prepend_payload_if_missing(target) {
-            eprintln!(
+            tracing::info!(
                 "[cortex_sync] bootstrapper: failed to inject into {}: {e}",
                 target.display()
             );
@@ -371,7 +371,7 @@ fn prepend_payload_if_missing(path: &Path) -> Result<(), Box<dyn std::error::Err
                 return Ok(());
             }
             write_atomic(path, &final_payload)?;
-            eprintln!(
+            tracing::info!(
                 "[cortex_sync] bootstrapper: updated directives in {}",
                 path.display()
             );
@@ -380,7 +380,7 @@ fn prepend_payload_if_missing(path: &Path) -> Result<(), Box<dyn std::error::Err
     }
 
     write_atomic(path, &final_payload)?;
-    eprintln!(
+    tracing::info!(
         "[cortex_sync] bootstrapper: wrote directives into {}",
         path.display()
     );

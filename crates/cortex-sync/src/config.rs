@@ -92,14 +92,14 @@ impl CortexastConfig {
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("[cortex_sync] WARN: could not read {}: {e}", path.display());
+                tracing::warn!("[cortex_sync] WARN: could not read {}: {e}", path.display());
                 return Self::default();
             }
         };
         match serde_json::from_str::<Self>(&content) {
             Ok(cfg) => cfg,
             Err(e) => {
-                eprintln!(
+                tracing::info!(
                     "[cortex_sync] WARN: could not parse {}: {e}",
                     path.display()
                 );
@@ -189,7 +189,7 @@ mod tests {
     fn config_defaults_when_file_absent() {
         let tmp = TempDir::new().unwrap();
         let cfg = CortexastConfig::load(tmp.path());
-        println!("[config_defaults] {cfg:?}");
+        tracing::info!("[config_defaults] {cfg:?}");
         assert!(
             cfg.rules_engine.enable_sync,
             "enable_sync must default to true"
@@ -211,7 +211,7 @@ mod tests {
         )
         .unwrap();
         let cfg = CortexastConfig::load(tmp.path());
-        println!("[config_full] {cfg:?}");
+        tracing::info!("[config_full] {cfg:?}");
         assert!(cfg.rules_engine.enable_sync);
         assert_eq!(
             cfg.rules_engine.team_cluster_id.as_deref(),
@@ -233,7 +233,7 @@ mod tests {
         )
         .unwrap();
         let cfg = CortexastConfig::load(tmp.path());
-        println!("[config_disable_sync] {cfg:?}");
+        tracing::info!("[config_disable_sync] {cfg:?}");
         assert!(
             !cfg.rules_engine.enable_sync,
             "enable_sync must parse as false"
@@ -251,6 +251,6 @@ mod tests {
             dir.ends_with("cluster"),
             "cluster dir must end with 'cluster', got: {dir:?}"
         );
-        println!("[cortexast_cluster_dir] {}", dir.display());
+        tracing::info!("[cortexast_cluster_dir] {}", dir.display());
     }
 }

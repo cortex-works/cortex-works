@@ -36,6 +36,6 @@ fn main() -> Result<()> {
         }
     }
 
-    println!("seeded multilingual agent rules: {created} created, {updated} updated");
+    tracing::info!("seeded multilingual agent rules: {created} created, {updated} updated");
     Ok(())
 }

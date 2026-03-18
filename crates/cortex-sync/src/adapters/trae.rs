@@ -124,7 +124,7 @@ impl TraeWatcher {
         }
 
         let processed = load_trae_state();
-        eprintln!(
+        tracing::info!(
             "[trae] Watching {} — polling every 5 s. Loaded {} persisted workspace(s).",
             storage_root.display(),
             processed.len()
@@ -145,7 +145,7 @@ impl TraeWatcher {
             tokio::select! {
                 biased;
                 _ = shutdown_rx.changed() => {
-                    eprintln!("[trae] Shutdown signal — saving state.");
+                    tracing::info!("[trae] Shutdown signal — saving state.");
                     save_trae_state(&self.processed);
                     break;
                 }
@@ -167,7 +167,7 @@ impl TraeWatcher {
             {
                 Ok(ws) => ws,
                 Err(e) => {
-                    eprintln!("[trae] WARN: spawn_blocking panic: {e}");
+                    tracing::warn!("[trae] WARN: spawn_blocking panic: {e}");
                     return;
                 }
             };
@@ -232,9 +232,9 @@ impl TraeWatcher {
             };
 
             if let Err(e) = self.tx.send(event).await {
-                eprintln!("[trae] WARN: channel closed: {e}");
+                tracing::warn!("[trae] WARN: channel closed: {e}");
             } else {
-                eprintln!(
+                tracing::info!(
                     "[trae] Emitted {} new prompt(s) for workspace {} (project: {})",
                     new_prompts.len(),
                     ws_key,

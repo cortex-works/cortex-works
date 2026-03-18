@@ -220,7 +220,7 @@ async fn upsert_code_nodes_async(db: &LanceDb, nodes: &[CodeNode]) -> Result<()>
             || (lower.contains("different schema") && lower.contains("append"));
 
         if is_schema_mismatch {
-            eprintln!(
+            tracing::info!(
                 "[cortex-db][CRITICAL] code_nodes schema mismatch detected during upsert. \
 This usually means stale local Lance files from an older schema. \
 Please stop sync processes and delete the local `.lance` directory, then restart indexing. \

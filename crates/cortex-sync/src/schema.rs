@@ -333,9 +333,9 @@ mod tests {
         let line = entry.to_jsonl_line().expect("serialization must succeed");
 
         // Print for visual inspection (visible with `cargo test -- --nocapture`)
-        println!("\n─── JSONL line output ───");
-        println!("{line}");
-        println!("─────────────────────────\n");
+        tracing::info!("\n─── JSONL line output ───");
+        tracing::info!("{line}");
+        tracing::info!("─────────────────────────\n");
 
         // Invariants
         assert!(!line.is_empty(), "JSONL line must not be empty");

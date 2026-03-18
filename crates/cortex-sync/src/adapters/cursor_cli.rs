@@ -368,7 +368,7 @@ impl CursorWatcher {
     pub fn new(project_path: &Path, tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
         let hash_dir = cursor_project_hash_dir(project_path)?;
 
-        eprintln!(
+        tracing::info!(
             "[cursor_cli] Watching {} (hash dir: {})",
             project_path.display(),
             hash_dir.display()
@@ -379,7 +379,7 @@ impl CursorWatcher {
         // for every entry starts as `None` — the first poll re-observes the
         // current hash and begins a fresh silence countdown if needed.
         let mut session_states = load_cursor_state();
-        eprintln!(
+        tracing::info!(
             "[cursor_cli] Loaded {} persisted session hashes.",
             session_states.len()
         );
@@ -419,7 +419,7 @@ impl CursorWatcher {
                 }
             }
             if bootstrapped > 0 {
-                eprintln!(
+                tracing::info!(
                     "[cursor_cli] First-run: pre-seeded {bootstrapped} existing session(s) \
                      — will not re-emit old conversations."
                 );
@@ -453,7 +453,7 @@ impl CursorWatcher {
                 // Shutdown takes priority so we don't do a final spurious scan
                 // after the main process has already exited.
                 _ = shutdown_rx.changed() => {
-                    eprintln!("[cursor_cli] Shutdown signal received — saving state and stopping.");
+                    tracing::info!("[cursor_cli] Shutdown signal received — saving state and stopping.");
                     save_cursor_state(&self.session_states);
                     break;
                 }
@@ -477,11 +477,11 @@ impl CursorWatcher {
             match tokio::task::spawn_blocking(move || cursor_session_dirs(&hash_dir)).await {
                 Ok(Ok(dirs)) => dirs,
                 Ok(Err(e)) => {
-                    eprintln!("[cursor_cli] WARN: could not list sessions: {e}");
+                    tracing::warn!("[cursor_cli] WARN: could not list sessions: {e}");
                     return;
                 }
                 Err(e) => {
-                    eprintln!("[cursor_cli] WARN: spawn_blocking panicked: {e}");
+                    tracing::warn!("[cursor_cli] WARN: spawn_blocking panicked: {e}");
                     return;
                 }
             };
@@ -505,11 +505,11 @@ impl CursorWatcher {
                 {
                     Ok(Ok(pair)) => pair,
                     Ok(Err(e)) => {
-                        eprintln!("[cursor_cli] WARN: extract_session_text({session_id}): {e}");
+                        tracing::warn!("[cursor_cli] WARN: extract_session_text({session_id}): {e}");
                         continue;
                     }
                     Err(e) => {
-                        eprintln!("[cursor_cli] WARN: spawn_blocking panic ({session_id}): {e}");
+                        tracing::warn!("[cursor_cli] WARN: spawn_blocking panic ({session_id}): {e}");
                         continue;
                     }
                 };
@@ -582,7 +582,7 @@ impl CursorWatcher {
                         },
                         first_seen: Instant::now(),
                     });
-                    eprintln!(
+                    tracing::info!(
                         "[cursor_cli] Session {session_id}: pending (AI still typing — silence countdown reset)"
                     );
                 }
@@ -590,9 +590,9 @@ impl CursorWatcher {
                 TickAction::Emit { event, hash } => {
                     // Send the event (async — no live state borrow here).
                     if let Err(e) = self.tx.send(event).await {
-                        eprintln!("[cursor_cli] WARN: channel closed: {e}");
+                        tracing::warn!("[cursor_cli] WARN: channel closed: {e}");
                     } else {
-                        eprintln!("[cursor_cli] Session {session_id}: emitted after ≥3 s silence");
+                        tracing::info!("[cursor_cli] Session {session_id}: emitted after ≥3 s silence");
                     }
                     // Commit the hash and clear the pending window.
                     let state = self.session_states.get_mut(&session_id).unwrap();
@@ -680,10 +680,10 @@ impl CursorGlobalWatcher {
         let db_path = super::db_util::cursor_global_storage_db()
             .context("Cursor globalStorage/state.vscdb not found")?;
 
-        eprintln!("[cursor_global] Watching {}", db_path.display());
+        tracing::info!("[cursor_global] Watching {}", db_path.display());
 
         let committed = load_cursor_global_state();
-        eprintln!(
+        tracing::info!(
             "[cursor_global] Loaded {} persisted composer hashes.",
             committed.len()
         );
@@ -703,7 +703,7 @@ impl CursorGlobalWatcher {
             tokio::select! {
                 biased;
                 _ = shutdown_rx.changed() => {
-                    eprintln!("[cursor_global] Shutdown signal — saving state.");
+                    tracing::info!("[cursor_global] Shutdown signal — saving state.");
                     save_cursor_global_state(&self.committed);
                     break;
                 }
@@ -723,11 +723,11 @@ impl CursorGlobalWatcher {
             match tokio::task::spawn_blocking(move || Self::extract_all_sessions(&db_path)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
-                    eprintln!("[cursor_global] WARN: extract failed: {e}");
+                    tracing::warn!("[cursor_global] WARN: extract failed: {e}");
                     return;
                 }
                 Err(e) => {
-                    eprintln!("[cursor_global] WARN: spawn_blocking panic: {e}");
+                    tracing::warn!("[cursor_global] WARN: spawn_blocking panic: {e}");
                     return;
                 }
             };
@@ -757,9 +757,9 @@ impl CursorGlobalWatcher {
             };
 
             if let Err(e) = self.tx.send(event).await {
-                eprintln!("[cursor_global] WARN: channel closed: {e}");
+                tracing::warn!("[cursor_global] WARN: channel closed: {e}");
             } else {
-                eprintln!(
+                tracing::info!(
                     "[cursor_global] Emitted composer session: {}",
                     session.composer_id
                 );

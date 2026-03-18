@@ -89,7 +89,7 @@ fn load_state() -> HashMap<String, SessionState> {
     for state in states.values_mut() {
         if let Some(ref si) = state.sticky_intent.clone() {
             if is_generic_intent(si) {
-                eprintln!(
+                tracing::info!(
                     "[antigravity] migration: clearing bad sticky_intent {:?}",
                     si
                 );
@@ -466,7 +466,7 @@ impl AntigravityWatcher {
     pub fn run_blocking(self, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
         let root = &self.brain_root;
         if !root.exists() {
-            eprintln!("[antigravity] brain root not found: {root:?} — idle.");
+            tracing::info!("[antigravity] brain root not found: {root:?} — idle.");
             while !*shutdown_rx.borrow() {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
@@ -498,21 +498,21 @@ impl AntigravityWatcher {
             .expect("antigravity: failed to create watcher");
 
         if let Err(e) = watcher.watch(root, RecursiveMode::Recursive) {
-            eprintln!("[antigravity] WARN: cannot watch {root:?}: {e}");
+            tracing::warn!("[antigravity] WARN: cannot watch {root:?}: {e}");
             return;
         }
-        eprintln!(
+        tracing::info!(
             "[antigravity] Watching {root:?} — event-driven (no polling). \
              Loaded {} persisted session(s).",
             states.len()
         );
-        eprintln!(
+        tracing::info!(
             "[antigravity] Active — OS events only (kqueue/inotify). Zero CPU between writes."
         );
 
         loop {
             if *shutdown_rx.borrow() {
-                eprintln!("[antigravity] Shutdown — saving state.");
+                tracing::info!("[antigravity] Shutdown — saving state.");
                 save_state(&states);
                 break;
             }
@@ -665,7 +665,7 @@ impl AntigravityWatcher {
                         continue;
                     }
                 }
-                eprintln!("[antigravity] emitted session: {sid}");
+                tracing::info!("[antigravity] emitted session: {sid}");
                 // Update committed_hash while PRESERVING sticky values set by process_dir.
                 let entry = states.entry(sid.clone()).or_default();
                 entry.committed_hash = pev.hash;

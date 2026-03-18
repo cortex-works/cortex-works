@@ -80,7 +80,7 @@ pub struct DaemonHandle {
 impl Drop for DaemonHandle {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
-        eprintln!("[cortex_sync] DaemonHandle dropped — watchers stopping.");
+        tracing::info!("[cortex_sync] DaemonHandle dropped — watchers stopping.");
     }
 }
 
@@ -187,7 +187,7 @@ async fn kill_existing_on_port(port: u16) {
         return; // port is free
     }
 
-    eprintln!("[cortex_sync] Port {port} occupied by PID(s) {pids:?} — force-killing…");
+    tracing::info!("[cortex_sync] Port {port} occupied by PID(s) {pids:?} — force-killing…");
 
     // SIGTERM first so the old instance can flush state.
     for &pid in &pids {
@@ -208,7 +208,7 @@ async fn kill_existing_on_port(port: u16) {
             break; // port is free
         }
     }
-    eprintln!("[cortex_sync] Port {port} released.");
+    tracing::info!("[cortex_sync] Port {port} released.");
 }
 
 #[cfg(not(unix))]
@@ -235,16 +235,16 @@ pub async fn start_daemon(
     std::fs::create_dir_all(&cluster_dir)
         .with_context(|| format!("Cannot create cluster dir: {}", cluster_dir.display()))?;
 
-    eprintln!("[cortex_sync] ═══════════════════════════════════════════");
-    eprintln!("[cortex_sync]  cortex-sync — Cortex Command Center");
-    eprintln!("[cortex_sync]  Schema    : v{}", schema::SCHEMA_VERSION);
-    eprintln!("[cortex_sync]  Session   : {session_id}");
-    eprintln!("[cortex_sync]  Journal   : {}", output_path.display());
-    eprintln!(
+    tracing::info!("[cortex_sync] ═══════════════════════════════════════════");
+    tracing::info!("[cortex_sync]  cortex-sync — Cortex Command Center");
+    tracing::info!("[cortex_sync]  Schema    : v{}", schema::SCHEMA_VERSION);
+    tracing::info!("[cortex_sync]  Session   : {session_id}");
+    tracing::info!("[cortex_sync]  Journal   : {}", output_path.display());
+    tracing::info!(
         "[cortex_sync]  Dashboard : http://127.0.0.1:{}",
         api::DASHBOARD_PORT
     );
-    eprintln!("[cortex_sync] ═══════════════════════════════════════════");
+    tracing::info!("[cortex_sync] ═══════════════════════════════════════════");
 
     // ── Journal writer ───────────────────────────────────────────────────────
     let writer_config = WriterConfig::new(&output_path);
@@ -294,9 +294,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::spawn(async move { w.run(rx).await });
-            eprintln!("[cortex_sync] CursorWatcher started for {}", cwd.display());
+            tracing::info!("[cortex_sync] CursorWatcher started for {}", cwd.display());
         }
-        Err(e) => eprintln!("[cortex_sync] CursorWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] CursorWatcher unavailable: {e}"),
     }
 
     // ── Cursor globalStorage watcher (composerData in state.vscdb) ───────────
@@ -304,9 +304,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::spawn(async move { w.run(rx).await });
-            eprintln!("[cortex_sync] CursorGlobalWatcher started");
+            tracing::info!("[cortex_sync] CursorGlobalWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] CursorGlobalWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] CursorGlobalWatcher unavailable: {e}"),
     }
 
     // ── Claude Code watcher ──────────────────────────────────────────────────
@@ -314,9 +314,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] ClaudeWatcher started for {}", cwd.display());
+            tracing::info!("[cortex_sync] ClaudeWatcher started for {}", cwd.display());
         }
-        Err(e) => eprintln!("[cortex_sync] ClaudeWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] ClaudeWatcher unavailable: {e}"),
     }
 
     // ── VS Code Copilot watcher ──────────────────────────────────────────────
@@ -324,9 +324,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] VSCodeCopilotWatcher started");
+            tracing::info!("[cortex_sync] VSCodeCopilotWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] VSCodeCopilotWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] VSCodeCopilotWatcher unavailable: {e}"),
     }
 
     // ── Windsurf watcher ─────────────────────────────────────────────────────
@@ -334,9 +334,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] WindsurfWatcher started");
+            tracing::info!("[cortex_sync] WindsurfWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] WindsurfWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] WindsurfWatcher unavailable: {e}"),
     }
 
     // ── Trae watcher ─────────────────────────────────────────────────────────
@@ -344,9 +344,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::spawn(async move { w.run(rx).await });
-            eprintln!("[cortex_sync] TraeWatcher started");
+            tracing::info!("[cortex_sync] TraeWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] TraeWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] TraeWatcher unavailable: {e}"),
     }
 
     // ── Codex CLI watcher ────────────────────────────────────────────────────
@@ -354,9 +354,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] CodexWatcher started");
+            tracing::info!("[cortex_sync] CodexWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] CodexWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] CodexWatcher unavailable: {e}"),
     }
 
     // ── Droid CLI watcher ────────────────────────────────────────────────────
@@ -364,9 +364,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] DroidWatcher started");
+            tracing::info!("[cortex_sync] DroidWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] DroidWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] DroidWatcher unavailable: {e}"),
     }
 
     // ── Gemini CLI watcher ───────────────────────────────────────────────────
@@ -374,9 +374,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] GeminiWatcher started");
+            tracing::info!("[cortex_sync] GeminiWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] GeminiWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] GeminiWatcher unavailable: {e}"),
     }
 
     // ── Antigravity watcher ──────────────────────────────────────────────────
@@ -384,9 +384,9 @@ pub async fn start_daemon(
         Ok(w) => {
             let rx = shutdown_rx.clone();
             tokio::task::spawn_blocking(move || w.run_blocking(rx));
-            eprintln!("[cortex_sync] AntigravityWatcher started");
+            tracing::info!("[cortex_sync] AntigravityWatcher started");
         }
-        Err(e) => eprintln!("[cortex_sync] AntigravityWatcher unavailable: {e}"),
+        Err(e) => tracing::info!("[cortex_sync] AntigravityWatcher unavailable: {e}"),
     }
 
     // ── Axum dashboard ───────────────────────────────────────────────────────
@@ -403,22 +403,22 @@ pub async fn start_daemon(
     tokio::spawn(async move {
         if let Err(e) = api::serve_on(dashboard_listener, dashboard_state, dashboard_shutdown).await
         {
-            eprintln!("[cortex_sync] Dashboard error: {e}");
+            tracing::info!("[cortex_sync] Dashboard error: {e}");
         }
     });
 
     // ── Background code indexer ──────────────────────────────────────────────
     let indexer_handle: Option<indexer::IndexerHandle> = {
-        eprintln!("[cortex_sync] Code indexer started.");
+        tracing::info!("[cortex_sync] Code indexer started.");
         let handle = indexer::spawn_indexer(shutdown_rx.clone());
         if found_workspace_marker {
             let scan_path = cwd.to_string_lossy().to_string();
             let _ = handle
                 .tx
                 .try_send(indexer::IndexEvent::ScanProject(scan_path.clone()));
-            eprintln!("[cortex_sync] Queued initial full scan of {scan_path}");
+            tracing::info!("[cortex_sync] Queued initial full scan of {scan_path}");
         } else {
-            eprintln!(
+            tracing::info!(
                 "[cortex_sync] Skipping initial full scan (no workspace marker found from cwd={})",
                 cwd.display()
             );
@@ -442,14 +442,14 @@ pub async fn start_daemon(
                     let mut watcher = match RecommendedWatcher::new(ntx, Config::default()) {
                         Ok(w) => w,
                         Err(e) => {
-                            eprintln!("[cortex_sync] file-delete watcher init failed: {e}");
+                            tracing::info!("[cortex_sync] file-delete watcher init failed: {e}");
                             return;
                         }
                     };
                     for proj in &projects {
                         let _ = watcher.watch(std::path::Path::new(proj), RecursiveMode::Recursive);
                     }
-                    eprintln!(
+                    tracing::info!(
                         "[cortex_sync] File-delete watcher active on {} project(s)",
                         projects.len()
                     );
@@ -493,7 +493,7 @@ pub async fn start_daemon(
                 });
             }
             Ok(_) => {}
-            Err(e) => eprintln!("[cortex_sync] File-delete watcher: gRPC query failed: {e}"),
+            Err(e) => tracing::info!("[cortex_sync] File-delete watcher: gRPC query failed: {e}"),
         }
     }
 
@@ -550,7 +550,7 @@ pub async fn start_daemon(
             match writer_evt.lock() {
                 Ok(mut w) => {
                     if let Err(e) = w.write_entry(&entry) {
-                        eprintln!("[cortex_sync] write_entry failed: {e}");
+                        tracing::info!("[cortex_sync] write_entry failed: {e}");
                     } else if let Some(ref idx) = indexer_handle {
                         // Post a FileModified event for every touched file so
                         // the background indexer keeps `code_nodes` up to date.
@@ -562,12 +562,12 @@ pub async fn start_daemon(
                         }
                     }
                 }
-                Err(_) => eprintln!("[cortex_sync] writer mutex poisoned"),
+                Err(_) => tracing::info!("[cortex_sync] writer mutex poisoned"),
             }
         }
     });
 
-    eprintln!(
+    tracing::info!(
         "[cortex_sync] Ready. POST to http://127.0.0.1:{}/api/remember",
         api::DASHBOARD_PORT
     );
@@ -602,13 +602,13 @@ pub async fn run_daemon(sync_running: Arc<AtomicBool>) -> Result<()> {
         .await
         .context("Failed to listen for Ctrl-C signal")?;
 
-    eprintln!("\n[cortex_sync] Shutting down…");
+    tracing::info!("\n[cortex_sync] Shutting down…");
     drop(handle); // sends shutdown signal to all watcher tasks
 
     // Grace period — give spawned tasks ~500 ms to reach their shutdown
     // branches and flush persisted state before the runtime is torn down.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-    eprintln!("[cortex_sync] Done.");
+    tracing::info!("[cortex_sync] Done.");
     Ok(())
 }

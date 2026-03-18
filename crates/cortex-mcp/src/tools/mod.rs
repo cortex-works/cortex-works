@@ -543,6 +543,7 @@ fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, Stri
 /// Runs on `crate::GLOBAL_RUNTIME` with a **10-second timeout** so a hanging
 /// `cargo` lock or registry fetch can never freeze the stdio MCP loop.
 pub(super) fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<String> {
+    use std::fs;
     use std::path::Path;
     use tokio::process::Command;
     use tokio::time::{Duration, timeout};
@@ -581,51 +582,148 @@ pub(super) fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> O
         .unwrap_or_default();
 
     struct LinterSpec {
-        bin: &'static str,
+        bin: String,
         args: Vec<String>,
         cwd: PathBuf,
     }
 
-    let spec = match ext.as_str() {
-        "rs" => {
-            let cargo_root = abs_file
-                .ancestors()
-                .skip(1)
-                .find(|p| p.join("Cargo.toml").exists())
-                .map(|p| p.to_path_buf())
-                .or_else(|| workspace_roots.first().cloned())
-                .unwrap_or_else(|| parent_dir.clone());
-            LinterSpec {
-                bin: "cargo",
-                args: vec![
-                    "check".to_string(),
-                    "--color".to_string(),
-                    "never".to_string(),
-                    "-q".to_string(),
-                ],
-                cwd: cargo_root,
+    fn json_lookup_lint_command(root: &Path, ext: &str) -> Option<String> {
+        let path = root.join(".cortex").join("config.json");
+        let raw = fs::read_to_string(path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let keys = [ext.to_string(), format!(".{ext}")];
+
+        for k in &keys {
+            let candidates = [
+                value.get("lint_command").and_then(|v| v.get(k)),
+                value.get("lint_commands").and_then(|v| v.get(k)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("commands"))
+                    .and_then(|v| v.get(k)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("overrides"))
+                    .and_then(|v| v.get(k)),
+            ];
+            for candidate in candidates {
+                if let Some(command) = candidate.and_then(|v| v.as_str()) {
+                    let command = command.trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
+                }
             }
         }
-        "ts" | "tsx" => {
-            let ts_root = abs_file
-                .ancestors()
-                .skip(1)
-                .find(|p| p.join("tsconfig.json").exists())
-                .map(|p| p.to_path_buf())
-                .or_else(|| workspace_roots.first().cloned())
-                .unwrap_or_else(|| parent_dir.clone());
-            LinterSpec {
-                bin: "tsc",
-                args: vec!["--noEmit".to_string()],
-                cwd: ts_root,
+        None
+    }
+
+    fn toml_lookup_lint_command(root: &Path, ext: &str) -> Option<String> {
+        let path = root.join("cortex.toml");
+        let raw = fs::read_to_string(path).ok()?;
+        let value: toml::Value = toml::from_str(&raw).ok()?;
+        let keys = [ext.to_string(), format!(".{ext}")];
+
+        for k in &keys {
+            let candidates = [
+                value.get("lint_command").and_then(|v| v.get(k)),
+                value.get("lint_commands").and_then(|v| v.get(k)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("commands"))
+                    .and_then(|v| v.get(k)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("overrides"))
+                    .and_then(|v| v.get(k)),
+            ];
+            for candidate in candidates {
+                if let Some(command) = candidate.and_then(|v| v.as_str()) {
+                    let command = command.trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
+                }
             }
         }
-        "py" => LinterSpec {
-            bin: "python3",
-            args: vec!["-m".to_string(), "py_compile".to_string(), file_str],
-            cwd: parent_dir,
-        },
-        _ => return None,
+        None
+    }
+
+    fn resolve_custom_lint_command(
+        workspace_roots: &[PathBuf],
+        ext: &str,
+        abs_file: &Path,
+    ) -> Option<(PathBuf, String)> {
+        for root in workspace_roots {
+            let cmd = json_lookup_lint_command(root, ext)
+                .or_else(|| toml_lookup_lint_command(root, ext));
+            if let Some(command) = cmd {
+                let expanded = command
+                    .replace("{file}", &abs_file.to_string_lossy())
+                    .replace("{ext}", ext)
+                    .replace("{workspace}", &root.to_string_lossy());
+                return Some((root.clone(), expanded));
+            }
+        }
+        None
+    }
+
+    let spec = if let Some((root, command)) = resolve_custom_lint_command(workspace_roots, &ext, &abs_file) {
+        #[cfg(target_os = "windows")]
+        let spec = LinterSpec {
+            bin: "cmd".to_string(),
+            args: vec!["/C".to_string(), command],
+            cwd: root,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let spec = LinterSpec {
+            bin: "sh".to_string(),
+            args: vec!["-c".to_string(), command],
+            cwd: root,
+        };
+        spec
+    } else {
+        match ext.as_str() {
+            "rs" => {
+                let cargo_root = abs_file
+                    .ancestors()
+                    .skip(1)
+                    .find(|p| p.join("Cargo.toml").exists())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| workspace_roots.first().cloned())
+                    .unwrap_or_else(|| parent_dir.clone());
+                LinterSpec {
+                    bin: "cargo".to_string(),
+                    args: vec![
+                        "check".to_string(),
+                        "--color".to_string(),
+                        "never".to_string(),
+                        "-q".to_string(),
+                    ],
+                    cwd: cargo_root,
+                }
+            }
+            "ts" | "tsx" => {
+                let ts_root = abs_file
+                    .ancestors()
+                    .skip(1)
+                    .find(|p| p.join("tsconfig.json").exists())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| workspace_roots.first().cloned())
+                    .unwrap_or_else(|| parent_dir.clone());
+                LinterSpec {
+                    bin: "tsc".to_string(),
+                    args: vec!["--noEmit".to_string()],
+                    cwd: ts_root,
+                }
+            }
+            "py" => LinterSpec {
+                bin: "python3".to_string(),
+                args: vec!["-m".to_string(), "py_compile".to_string(), file_str],
+                cwd: parent_dir,
+            },
+            _ => return None,
+        }
     };
 
     const LINT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -644,7 +742,7 @@ Please double-check your syntax manually.";
         async move {
             tracing::info!(target: "cortex_lint", args = ?spec.args, "auto-linter started");
             let run = async {
-                Command::new(spec.bin)
+                Command::new(&spec.bin)
                     .args(&spec.args)
                     .current_dir(&spec.cwd)
                     .output()

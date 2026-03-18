@@ -49,7 +49,7 @@ pub fn open_wal_readonly(path: &Path) -> Result<Connection> {
     // we log and continue, matching SpecStory's behaviour exactly:
     //   go: `if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil { slog.Warn(...) }`
     if let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
-        eprintln!("[db_util] WARN: PRAGMA journal_mode=WAL failed (non-fatal): {e}");
+        tracing::warn!("[db_util] WARN: PRAGMA journal_mode=WAL failed (non-fatal): {e}");
     }
 
     Ok(conn)

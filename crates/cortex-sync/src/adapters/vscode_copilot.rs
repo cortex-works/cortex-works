@@ -686,7 +686,7 @@ impl VSCodeCopilotWatcher {
     pub fn new(tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
         let storage_root = vscode_workspace_storage_root()?;
         let session_states = load_state();
-        eprintln!(
+        tracing::info!(
             "[vscode_copilot] Watching {} — event-driven (no polling). \
              Loaded {} persisted session offset(s).",
             storage_root.display(),
@@ -708,27 +708,27 @@ impl VSCodeCopilotWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("[vscode_copilot] ERROR: cannot create watcher: {e}");
+                tracing::error!("[vscode_copilot] ERROR: cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
-            eprintln!(
+            tracing::info!(
                 "[vscode_copilot] WARN: cannot watch {}: {e}",
                 self.storage_root.display()
             );
             // Fall through — caller already logged the error; daemon continues for other adapters.
             return;
         }
-        eprintln!(
+        tracing::info!(
             "[vscode_copilot] Active — OS events only (kqueue/inotify). Zero CPU between writes."
         );
 
         loop {
             // Check shutdown before blocking on the channel.
             if *shutdown_rx.borrow() {
-                eprintln!("[vscode_copilot] Shutdown — saving state.");
+                tracing::info!("[vscode_copilot] Shutdown — saving state.");
                 save_state(&self.session_states);
                 break;
             }
@@ -747,10 +747,10 @@ impl VSCodeCopilotWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => eprintln!("[vscode_copilot] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[vscode_copilot] WARN: notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} // normal
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    eprintln!("[vscode_copilot] Notify channel disconnected.");
+                    tracing::info!("[vscode_copilot] Notify channel disconnected.");
                     break;
                 }
             }
@@ -877,7 +877,7 @@ impl VSCodeCopilotWatcher {
         // Drop events with opaque paths (MD5 hash dir names or "Unknown Project").
         // These carry no useful codebase context and pollute the timeline.
         if is_opaque_path(&project_path) {
-            eprintln!("[vscode_copilot] {filename}: dropping event — opaque path {project_path:?}");
+            tracing::info!("[vscode_copilot] {filename}: dropping event — opaque path {project_path:?}");
             return;
         }
 
@@ -896,7 +896,7 @@ impl VSCodeCopilotWatcher {
             // Same hash as the current pending — still within silence window.
             Some(p) if p.hash == current_hash => {
                 // `check_debounce_timeouts` will emit when 7 s have elapsed.
-                eprintln!("[vscode_copilot] {filename}: hash stable, awaiting 3 s silence…");
+                tracing::info!("[vscode_copilot] {filename}: hash stable, awaiting 3 s silence…");
             }
             // New or changed hash — reset the silence countdown.
             _ => {
@@ -913,7 +913,7 @@ impl VSCodeCopilotWatcher {
                     },
                     first_seen: Instant::now(),
                 });
-                eprintln!("[vscode_copilot] {filename}: pending (silence countdown reset)");
+                tracing::info!("[vscode_copilot] {filename}: pending (silence countdown reset)");
             }
         }
     }
@@ -939,9 +939,9 @@ impl VSCodeCopilotWatcher {
             let fname = PathBuf::from(&key);
             let fname = fname.file_name().unwrap_or_default().to_string_lossy();
             if let Err(e) = self.tx.blocking_send(event) {
-                eprintln!("[vscode_copilot] WARN: channel closed: {e}");
+                tracing::warn!("[vscode_copilot] WARN: channel closed: {e}");
             } else {
-                eprintln!("[vscode_copilot] {fname}: emitted after ≥3 s silence");
+                tracing::info!("[vscode_copilot] {fname}: emitted after ≥3 s silence");
             }
             if let Some(s) = self.session_states.get_mut(&key) {
                 s.committed_hash = hash;

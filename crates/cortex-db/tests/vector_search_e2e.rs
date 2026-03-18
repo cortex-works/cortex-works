@@ -19,7 +19,7 @@ fn semantic_search_finds_entry_by_meaning_not_keywords() {
     // ── 2. Check model availability (graceful skip) ───────────────────────
     let probe = cortex_db::embed::embed_passage("probe");
     if probe.is_none() {
-        eprintln!(
+        tracing::info!(
             "[e2e] SKIPPED — embedding model unavailable \
              (set CORTEX_MODEL_ID or ensure network access on first run)"
         );
@@ -69,17 +69,17 @@ fn semantic_search_finds_entry_by_meaning_not_keywords() {
     let results = memory_store::search_history(&db, query, params).expect("search_history");
 
     // ── 6. Print & assert ─────────────────────────────────────────────────
-    println!("\n=== Semantic Search Results for: {:?} ===", query);
+    tracing::info!("\n=== Semantic Search Results for: {:?} ===", query);
     for (i, r) in results.iter().enumerate() {
-        println!("[{}] intent  : {}", i + 1, r.intent);
-        println!("     decision: {}", r.decision);
-        println!("     tags    : {:?}", r.tags);
-        println!();
+        tracing::info!("[{}] intent  : {}", i + 1, r.intent);
+        tracing::info!("     decision: {}", r.decision);
+        tracing::info!("     tags    : {:?}", r.tags);
+        tracing::info!();
     }
 
     assert!(!results.is_empty(), "ANN search returned no results");
     assert_eq!(results[0].id, id, "Top result must be the inserted entry");
-    println!(
+    tracing::info!(
         "✓  PASS — query {:?} found entry via semantic similarity (no keyword match).",
         query
     );

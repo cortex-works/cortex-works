@@ -116,11 +116,11 @@ impl JournalWriter {
             Ok(resp) => {
                 let body = resp.into_inner();
                 if !body.success {
-                    eprintln!("[cortex_sync::writer] StoreJournal failed (non-fatal): {}", body.message);
+                    tracing::info!("[cortex_sync::writer] StoreJournal failed (non-fatal): {}", body.message);
                 }
             }
             Err(e) => {
-                eprintln!("[cortex_sync::writer] StoreJournal transport error (non-fatal): {e}");
+                tracing::info!("[cortex_sync::writer] StoreJournal transport error (non-fatal): {e}");
             }
         }
 
