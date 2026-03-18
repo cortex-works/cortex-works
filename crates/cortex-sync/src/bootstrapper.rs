@@ -6,6 +6,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::storage_client::{client as storage_client, run_async};
+use crate::storage_client::proto::{DeleteRuleRequest, ListRulesRequest, StoreRuleRequest};
+
 /// Runtime kill-switch for rule-file bootstrapping.  When set to `false`
 /// (e.g. via the tray menu "Sync Rules" toggle) the bootstrapper becomes a
 /// no-op without needing to pass the flag through every call-site.
@@ -187,8 +190,14 @@ pub fn settings_path() -> PathBuf {
 }
 
 pub fn read_bootstrap_payload() -> Result<String, Box<dyn std::error::Error>> {
-    let db = cortex_db::LanceDb::open_default_sync()?;
-    let rules = cortex_db::rules_store::list_all_rules(&db)?;
+    let rules = run_async(async move {
+        let mut client = storage_client();
+        client.list_rules(ListRulesRequest {
+            scopes: vec![BOOTSTRAP_PAYLOAD_SCOPE.to_string()],
+        }).await
+    })?
+    .into_inner()
+    .rules;
 
     let payload = rules
         .into_iter()
@@ -210,15 +219,33 @@ pub fn write_bootstrap_payload(payload: &str) -> Result<(), Box<dyn std::error::
         return Err("rules content cannot be empty".into());
     }
 
-    let db = cortex_db::LanceDb::open_default_sync()?;
-    let existing = cortex_db::rules_store::list_all_rules(&db)?;
+    let existing = run_async(async move {
+        let mut client = storage_client();
+        client.list_rules(ListRulesRequest {
+            scopes: vec![BOOTSTRAP_PAYLOAD_SCOPE.to_string()],
+        }).await
+    })?
+    .into_inner()
+    .rules;
+
     for entry in existing
         .into_iter()
         .filter(|r| r.scope.trim().eq_ignore_ascii_case(BOOTSTRAP_PAYLOAD_SCOPE))
     {
-        let _ = cortex_db::rules_store::delete_rule(&db, &entry.id);
+        let id = entry.id;
+        let _ = run_async(async move {
+            let mut client = storage_client();
+            client.delete_rule(DeleteRuleRequest { id }).await
+        });
     }
-    cortex_db::rules_store::insert_rule(&db, BOOTSTRAP_PAYLOAD_SCOPE, trimmed)?;
+
+    run_async(async move {
+        let mut client = storage_client();
+        client.store_rule(StoreRuleRequest {
+            scope: BOOTSTRAP_PAYLOAD_SCOPE.to_string(),
+            rule: trimmed.to_string(),
+        }).await
+    })?;
     Ok(())
 }
 

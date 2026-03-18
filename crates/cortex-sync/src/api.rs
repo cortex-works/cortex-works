@@ -46,8 +46,13 @@ use crate::bootstrapper;
 use crate::rules_compiler;
 use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicEntry, TopicMessage};
 use crate::settings_sync;
+use crate::storage_client::client as storage_client;
+use crate::storage_client::proto::{
+    ClearJournalMemoryRequest, CountJournalMemoryRequest, DeleteJournalMemoryByProjectRequest,
+    DeleteJournalMemoryRequest, GetJournalMemoryRequest, ListJournalMemoryRequest,
+    UpdateJournalMemoryRequest,
+};
 use crate::writer::JournalWriter;
-use cortex_db::memory_store;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Compile-time asset embedding
@@ -85,10 +90,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        journal_path: PathBuf,
-        writer: Arc<Mutex<JournalWriter>>,
-    ) -> (Self, Arc<AtomicBool>) {
+    pub fn new(journal_path: PathBuf, writer: Arc<Mutex<JournalWriter>>) -> (Self, Arc<AtomicBool>) {
         let paused = Arc::new(AtomicBool::new(false));
         // Channel capacity 64: enough to absorb a burst of entries before any
         // SSE client has drained its receiver. Lagged receivers are skipped
@@ -411,13 +413,10 @@ async fn handle_dashboard() -> Html<&'static str> {
 async fn handle_memory(State(state): State<AppState>) -> impl IntoResponse {
     const MAX_ENTRIES: usize = 200;
 
-    let rows: Vec<String> = {
-        let _ = state;
-        open_memory_db()
-            .ok()
-            .and_then(|pool| memory_store::load_all_json(&pool).ok())
-            .unwrap_or_default()
-    };
+    let _ = state;
+    let rows = list_journal_memory_json(MAX_ENTRIES as u32)
+        .await
+        .unwrap_or_default();
 
     use std::collections::VecDeque;
     let mut ring: VecDeque<serde_json::Value> = VecDeque::with_capacity(MAX_ENTRIES + 1);
@@ -467,7 +466,7 @@ async fn handle_memory_stream(
 
 /// `GET /api/status` — Return current daemon status.
 async fn handle_status(State(state): State<AppState>) -> Json<StatusResponse> {
-    let entry_count = count_entries(&state.writer);
+    let entry_count = count_entries().await;
     Json(StatusResponse {
         paused: state.paused.load(Ordering::Relaxed),
         entry_count,
@@ -611,9 +610,7 @@ async fn handle_delete_memory(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     let _ = state;
-    match open_memory_db().and_then(|pool| {
-        memory_store::delete_by_id(&pool, &id).map_err(|e| anyhow::anyhow!(e.to_string()))
-    }) {
+    match delete_journal_memory(&id).await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, format!("entry {id} not found")).into_response(),
         Ok(true) => Json(serde_json::json!({"ok": true, "deleted": id})).into_response(),
@@ -630,9 +627,7 @@ async fn handle_edit_memory(
 ) -> impl IntoResponse {
     // Load the existing entry from SQLite.
     let _ = state;
-    let existing: Option<String> = open_memory_db()
-        .ok()
-        .and_then(|pool| memory_store::get_by_id(&pool, &id).ok().flatten());
+    let existing = get_journal_memory(&id).await.unwrap_or(None);
     let Some(existing_json) = existing else {
         return (StatusCode::NOT_FOUND, format!("entry {id} not found")).into_response();
     };
@@ -654,9 +649,7 @@ async fn handle_edit_memory(
     let Ok(new_json) = serde_json::to_string(&v) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "re-serialize failed").into_response();
     };
-    match open_memory_db().and_then(|pool| {
-        memory_store::update_data(&pool, &id, &new_json).map_err(|e| anyhow::anyhow!(e.to_string()))
-    }) {
+    match update_journal_memory(&id, &new_json).await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
         Ok(_) => Json(serde_json::json!({"ok": true, "updated": id})).into_response(),
     }
@@ -738,9 +731,7 @@ async fn handle_purge_codebase(
         return (StatusCode::BAD_REQUEST, "\"path\" must be non-empty").into_response();
     }
     let _ = state;
-    match open_memory_db().and_then(|pool| {
-        memory_store::delete_by_project(&pool, &path).map_err(|e| anyhow::anyhow!(e.to_string()))
-    }) {
+    match delete_journal_memory_by_project(&path).await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
         Ok(deleted) => {
             Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response()
@@ -846,9 +837,7 @@ async fn handle_set_rules_bootstrap_settings(
 /// `POST /api/settings/format` — Wipe every entry from the database (destructive).
 async fn handle_format_journal(State(state): State<AppState>) -> impl IntoResponse {
     let _ = state;
-    match open_memory_db().and_then(|pool| {
-        memory_store::delete_all(&pool).map_err(|e| anyhow::anyhow!(e.to_string()))
-    }) {
+    match clear_journal_memory().await {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
     }
@@ -2264,17 +2253,82 @@ pub async fn start_dashboard(state: AppState) -> anyhow::Result<()> {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Count memory entries by querying SQLite.
-fn count_entries(writer: &Arc<Mutex<JournalWriter>>) -> usize {
-    let _ = writer;
-    open_memory_db()
-        .ok()
-        .and_then(|pool| memory_store::count(&pool).ok())
-        .unwrap_or(0) as usize
+async fn list_journal_memory_json(limit: u32) -> Result<Vec<String>, String> {
+    let mut client = storage_client();
+    client
+        .list_journal_memory(ListJournalMemoryRequest {
+            limit,
+            project_path: String::new(),
+        })
+        .await
+        .map(|resp| {
+            resp.into_inner()
+                .entries
+                .into_iter()
+                .map(|entry| entry.data_json)
+                .collect()
+        })
+        .map_err(|e| e.to_string())
 }
 
-fn open_memory_db() -> anyhow::Result<cortex_db::LanceDb> {
-    cortex_db::LanceDb::open_default_sync().map_err(|e| anyhow::anyhow!(e.to_string()))
+async fn get_journal_memory(id: &str) -> Result<Option<String>, String> {
+    let mut client = storage_client();
+    client
+        .get_journal_memory(GetJournalMemoryRequest { id: id.to_string() })
+        .await
+        .map(|resp| resp.into_inner().entry.map(|entry| entry.data_json))
+        .map_err(|e| e.to_string())
+}
+
+async fn update_journal_memory(id: &str, data_json: &str) -> Result<bool, String> {
+    let mut client = storage_client();
+    client
+        .update_journal_memory(UpdateJournalMemoryRequest {
+            id: id.to_string(),
+            data_json: data_json.to_string(),
+        })
+        .await
+        .map(|resp| resp.into_inner().updated)
+        .map_err(|e| e.to_string())
+}
+
+async fn delete_journal_memory(id: &str) -> Result<bool, String> {
+    let mut client = storage_client();
+    client
+        .delete_journal_memory(DeleteJournalMemoryRequest { id: id.to_string() })
+        .await
+        .map(|resp| resp.into_inner().deleted)
+        .map_err(|e| e.to_string())
+}
+
+async fn delete_journal_memory_by_project(path: &str) -> Result<u32, String> {
+    let mut client = storage_client();
+    client
+        .delete_journal_memory_by_project(DeleteJournalMemoryByProjectRequest {
+            project_path: path.to_string(),
+        })
+        .await
+        .map(|resp| resp.into_inner().deleted)
+        .map_err(|e| e.to_string())
+}
+
+async fn clear_journal_memory() -> Result<(), String> {
+    let mut client = storage_client();
+    client
+        .clear_journal_memory(ClearJournalMemoryRequest {})
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Count memory entries by querying cortex-db over gRPC.
+async fn count_entries() -> usize {
+    let mut client = storage_client();
+    client
+        .count_journal_memory(CountJournalMemoryRequest {})
+        .await
+        .map(|resp| resp.into_inner().count as usize)
+        .unwrap_or(0)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

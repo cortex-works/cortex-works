@@ -30,6 +30,7 @@ pub mod rag;
 pub mod rules_compiler;
 pub mod schema;
 pub mod settings_sync;
+pub mod storage_client;
 pub mod writer;
 
 use std::path::PathBuf;

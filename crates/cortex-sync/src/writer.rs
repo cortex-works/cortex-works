@@ -12,27 +12,15 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Result, anyhow};
 use tokio::sync::broadcast;
 
 use crate::schema::MemoryEntry;
-
-mod cortex_storage {
-    tonic::include_proto!("cortex.storage");
-}
-
-use cortex_storage::{StoreJournalRequest, cortex_storage_client::CortexStorageClient};
-
-const GRPC_ENDPOINT: &str = "http://[::1]:47477";
-
-static JOURNAL_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> =
-    LazyLock::new(|| {
-        let channel = tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy();
-        CortexStorageClient::new(channel)
-    });
+use crate::storage_client::{client as storage_client, run_async};
+use crate::storage_client::proto::StoreJournalRequest;
 
 /// Default output path: `~/.cortexast/global_memory.jsonl`.
 pub fn default_output_path() -> PathBuf {
@@ -122,7 +110,7 @@ impl JournalWriter {
         };
 
         match run_async(async move {
-            let mut client = JOURNAL_CLIENT.clone();
+            let mut client = storage_client();
             client.store_journal(req).await
         }) {
             Ok(resp) => {
@@ -155,20 +143,6 @@ impl JournalWriter {
         Err(anyhow!(
             "rewrite_lines is not supported in gRPC journal mode yet"
         ))
-    }
-}
-
-fn run_async<F>(future: F) -> F::Output
-where
-    F: std::future::Future,
-{
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(future)),
-        Err(_) => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("cortex-sync: failed to build Tokio runtime for gRPC writer")
-            .block_on(future),
     }
 }
 

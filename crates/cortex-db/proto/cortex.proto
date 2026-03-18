@@ -26,6 +26,36 @@ service CortexStorage {
     // Persist a full journal entry in the memory_entries table.
     rpc StoreJournal (StoreJournalRequest) returns (StoreJournalResponse);
 
+    // Return raw JSON journal entries from memory_entries.
+    rpc ListJournalMemory (ListJournalMemoryRequest) returns (ListJournalMemoryResponse);
+
+    // Return one raw JSON journal entry by UUID.
+    rpc GetJournalMemory (GetJournalMemoryRequest) returns (GetJournalMemoryResponse);
+
+    // Replace the stored JSON blob for an existing journal entry.
+    rpc UpdateJournalMemory (UpdateJournalMemoryRequest) returns (UpdateJournalMemoryResponse);
+
+    // Delete one journal entry by UUID.
+    rpc DeleteJournalMemory (DeleteJournalMemoryRequest) returns (DeleteJournalMemoryResponse);
+
+    // Delete all journal entries for a single project path.
+    rpc DeleteJournalMemoryByProject (DeleteJournalMemoryByProjectRequest) returns (DeleteJournalMemoryByProjectResponse);
+
+    // Delete every journal entry from memory_entries.
+    rpc ClearJournalMemory (ClearJournalMemoryRequest) returns (ClearJournalMemoryResponse);
+
+    // Return the number of stored journal entries.
+    rpc CountJournalMemory (CountJournalMemoryRequest) returns (CountJournalMemoryResponse);
+
+    // Return stored rules from the agent_rules table.
+    rpc ListRules (ListRulesRequest) returns (ListRulesResponse);
+
+    // Insert a new rule into the agent_rules table.
+    rpc StoreRule (StoreRuleRequest) returns (StoreRuleResponse);
+
+    // Delete a single rule by ID.
+    rpc DeleteRule (DeleteRuleRequest) returns (DeleteRuleResponse);
+
     // Retrieve a single memory entry by exact key.
     rpc GetMemory (GetMemoryRequest) returns (GetMemoryResponse);
 
@@ -103,6 +133,107 @@ message StoreJournalRequest {
 }
 
 message StoreJournalResponse {
+    bool success = 1;
+    string message = 2;
+}
+
+message JournalMemoryEntry {
+    string id = 1;
+    string data_json = 2;
+    string timestamp = 3;
+    string project_path = 4;
+}
+
+message ListJournalMemoryRequest {
+    uint32 limit = 1;
+    string project_path = 2;
+}
+
+message ListJournalMemoryResponse {
+    repeated JournalMemoryEntry entries = 1;
+}
+
+message GetJournalMemoryRequest {
+    string id = 1;
+}
+
+message GetJournalMemoryResponse {
+    bool found = 1;
+    JournalMemoryEntry entry = 2;
+}
+
+message UpdateJournalMemoryRequest {
+    string id = 1;
+    string data_json = 2;
+}
+
+message UpdateJournalMemoryResponse {
+    bool updated = 1;
+    string message = 2;
+}
+
+message DeleteJournalMemoryRequest {
+    string id = 1;
+}
+
+message DeleteJournalMemoryResponse {
+    bool deleted = 1;
+    string message = 2;
+}
+
+message DeleteJournalMemoryByProjectRequest {
+    string project_path = 1;
+}
+
+message DeleteJournalMemoryByProjectResponse {
+    uint32 deleted = 1;
+    string message = 2;
+}
+
+message ClearJournalMemoryRequest {}
+
+message ClearJournalMemoryResponse {
+    bool success = 1;
+    string message = 2;
+}
+
+message CountJournalMemoryRequest {}
+
+message CountJournalMemoryResponse {
+    uint64 count = 1;
+}
+
+message RuleEntry {
+    string id = 1;
+    string scope = 2;
+    string rule = 3;
+    string ts = 4;
+}
+
+message ListRulesRequest {
+    repeated string scopes = 1;
+}
+
+message ListRulesResponse {
+    repeated RuleEntry rules = 1;
+}
+
+message StoreRuleRequest {
+    string scope = 1;
+    string rule = 2;
+}
+
+message StoreRuleResponse {
+    bool success = 1;
+    string id = 2;
+    string message = 3;
+}
+
+message DeleteRuleRequest {
+    string id = 1;
+}
+
+message DeleteRuleResponse {
     bool success = 1;
     string message = 2;
 }

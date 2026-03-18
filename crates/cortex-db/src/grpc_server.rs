@@ -39,9 +39,18 @@ pub mod proto {
 }
 
 use proto::{
-    DeleteMemoryRequest, DeleteMemoryResponse, EmbedRequest, EmbedResponse, GetMemoryRequest,
-    GetMemoryResponse, ListAllRequest, MemoryHit, SearchByTagRequest, SearchRequest, SearchResponse,
+    ClearJournalMemoryRequest, ClearJournalMemoryResponse, CountJournalMemoryRequest,
+    CountJournalMemoryResponse, DeleteJournalMemoryByProjectRequest,
+    DeleteJournalMemoryByProjectResponse, DeleteJournalMemoryRequest,
+    DeleteJournalMemoryResponse, DeleteMemoryRequest, DeleteMemoryResponse,
+    DeleteRuleRequest, DeleteRuleResponse, EmbedRequest, EmbedResponse,
+    GetJournalMemoryRequest, GetJournalMemoryResponse, GetMemoryRequest,
+    GetMemoryResponse, JournalMemoryEntry, ListAllRequest, ListJournalMemoryRequest,
+    ListJournalMemoryResponse, ListRulesRequest, ListRulesResponse,
+    MemoryHit, RuleEntry, SearchByTagRequest, SearchRequest, SearchResponse,
     StoreJournalRequest, StoreJournalResponse, StoreMemoryRequest, StoreMemoryResponse,
+    StoreRuleRequest, StoreRuleResponse, UpdateJournalMemoryRequest,
+    UpdateJournalMemoryResponse,
     cortex_storage_server::{CortexStorage, CortexStorageServer},
 };
 
@@ -227,6 +236,164 @@ impl CortexStorage for CortexStorageService {
                 message: e.to_string(),
             })),
         }
+    }
+
+    async fn list_journal_memory(
+        &self,
+        request: Request<ListJournalMemoryRequest>,
+    ) -> Result<Response<ListJournalMemoryResponse>, Status> {
+        let req = request.into_inner();
+        let rows = if req.project_path.trim().is_empty() {
+            crate::memory_store::load_all_json(&self.db)
+        } else {
+            crate::memory_store::load_by_project(&self.db, req.project_path.trim())
+        }
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        let limit = if req.limit == 0 {
+            usize::MAX
+        } else {
+            req.limit as usize
+        };
+
+        let entries = rows
+            .into_iter()
+            .rev()
+            .take(limit)
+            .filter_map(|data| journal_entry_from_json(&data))
+            .collect();
+
+        Ok(Response::new(ListJournalMemoryResponse { entries }))
+    }
+
+    async fn get_journal_memory(
+        &self,
+        request: Request<GetJournalMemoryRequest>,
+    ) -> Result<Response<GetJournalMemoryResponse>, Status> {
+        let id = request.into_inner().id;
+        let entry = crate::memory_store::get_by_id(&self.db, &id)
+            .map_err(|e| Status::internal(e.to_string()))?
+            .and_then(|data| journal_entry_from_json(&data));
+
+        Ok(Response::new(GetJournalMemoryResponse {
+            found: entry.is_some(),
+            entry,
+        }))
+    }
+
+    async fn update_journal_memory(
+        &self,
+        request: Request<UpdateJournalMemoryRequest>,
+    ) -> Result<Response<UpdateJournalMemoryResponse>, Status> {
+        let req = request.into_inner();
+        let updated = crate::memory_store::update_data(&self.db, &req.id, &req.data_json)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(UpdateJournalMemoryResponse {
+            updated,
+            message: if updated { "ok".into() } else { "not found".into() },
+        }))
+    }
+
+    async fn delete_journal_memory(
+        &self,
+        request: Request<DeleteJournalMemoryRequest>,
+    ) -> Result<Response<DeleteJournalMemoryResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted = crate::memory_store::delete_by_id(&self.db, &id)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(DeleteJournalMemoryResponse {
+            deleted,
+            message: if deleted { "ok".into() } else { "not found".into() },
+        }))
+    }
+
+    async fn delete_journal_memory_by_project(
+        &self,
+        request: Request<DeleteJournalMemoryByProjectRequest>,
+    ) -> Result<Response<DeleteJournalMemoryByProjectResponse>, Status> {
+        let path = request.into_inner().project_path;
+        let deleted = crate::memory_store::delete_by_project(&self.db, &path)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(DeleteJournalMemoryByProjectResponse {
+            deleted: deleted as u32,
+            message: "ok".into(),
+        }))
+    }
+
+    async fn clear_journal_memory(
+        &self,
+        _request: Request<ClearJournalMemoryRequest>,
+    ) -> Result<Response<ClearJournalMemoryResponse>, Status> {
+        crate::memory_store::delete_all(&self.db)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(ClearJournalMemoryResponse {
+            success: true,
+            message: "ok".into(),
+        }))
+    }
+
+    async fn count_journal_memory(
+        &self,
+        _request: Request<CountJournalMemoryRequest>,
+    ) -> Result<Response<CountJournalMemoryResponse>, Status> {
+        let count = crate::memory_store::count(&self.db)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(CountJournalMemoryResponse {
+            count: count as u64,
+        }))
+    }
+
+    async fn list_rules(
+        &self,
+        request: Request<ListRulesRequest>,
+    ) -> Result<Response<ListRulesResponse>, Status> {
+        let req = request.into_inner();
+        let rules = if req.scopes.is_empty() {
+            crate::rules_store::list_all_rules(&self.db)
+        } else {
+            let scopes: Vec<&str> = req.scopes.iter().map(String::as_str).collect();
+            crate::rules_store::list_rules_for_scopes(&self.db, &scopes)
+        }
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(ListRulesResponse {
+            rules: rules
+                .into_iter()
+                .map(|rule| RuleEntry {
+                    id: rule.id,
+                    scope: rule.scope,
+                    rule: rule.rule,
+                    ts: rule.ts,
+                })
+                .collect(),
+        }))
+    }
+
+    async fn store_rule(
+        &self,
+        request: Request<StoreRuleRequest>,
+    ) -> Result<Response<StoreRuleResponse>, Status> {
+        let req = request.into_inner();
+        let id = crate::rules_store::insert_rule(&self.db, &req.scope, &req.rule)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(StoreRuleResponse {
+            success: true,
+            id,
+            message: "ok".into(),
+        }))
+    }
+
+    async fn delete_rule(
+        &self,
+        request: Request<DeleteRuleRequest>,
+    ) -> Result<Response<DeleteRuleResponse>, Status> {
+        let id = request.into_inner().id;
+        crate::rules_store::delete_rule(&self.db, &id)
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(DeleteRuleResponse {
+            success: true,
+            message: "ok".into(),
+        }))
     }
 
     // ── GetMemory ──────────────────────────────────────────────────────────
@@ -466,6 +633,27 @@ fn build_journal_json(
 
     serde_json::to_string(&value)
         .map_err(|e| Status::internal(format!("store_journal: serialize json: {e}")))
+}
+
+fn journal_entry_from_json(data: &str) -> Option<JournalMemoryEntry> {
+    let value: Value = serde_json::from_str(data).ok()?;
+    let id = value.get("id")?.as_str()?.to_string();
+    let timestamp = value
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let project_path = value
+        .get("project_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(JournalMemoryEntry {
+        id,
+        data_json: data.to_string(),
+        timestamp,
+        project_path,
+    })
 }
 
 async fn store_entry(db: &LanceDb, key: &str, value: &str, tags: &str, vector: &[f32]) -> Result<()> {
