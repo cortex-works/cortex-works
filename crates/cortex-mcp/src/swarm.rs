@@ -6,6 +6,7 @@
 //! variables.
 
 use serde_json::{Value, json};
+use tracing::{Instrument, info_span};
 
 const INFERENCE_SETTINGS_URL: &str = "http://127.0.0.1:47474/api/inference/settings";
 
@@ -35,6 +36,13 @@ pub fn delegate(req: DelegateRequest<'_>) -> Result<String, String> {
 pub fn delegate_concurrent(agent_role: &str, tasks: Vec<String>) -> Result<String, String> {
     let role = agent_role.to_owned();
     crate::GLOBAL_RUNTIME.block_on(async move {
+        tracing::info!(
+            target: "cortex_swarm",
+            agent_role = %role,
+            task_count = tasks.len(),
+            "starting concurrent swarm delegation"
+        );
+
         // Fetch inference settings once — all sub-tasks share the same config.
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
@@ -47,39 +55,63 @@ pub fn delegate_concurrent(agent_role: &str, tasks: Vec<String>) -> Result<Strin
         // Spawn one Tokio task per input task.
         let handles: Vec<_> = tasks
             .iter()
-            .map(|task| {
+            .enumerate()
+            .map(|(index, task)| {
                 let role = role.clone();
                 let task = task.clone();
+                let task_id = format!("Task-{}", index + 1);
                 let settings = std::sync::Arc::clone(&settings);
                 let client = std::sync::Arc::clone(&client);
-                tokio::spawn(async move {
-                    let req = DelegateRequest {
-                        agent_role: &role,
-                        task: &task,
-                    };
-                    match settings.provider.trim().to_ascii_lowercase().as_str() {
-                        "ollama" => ollama_chat(&client, req, &settings).await,
-                        "openai" | "lmstudio" | "openrouter" => {
-                            openai_compatible_chat(&client, req, &settings).await
+                let span = info_span!(
+                    "sub_agent",
+                    task_id = %task_id,
+                    agent_role = %role,
+                    model = %settings.model,
+                    provider = %settings.provider,
+                );
+                tokio::spawn(
+                    async move {
+                        tracing::info!(target: "cortex_swarm", task = %task, "sub-agent task started");
+                        let req = DelegateRequest {
+                            agent_role: &role,
+                            task: &task,
+                        };
+                        let outcome = match settings.provider.trim().to_ascii_lowercase().as_str() {
+                            "ollama" => ollama_chat(&client, req, &settings).await,
+                            "openai" | "lmstudio" | "openrouter" => {
+                                openai_compatible_chat(&client, req, &settings).await
+                            }
+                            other => Err(format!(
+                                "swarm/concurrent: unsupported provider '{other}'"
+                            )),
+                        };
+
+                        match &outcome {
+                            Ok(_) => tracing::info!(target: "cortex_swarm", "sub-agent task completed"),
+                            Err(error) => tracing::error!(target: "cortex_swarm", error = %error, "sub-agent task failed"),
                         }
-                        other => Err(format!(
-                            "swarm/concurrent: unsupported provider '{other}'"
-                        )),
+
+                        outcome
                     }
-                })
+                    .instrument(span),
+                )
             })
             .collect();
 
         // Wait for all sub-tasks to complete (join_all never cancels siblings on
         // failure — every handle is awaited regardless).
         let outcomes = futures_util::future::join_all(handles).await;
+        tracing::info!(target: "cortex_swarm", completed = outcomes.len(), "all sub-agent tasks joined");
 
         // Aggregate into a Markdown report.
         let mut parts: Vec<String> = Vec::with_capacity(tasks.len());
         for (i, (task, outcome)) in tasks.iter().zip(outcomes).enumerate() {
             let task_num = i + 1;
             let result_text = match outcome {
-                Err(join_err) => format!("❌ Task panicked: {join_err}"),
+                Err(join_err) => {
+                    tracing::error!(target: "cortex_swarm", task_num, error = %join_err, "sub-agent join failed");
+                    format!("❌ Task panicked: {join_err}")
+                }
                 Ok(Err(agent_err)) => format!("❌ Sub-agent error: {agent_err}"),
                 Ok(Ok(reply)) => reply,
             };
@@ -87,6 +119,7 @@ pub fn delegate_concurrent(agent_role: &str, tasks: Vec<String>) -> Result<Strin
                 "## Task {task_num}: {task}\n\n{result_text}"
             ));
         }
+        tracing::info!(target: "cortex_swarm", "concurrent swarm delegation aggregated");
         Ok(parts.join("\n\n---\n\n"))
     })
 }

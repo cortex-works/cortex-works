@@ -31,6 +31,7 @@ use std::time::Duration;
 use cortexast::server::ServerState;
 use registry::{CortexTool, ToolHandler};
 use serde_json::{Value, json};
+use tracing::Instrument;
 
 use cortex_act::act::batch_executor::DEFAULT_MAX_OUTPUT_CHARS;
 
@@ -599,33 +600,54 @@ fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<Strin
         "⚠️ AUTO-LINT WARNING: Linter timed out after 10 seconds. \
 Please double-check your syntax manually.";
 
-    crate::GLOBAL_RUNTIME.block_on(async move {
-        let run = async {
-            Command::new(spec.bin)
-                .args(&spec.args)
-                .current_dir(&spec.cwd)
-                .output()
-                .await
-        };
-        match timeout(LINT_TIMEOUT, run).await {
-            Err(_elapsed) => Some(TIMEOUT_MSG.to_string()),
-            Ok(Err(_io)) => None, // binary not on PATH — skip silently
-            Ok(Ok(o)) if o.status.success() => None,
-            Ok(Ok(o)) => {
-                let combined = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                );
-                let snippet: String = combined.chars().take(500).collect();
-                if snippet.trim().is_empty() {
-                    Some("(linter exited with errors but produced no output)".to_string())
-                } else {
-                    Some(snippet)
+    let lint_span = tracing::info_span!(
+        "auto_linter",
+        file = %file_path,
+        linter = %spec.bin,
+        cwd = %spec.cwd.display(),
+    );
+
+    crate::GLOBAL_RUNTIME.block_on(
+        async move {
+            tracing::info!(target: "cortex_lint", args = ?spec.args, "auto-linter started");
+            let run = async {
+                Command::new(spec.bin)
+                    .args(&spec.args)
+                    .current_dir(&spec.cwd)
+                    .output()
+                    .await
+            };
+            match timeout(LINT_TIMEOUT, run).await {
+                Err(_elapsed) => {
+                    tracing::error!(target: "cortex_lint", timeout_secs = LINT_TIMEOUT.as_secs(), "auto-linter timed out");
+                    Some(TIMEOUT_MSG.to_string())
+                }
+                Ok(Err(io_error)) => {
+                    tracing::error!(target: "cortex_lint", error = %io_error, "auto-linter failed to start");
+                    None
+                }
+                Ok(Ok(o)) if o.status.success() => {
+                    tracing::info!(target: "cortex_lint", status = %o.status, "auto-linter completed without errors");
+                    None
+                }
+                Ok(Ok(o)) => {
+                    tracing::error!(target: "cortex_lint", status = %o.status, "auto-linter reported errors");
+                    let combined = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    let snippet: String = combined.chars().take(500).collect();
+                    if snippet.trim().is_empty() {
+                        Some("(linter exited with errors but produced no output)".to_string())
+                    } else {
+                        Some(snippet)
+                    }
                 }
             }
         }
-    })
+        .instrument(lint_span),
+    )
 }
 
 /// Append auto-lint output to a successful `cortex_act_edit_ast` result.

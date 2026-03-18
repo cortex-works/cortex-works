@@ -49,7 +49,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use tracing_subscriber::{EnvFilter, fmt};
+use tracing_subscriber::{
+    EnvFilter, fmt,
+    fmt::format::FmtSpan,
+};
 
 /// Shared multi-thread Tokio runtime for all per-tool-call async bridging.
 ///
@@ -68,7 +71,23 @@ pub static GLOBAL_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| 
         .expect("Failed to initialize global cortex-mcp tokio runtime")
 });
 
+fn init_tracing() {
+    let _ = fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,lance=warn,datafusion=warn")),
+        )
+        .with_writer(std::io::stderr)
+        .with_target(true)
+        .with_thread_ids(true)
+        .with_thread_names(true)
+        .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
+        .try_init();
+}
+
 fn main() -> anyhow::Result<()> {
+    init_tracing();
+
     if std::env::var("CORTEX_WORKER_MODE").ok().as_deref() != Some("1") {
         return run_supervisor_loop();
     }
@@ -90,7 +109,7 @@ fn run_supervisor_loop() -> anyhow::Result<()> {
         let code = status.code().unwrap_or(1);
 
         if code == 42 {
-            eprintln!("[cortex-mcp supervisor] Hot-reload requested, restarting worker...");
+            tracing::info!(target: "cortex_mcp", "Hot-reload requested, restarting worker");
             continue;
         }
 
@@ -99,20 +118,6 @@ fn run_supervisor_loop() -> anyhow::Result<()> {
 }
 
 fn run_worker_stdio_server() -> anyhow::Result<()> {
-    // ── 0. Tracing subscriber ─────────────────────────────────────────────
-    // Writes structured logs to stderr (never stdout — that's the MCP channel).
-    // Format: `2026-02-27T14:00:00Z  INFO cortex_mcp: MCP server starting`.
-    // Override with RUST_LOG env var (e.g. RUST_LOG=debug).
-    fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,lance=warn,datafusion=warn")),
-        )
-        .with_writer(std::io::stderr)
-        .with_target(true) // shows e.g. [cortex_ast] or [cortex_sync::writer]
-        .with_thread_names(true)
-        .init();
-
     // ── 1. Highlander check — is a sync daemon already running? ──────────
     // Probe port 47474 with a non-blocking TCP connect (timeout 200 ms).
     // • Port OPEN  → another IDE window is already the "Leader". This instance
