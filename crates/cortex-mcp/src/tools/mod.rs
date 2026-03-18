@@ -493,6 +493,174 @@ fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, Stri
     });
 }
 
+// ─── Auto-Lint feedback after cortex_act_edit_ast (Phase 54) ─────────────────
+
+/// Run a fast syntax check appropriate for the file's language.
+///
+/// Returns `Some(snippet)` if the linter exits non-zero (first 500 chars of
+/// combined stdout+stderr).  Returns `None` on success or if the file extension
+/// is unknown / linter not found.
+///
+/// Command selection:
+/// * `.rs`        → `cargo check --color never -q` (cwd = nearest workspace root)
+/// * `.ts`/`.tsx` → `tsc --noEmit` (cwd = nearest dir containing tsconfig.json)
+/// * `.py`        → `python3 -m py_compile <file>` (fast syntax-only check)
+fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<String> {
+    use std::path::Path;
+    use std::process::Command;
+
+    let path = Path::new(file_path.trim());
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Resolve the file to an absolute path, handling workspace-prefix notation.
+    let abs_file: PathBuf = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(rest) = file_path.trim().strip_prefix('[') {
+        if let Some((_, tail)) = rest.split_once(']') {
+            let tail = tail.trim_start_matches('/');
+            workspace_roots
+                .first()
+                .map(|r| r.join(tail))
+                .unwrap_or_else(|| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        }
+    } else {
+        workspace_roots
+            .first()
+            .map(|r| r.join(path))
+            .unwrap_or_else(|| path.to_path_buf())
+    };
+
+    let file_str = abs_file.to_string_lossy().to_string();
+    let parent_dir = abs_file
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+
+    // Build (binary, args, cwd) per language.
+    enum LinterCmd {
+        Fixed {
+            bin: &'static str,
+            args: Vec<String>,
+            cwd: PathBuf,
+        },
+    }
+
+    let linter = match ext.as_str() {
+        "rs" => {
+            // Run cargo check from the nearest directory containing Cargo.toml.
+            let cargo_root = abs_file
+                .ancestors()
+                .skip(1)
+                .find(|p| p.join("Cargo.toml").exists())
+                .map(|p| p.to_path_buf())
+                .or_else(|| workspace_roots.first().cloned())
+                .unwrap_or_else(|| parent_dir.clone());
+            LinterCmd::Fixed {
+                bin: "cargo",
+                args: vec![
+                    "check".to_string(),
+                    "--color".to_string(),
+                    "never".to_string(),
+                    "-q".to_string(),
+                ],
+                cwd: cargo_root,
+            }
+        }
+        "ts" | "tsx" => {
+            // Walk up to the nearest tsconfig.json for the cwd.
+            let ts_root = abs_file
+                .ancestors()
+                .skip(1)
+                .find(|p| p.join("tsconfig.json").exists())
+                .map(|p| p.to_path_buf())
+                .or_else(|| workspace_roots.first().cloned())
+                .unwrap_or_else(|| parent_dir.clone());
+            LinterCmd::Fixed {
+                bin: "tsc",
+                args: vec!["--noEmit".to_string()],
+                cwd: ts_root,
+            }
+        }
+        "py" => LinterCmd::Fixed {
+            bin: "python3",
+            args: vec!["-m".to_string(), "py_compile".to_string(), file_str.clone()],
+            cwd: parent_dir,
+        },
+        _ => return None,
+    };
+
+    let LinterCmd::Fixed { bin, args, cwd } = linter;
+
+    let out = Command::new(bin).args(&args).current_dir(&cwd).output();
+
+    match out {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            let snippet: String = combined.chars().take(500).collect();
+            if snippet.trim().is_empty() {
+                Some("(linter exited with errors but produced no output)".to_string())
+            } else {
+                Some(snippet)
+            }
+        }
+        Err(_) => None, // binary not on PATH — skip silently
+    }
+}
+
+/// Append auto-lint output to a successful `cortex_act_edit_ast` result.
+///
+/// Only fires when the edit succeeded (i.e., `result` is `Ok`).  If the
+/// linter finds problems the `Ok` variant is **preserved** (it is not
+/// turned into an `Err`) — we keep the edit committed and tell the agent
+/// what to fix next.
+fn maybe_append_lint(
+    name: &str,
+    args: &Value,
+    result: Result<String, String>,
+    workspace_roots: &[PathBuf],
+) -> Result<String, String> {
+    if name != "cortex_act_edit_ast" {
+        return result;
+    }
+    let output = match result {
+        Err(e) => return Err(e), // edit already failed — nothing to lint
+        Ok(o) => o,
+    };
+
+    let file_path = match args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        Some(f) => f,
+        None => return Ok(output),
+    };
+
+    match run_auto_linter(file_path, workspace_roots) {
+        None => Ok(output),
+        Some(errors) => {
+            tracing::warn!(
+                target: "cortex_lint",
+                file = %file_path,
+                "Auto-lint detected errors after AST edit"
+            );
+            Ok(format!(
+                "{output}\n\n\
+⚠️ AUTO-LINT WARNING: The edited code produced the following errors:\n\
+```\n{errors}\n```\n\
+Please fix these in your next step."
+            ))
+        }
+    }
+}
+
 /// **not** routable here to prevent infinite recursion.
 ///
 /// Resolution order:
@@ -551,6 +719,8 @@ pub fn execute_tool(
         maybe_broadcast_mirror(name, args, &result);
         // ── Auto-memory ingestion (Phase 47) ─────────────────────────────
         maybe_ingest_memory(name, args, &result);
+        // ── Auto-lint feedback (Phase 54) ─────────────────────────────────
+        let result = maybe_append_lint(name, args, result, ast_state.workspace_roots());
         return result;
     }
 
@@ -569,6 +739,8 @@ pub fn execute_tool(
     maybe_broadcast_mirror(name, args, &result);
     // ── Auto-memory ingestion (Phase 47, AST fallthrough path) ───────────
     maybe_ingest_memory(name, args, &result);
+    // ── Auto-lint feedback (Phase 54, AST fallthrough path) ──────────────
+    let result = maybe_append_lint(name, args, result, ast_state.workspace_roots());
 
     result
 }
