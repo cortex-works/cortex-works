@@ -1892,14 +1892,11 @@ fn run_build_index(project_path: &str) -> anyhow::Result<String> {
 
             // Orphan Tracker: tag incomplete/mock symbols.
             let mut tag_set: Vec<&str> = Vec::new();
-            if sym_text.contains("todo!") || sym_text.contains("unimplemented!") {
+            if symbol_looks_incomplete(sym_text) {
                 tag_set.push("incomplete");
             }
             let rel_lower = rel_str.to_lowercase();
-            if rel_lower.contains("mock")
-                || rel_lower.contains("stub")
-                || rel_lower.contains("test")
-            {
+            if path_looks_mock_or_test(&rel_lower) {
                 tag_set.push("mock");
             }
 
@@ -1935,6 +1932,14 @@ fn run_build_index(project_path: &str) -> anyhow::Result<String> {
             "Indexed {files_indexed} files ({files_skipped} skipped), {symbols_indexed} symbols."
         )
     }))
+}
+
+fn symbol_looks_incomplete(sym_text: &str) -> bool {
+    sym_text.contains("todo!") || sym_text.contains("unimplemented!")
+}
+
+fn path_looks_mock_or_test(rel_lower: &str) -> bool {
+    rel_lower.contains("mock") || rel_lower.contains("stub") || rel_lower.contains("test")
 }
 
 /// Delegates to `cortex_mesh::tools::discover::run`, which scans the node

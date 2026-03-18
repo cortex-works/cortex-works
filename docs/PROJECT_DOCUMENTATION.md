@@ -138,7 +138,7 @@ sudo apt install -y \
         librsvg2-dev
 ```
 
-Desktop workflows:
+Build workflows:
 
 ```bash
 ./scripts/build_daemon.sh
@@ -157,7 +157,7 @@ npm install
 npm run tauri build
 ```
 
-Desktop workflows:
+Install workflows:
 
 ```bash
 ./scripts/build_daemon.sh

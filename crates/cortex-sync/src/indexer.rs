@@ -404,14 +404,11 @@ fn process_file(project_path: &str, file_path: &str) {
         // ── Orphan Tracker ────────────────────────────────────────────────
         // Tag symbols that contain incomplete stubs or live in test/mock files.
         let mut tag_set: Vec<&str> = Vec::new();
-        if sym_text.contains("todo!")
-            || sym_text.contains("unimplemented!")
-            || sym_text.contains("// TODO")
-        {
+        if symbol_looks_incomplete(sym_text) {
             tag_set.push("incomplete");
         }
         let rel_lower = rel.to_lowercase();
-        if rel_lower.contains("mock") || rel_lower.contains("stub") || rel_lower.contains("test") {
+        if path_looks_mock_or_test(&rel_lower) {
             tag_set.push("mock");
         }
         let tags = tag_set.join(",");
@@ -432,6 +429,16 @@ fn process_file(project_path: &str, file_path: &str) {
         Ok(_) => tracing::debug!("[indexer] Indexed {} symbol(s) in {rel}", symbols.len(),),
         Err(e) => tracing::warn!("[indexer] upsert failed for {rel}: {e}"),
     }
+}
+
+fn symbol_looks_incomplete(sym_text: &str) -> bool {
+    sym_text.contains("todo!")
+        || sym_text.contains("unimplemented!")
+        || sym_text.contains("// TODO")
+}
+
+fn path_looks_mock_or_test(rel_lower: &str) -> bool {
+    rel_lower.contains("mock") || rel_lower.contains("stub") || rel_lower.contains("test")
 }
 
 pub fn list_indexed_project_paths() -> Result<Vec<String>, String> {
