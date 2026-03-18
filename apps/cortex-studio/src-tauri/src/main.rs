@@ -66,7 +66,7 @@ fn should_embed_sync_daemon() -> bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Lightweight serializable entry derived from the raw JSONL schema.
-#[derive(serde::Serialize, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct FrontendEntry {
     pub id: String,
     pub session_id: String,
@@ -82,6 +82,8 @@ pub struct FrontendEntry {
     pub agent_model: Option<String>,
     pub is_manual: bool,
 }
+
+const CORTEX_SYNC_API_BASE: &str = "http://127.0.0.1:47474";
 
 /// Live progress snapshot emitted as a Tauri event during full sync.
 #[derive(serde::Serialize, Clone)]
@@ -689,6 +691,41 @@ fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntr
             }
         })
         .collect()
+}
+
+#[tauri::command]
+fn get_memory_entries(query: Option<String>) -> Result<Vec<FrontendEntry>, String> {
+    let trimmed = query
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let response = if let Some(value) = trimmed {
+        ureq::get(&format!("{CORTEX_SYNC_API_BASE}/api/memory/search"))
+            .query("q", value)
+            .query("limit", "100")
+            .call()
+    } else {
+        ureq::get(&format!("{CORTEX_SYNC_API_BASE}/api/memory")).call()
+    };
+
+    response
+        .map_err(|err| format!("Failed to load memory entries: {err}"))?
+        .into_json::<Vec<FrontendEntry>>()
+        .map_err(|err| format!("Failed to parse memory entries: {err}"))
+}
+
+#[tauri::command]
+fn delete_memory_entry(id: String) -> Result<bool, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("memory id cannot be empty".to_string());
+    }
+
+    ureq::delete(&format!("{CORTEX_SYNC_API_BASE}/api/memory/{trimmed}"))
+        .call()
+        .map(|_| true)
+        .map_err(|err| format!("Failed to delete memory entry: {err}"))
 }
 
 /// Retrieve generic chat topics from global_topics.jsonl
@@ -1879,6 +1916,8 @@ fn main() {
         // ── Tauri commands exposed to the React frontend ────────────────────
         .invoke_handler(tauri::generate_handler![
             get_memories,
+            get_memory_entries,
+            delete_memory_entry,
             get_topics,
             is_syncing,
             full_sync_codebase,

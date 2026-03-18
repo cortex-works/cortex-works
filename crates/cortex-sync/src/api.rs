@@ -331,6 +331,12 @@ struct ChatHistoryQuery {
 }
 
 #[derive(Deserialize)]
+struct MemorySearchQuery {
+    q: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
 struct SyncChatHistoryPayload {
     decision: String,
     source_ide: Option<String>,
@@ -435,6 +441,49 @@ async fn handle_memory(State(state): State<AppState>) -> impl IntoResponse {
     Json(Vec::from(ring)).into_response()
 }
 
+async fn handle_memory_search(
+    State(state): State<AppState>,
+    Query(query): Query<MemorySearchQuery>,
+) -> impl IntoResponse {
+    const DEFAULT_LIMIT: usize = 100;
+    const MAX_LIMIT: usize = 200;
+
+    let _ = state;
+    let limit = query
+        .limit
+        .map(|value| value.clamp(1, MAX_LIMIT as u32) as usize)
+        .unwrap_or(DEFAULT_LIMIT);
+    let needle = query.q.unwrap_or_default().trim().to_ascii_lowercase();
+
+    let rows = list_journal_memory_json(MAX_LIMIT as u32)
+        .await
+        .unwrap_or_default();
+
+    let mut matches: Vec<(i32, DateTime<Utc>, serde_json::Value)> = rows
+        .into_iter()
+        .filter_map(|line| serde_json::from_str::<MemoryEntry>(&line).ok())
+        .filter_map(|entry| {
+            let score = score_memory_search(&entry, &needle);
+            if score <= 0 {
+                return None;
+            }
+
+            Some((score, entry.timestamp, entry_to_frontend_json(&entry)))
+        })
+        .collect();
+
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    Json(
+        matches
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, value)| value)
+            .collect::<Vec<_>>(),
+    )
+    .into_response()
+}
+
 /// `GET /api/memory/stream` — SSE stream of newly written `MemoryEntry` objects.
 ///
 /// Clients connect once and receive `data:` events as each new memory entry is
@@ -524,6 +573,43 @@ fn dedupe_strings(values: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+fn score_memory_search(entry: &MemoryEntry, needle: &str) -> i32 {
+    if needle.is_empty() {
+        return 1;
+    }
+
+    let mut score = 0;
+    score += weighted_substring_score(&entry.intent, needle, 12);
+    score += weighted_substring_score(&entry.decision, needle, 8);
+    score += weighted_substring_score(&entry.project_path, needle, 6);
+    score += weighted_substring_score(&entry.machine_name, needle, 2);
+    score += weighted_substring_score(&entry.os_user, needle, 2);
+    score += entry
+        .agent_model
+        .as_deref()
+        .map(|value| weighted_substring_score(value, needle, 3))
+        .unwrap_or(0);
+    score += entry
+        .tags
+        .iter()
+        .map(|tag| weighted_substring_score(tag, needle, 5))
+        .sum::<i32>();
+    score += entry
+        .files_touched
+        .iter()
+        .map(|path| weighted_substring_score(path, needle, 4))
+        .sum::<i32>();
+    score
+}
+
+fn weighted_substring_score(haystack: &str, needle: &str, weight: i32) -> i32 {
+    if haystack.to_ascii_lowercase().contains(needle) {
+        weight
+    } else {
+        0
+    }
 }
 
 fn upsert_chat_history(items: &mut Vec<ChatHistoryEntry>, item: ChatHistoryEntry) {
@@ -2147,6 +2233,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(handle_dashboard))
         .route("/api/memory", get(handle_memory))
+        .route("/api/memory/search", get(handle_memory_search))
         .route("/api/memory/stream", get(handle_memory_stream))
         .route("/api/memory/manual", post(handle_manual_memory))
         .route("/api/memory/{id}", put(handle_edit_memory))

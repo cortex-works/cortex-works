@@ -20,6 +20,12 @@ const IconDashboard = () => (
     <rect x="9" y="9" width="5.5" height="5.5" rx="1" />
   </svg>
 );
+const IconBrain = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <path d="M5.5 3.5a2 2 0 013.2-1.6A2.2 2.2 0 0112 3.8v.3a2.3 2.3 0 011.5 2.2 2.3 2.3 0 01-.8 1.7 2.7 2.7 0 01.6 1.8A2.4 2.4 0 0111 12.2h-.4a2.2 2.2 0 01-4.1.2A2.5 2.5 0 013 10v-.4a2.6 2.6 0 01.8-1.8A2.4 2.4 0 013 6.1a2.4 2.4 0 012.5-2.4z" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M8 4.5v7M6.2 6.2L8 7.4l1.8-1.2M6.4 9.4L8 8.4l1.6 1" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
 const IconDevice = () => (
   <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
     <rect x="2" y="3" width="12" height="8" rx="1.5" />
@@ -333,6 +339,7 @@ export default function Sidebar() {
       <nav className="flex-1 overflow-y-auto px-2 space-y-1 pb-2">
         <Section label="Cortex Memory">
           <NavItem to="/dashboard" icon={<IconDashboard />} label="Analytics" />
+          <NavItem to="/brain" icon={<IconBrain />} label="Brain" />
           <NavItem to="/timeline" icon={<IconTimeline />} label="Timeline" />
           <NavItem to="/topics" icon={<IconChat />} label="Conversations" />
           <NavItem to="/device" icon={<IconDevice />} label="By Device" />
