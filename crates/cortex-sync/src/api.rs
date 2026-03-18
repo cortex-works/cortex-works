@@ -1710,16 +1710,26 @@ async fn handle_normalize_prompt(Json(payload): Json<NormalizePromptPayload>) ->
     )
     .await
     {
-        Ok(result) => (
-            StatusCode::OK,
-            Json(NormalizePromptResponse {
-                ok: true,
-                normalized: result.normalized,
-                provider: settings.provider,
-                model: settings.model,
-            }),
-        )
-            .into_response(),
+        Ok(result) => {
+            // Phase 50: push-based RAG — append relevant memories to the
+            // normalised prompt before it reaches the LLM. Failure is
+            // silently ignored so the chat flow is never broken.
+            let context = crate::rag::fetch_relevant_memory(text).await;
+            let normalized = match context {
+                Some(ctx) => format!("{}{ctx}", result.normalized),
+                None => result.normalized,
+            };
+            (
+                StatusCode::OK,
+                Json(NormalizePromptResponse {
+                    ok: true,
+                    normalized,
+                    provider: settings.provider,
+                    model: settings.model,
+                }),
+            )
+                .into_response()
+        }
         Err(error) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({
