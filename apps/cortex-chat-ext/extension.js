@@ -627,6 +627,9 @@ var pendingHost={};
 var statusTimer=0;
 var lastPreparedOriginal='';
 var lastPreparedNormalized='';
+var sseConn=null;
+var sseRetryTimer=0;
+var reactiveRefreshTimer=0;
 
 var PROVIDER_DEFAULTS={
   ollama:      {url:'http://127.0.0.1:11434', requireKey:false},
@@ -1237,6 +1240,95 @@ function refreshQueue(){
     .catch(function(e){if(loadStatus)loadStatus.textContent='Warning: queue: '+e.message;});
 }
 
+function triggerReactiveRefresh(){
+  if(reactiveRefreshTimer)return;
+  reactiveRefreshTimer=setTimeout(function(){
+    reactiveRefreshTimer=0;
+    refreshQueue();
+    fetchHist();
+  },220);
+}
+
+function handleSyncEventPayload(payload, eventName){
+  var type=(payload&&payload.type)?String(payload.type):'';
+  if(!type&&eventName){
+    if(eventName==='QueueUpdated')type='queue_updated';
+    else if(eventName==='TopicUpdated')type='topic_updated';
+    else if(eventName==='ChatHistoryUpdated')type='chat_history_updated';
+    else if(eventName==='MemoryUpdated')type='memory_updated';
+    else if(eventName==='RuleUpdated')type='rule_updated';
+  }
+
+  if(type==='queue_updated'||type==='topic_updated'||type==='chat_history_updated'){
+    triggerReactiveRefresh();
+    return;
+  }
+
+  if(type==='memory_updated'){
+    flashStatus('🧠 Cortex: Memory Updated',false,2200);
+    return;
+  }
+
+  if(type==='rule_updated'){
+    flashStatus('🧠 Cortex: Rules Updated',false,2200);
+  }
+}
+
+function scheduleSseReconnect(){
+  if(sseRetryTimer)return;
+  sseRetryTimer=setTimeout(function(){
+    sseRetryTimer=0;
+    connectSyncEvents();
+  },4000);
+}
+
+function connectSyncEvents(){
+  if(typeof EventSource==='undefined'){
+    flashStatus('Realtime sync unavailable in this webview runtime.',true,3500);
+    return;
+  }
+
+  if(sseConn){
+    try{sseConn.close();}catch(_){}
+    sseConn=null;
+  }
+
+  var es=new EventSource(SYNC_BASE+'/api/events');
+  sseConn=es;
+
+  var onNamedEvent=function(event){
+    try{
+      var payload=event&&event.data?JSON.parse(event.data):{};
+      handleSyncEventPayload(payload, event.type||'');
+    }catch(_){ }
+  };
+
+  ['QueueUpdated','TopicUpdated','ChatHistoryUpdated','MemoryUpdated','RuleUpdated'].forEach(function(name){
+    es.addEventListener(name, onNamedEvent);
+  });
+
+  es.onmessage=function(event){
+    try{
+      var payload=event&&event.data?JSON.parse(event.data):{};
+      handleSyncEventPayload(payload,'');
+    }catch(_){ }
+  };
+
+  es.onopen=function(){
+    if(sseRetryTimer){
+      clearTimeout(sseRetryTimer);
+      sseRetryTimer=0;
+    }
+  };
+
+  es.onerror=function(){
+    if(sseConn!==es)return;
+    try{es.close();}catch(_){}
+    sseConn=null;
+    scheduleSseReconnect();
+  };
+}
+
 /* clear all */
 var _clearAllBtn=document.getElementById('clear-all-btn');
 if(_clearAllBtn)_clearAllBtn.addEventListener('click',function(){
@@ -1613,6 +1705,7 @@ setInterval(function(){
 /* init */
 updateQueueVisibility();
 refreshQueue();
+connectSyncEvents();
 flashStatus('',false,0);
 updatePreparedPrompt('','');
 if(inp)inp.focus();
