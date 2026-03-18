@@ -87,6 +87,11 @@ reqwest     = { version = "0.12",  features = ["stream", "json"] }
 # IPC / WebSocket (used by cortex-mesh, absorbed from cortex-relay)
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 
+# gRPC — tonic + prost (Phase 51: cortex-db gRPC Storage Microservice)
+tonic        = { version = "0.12", features = ["transport"] }
+prost        = "0.13"
+tokio-stream = "0.1"
+
 # Databases
 duckdb      = { version = "1.4.4", features = ["bundled"] }
 rusqlite    = { version = "0.32",  features = ["bundled"] }
@@ -142,6 +147,10 @@ cortex-sync = { path = "crates/cortex-sync", package = "cortex_sync"  }
 cortex-mesh = { path = "crates/cortex-mesh" }
 cortex-db   = { path = "crates/cortex-db" }
 cortex-scout = { path = "crates/cortex-scout" }
+
+# ── Workspace build-dependencies (codegen tools) ──────────────────────────
+[workspace.build-dependencies]
+tonic-build = "0.12"
 
 # ── Dev profile — optimised for fast iteration ──────────────────────────────
 # `cargo build` / `cargo check` use this by default.
