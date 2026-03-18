@@ -505,9 +505,13 @@ fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, Stri
 /// * `.rs`        → `cargo check --color never -q` (cwd = nearest workspace root)
 /// * `.ts`/`.tsx` → `tsc --noEmit` (cwd = nearest dir containing tsconfig.json)
 /// * `.py`        → `python3 -m py_compile <file>` (fast syntax-only check)
+///
+/// Runs on `crate::GLOBAL_RUNTIME` with a **10-second timeout** so a hanging
+/// `cargo` lock or registry fetch can never freeze the stdio MCP loop.
 fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<String> {
     use std::path::Path;
-    use std::process::Command;
+    use tokio::process::Command;
+    use tokio::time::{Duration, timeout};
 
     let path = Path::new(file_path.trim());
     let ext = path
@@ -542,18 +546,14 @@ fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<Strin
         .map(|p| p.to_path_buf())
         .unwrap_or_default();
 
-    // Build (binary, args, cwd) per language.
-    enum LinterCmd {
-        Fixed {
-            bin: &'static str,
-            args: Vec<String>,
-            cwd: PathBuf,
-        },
+    struct LinterSpec {
+        bin: &'static str,
+        args: Vec<String>,
+        cwd: PathBuf,
     }
 
-    let linter = match ext.as_str() {
+    let spec = match ext.as_str() {
         "rs" => {
-            // Run cargo check from the nearest directory containing Cargo.toml.
             let cargo_root = abs_file
                 .ancestors()
                 .skip(1)
@@ -561,7 +561,7 @@ fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<Strin
                 .map(|p| p.to_path_buf())
                 .or_else(|| workspace_roots.first().cloned())
                 .unwrap_or_else(|| parent_dir.clone());
-            LinterCmd::Fixed {
+            LinterSpec {
                 bin: "cargo",
                 args: vec![
                     "check".to_string(),
@@ -573,7 +573,6 @@ fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<Strin
             }
         }
         "ts" | "tsx" => {
-            // Walk up to the nearest tsconfig.json for the cwd.
             let ts_root = abs_file
                 .ancestors()
                 .skip(1)
@@ -581,41 +580,52 @@ fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> Option<Strin
                 .map(|p| p.to_path_buf())
                 .or_else(|| workspace_roots.first().cloned())
                 .unwrap_or_else(|| parent_dir.clone());
-            LinterCmd::Fixed {
+            LinterSpec {
                 bin: "tsc",
                 args: vec!["--noEmit".to_string()],
                 cwd: ts_root,
             }
         }
-        "py" => LinterCmd::Fixed {
+        "py" => LinterSpec {
             bin: "python3",
-            args: vec!["-m".to_string(), "py_compile".to_string(), file_str.clone()],
+            args: vec!["-m".to_string(), "py_compile".to_string(), file_str],
             cwd: parent_dir,
         },
         _ => return None,
     };
 
-    let LinterCmd::Fixed { bin, args, cwd } = linter;
+    const LINT_TIMEOUT: Duration = Duration::from_secs(10);
+    const TIMEOUT_MSG: &str =
+        "⚠️ AUTO-LINT WARNING: Linter timed out after 10 seconds. \
+Please double-check your syntax manually.";
 
-    let out = Command::new(bin).args(&args).current_dir(&cwd).output();
-
-    match out {
-        Ok(o) if o.status.success() => None,
-        Ok(o) => {
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            let snippet: String = combined.chars().take(500).collect();
-            if snippet.trim().is_empty() {
-                Some("(linter exited with errors but produced no output)".to_string())
-            } else {
-                Some(snippet)
+    crate::GLOBAL_RUNTIME.block_on(async move {
+        let run = async {
+            Command::new(spec.bin)
+                .args(&spec.args)
+                .current_dir(&spec.cwd)
+                .output()
+                .await
+        };
+        match timeout(LINT_TIMEOUT, run).await {
+            Err(_elapsed) => Some(TIMEOUT_MSG.to_string()),
+            Ok(Err(_io)) => None, // binary not on PATH — skip silently
+            Ok(Ok(o)) if o.status.success() => None,
+            Ok(Ok(o)) => {
+                let combined = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                let snippet: String = combined.chars().take(500).collect();
+                if snippet.trim().is_empty() {
+                    Some("(linter exited with errors but produced no output)".to_string())
+                } else {
+                    Some(snippet)
+                }
             }
         }
-        Err(_) => None, // binary not on PATH — skip silently
-    }
+    })
 }
 
 /// Append auto-lint output to a successful `cortex_act_edit_ast` result.

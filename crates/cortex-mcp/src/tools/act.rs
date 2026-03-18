@@ -104,6 +104,135 @@ fn chronos_rollback_handler(
     Ok(out)
 }
 
+/// Check out an existing branch or create a new one.
+fn git_checkout_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    _workspace_names: &[String],
+) -> Result<String, String> {
+    use std::process::Command;
+
+    let branch = args
+        .get("branch_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "'branch_name' is required".to_string())?;
+
+    let repo = resolve_git_root(args, workspace_roots)?;
+
+    // Try `git checkout -b <branch>` first; if it fails (branch exists), fall
+    // back to plain `git checkout <branch>`.
+    let out = Command::new("git")
+        .args(["checkout", "-b", branch])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git: {e}"))?;
+
+    if out.status.success() {
+        return Ok(format!(
+            "Created and switched to new branch '{branch}'.\n{}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        ));
+    }
+
+    // Branch may already exist — try without -b.
+    let out2 = Command::new("git")
+        .args(["checkout", branch])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git: {e}"))?;
+
+    if out2.status.success() {
+        return Ok(format!(
+            "Switched to existing branch '{branch}'.\n{}",
+            String::from_utf8_lossy(&out2.stdout).trim()
+        ));
+    }
+
+    let stderr = String::from_utf8_lossy(&out2.stderr);
+    Err(format!("git checkout failed: {}", stderr.trim()))
+}
+
+/// Stage all changes then commit with the provided message.
+fn git_commit_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    _workspace_names: &[String],
+) -> Result<String, String> {
+    use std::process::Command;
+
+    let message = args
+        .get("commit_message")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "'commit_message' is required".to_string())?;
+
+    let repo = resolve_git_root(args, workspace_roots)?;
+
+    // Stage everything.
+    let add = Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git add: {e}"))?;
+
+    if !add.status.success() {
+        let stderr = String::from_utf8_lossy(&add.stderr);
+        return Err(format!("git add -A failed: {}", stderr.trim()));
+    }
+
+    // Commit.
+    let commit = Command::new("git")
+        .args(["commit", "-m", message])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git commit: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&commit.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&commit.stderr).to_string();
+
+    if commit.status.success() {
+        Ok(format!("Committed successfully.\n{}", stdout.trim()))
+    } else {
+        // Nothing to commit is a non-error exit in some git versions; surface
+        // the message as-is so the agent can decide.
+        Err(format!(
+            "git commit failed.\nstdout: {}\nstderr: {}",
+            stdout.trim(),
+            stderr.trim()
+        ))
+    }
+}
+
+/// Resolve the git repo root from `repoPath` arg or the first workspace root.
+fn resolve_git_root(
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    if let Some(p) = args.get("repoPath").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        // Workspace-prefix stripping.
+        let stripped = if let Some(rest) = p.strip_prefix('[') {
+            rest.split_once(']').map(|(_, tail)| tail.trim_start_matches('/')).unwrap_or(p)
+        } else {
+            p
+        };
+        let pb = std::path::PathBuf::from(stripped);
+        if pb.is_absolute() {
+            return Ok(pb);
+        }
+        if let Some(root) = workspace_roots.first() {
+            return Ok(root.join(stripped));
+        }
+        return Ok(pb);
+    }
+    workspace_roots
+        .first()
+        .cloned()
+        .ok_or_else(|| "No workspace root available; pass 'repoPath' to specify the git repo.".to_string())
+}
+
 /// Return all cortex-act tool registry entries (schema + handler + gate flags).
 ///
 /// Replaces the old fragmented `pub const TOOL_NAMES` + `pub fn tools()` split.
@@ -131,6 +260,9 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_act_bulk_scaffold",
         // Phase 53: Chronos rollback
         "cortex_chronos_rollback",
+        // Phase 55: Semantic Shipper
+        "cortex_git_checkout_branch",
+        "cortex_git_commit_semantic",
     ];
 
     act_schemas()
@@ -140,12 +272,12 @@ pub fn register_tools() -> Vec<CortexTool> {
             CortexTool {
                 is_rules_reader: name == "cortex_memory_retriever",
                 is_mutation: MUTATION_TOOLS.contains(&name.as_str()),
-                // cortex_chronos_rollback is an in-process handler; every other
-                // act tool is dispatched through cortex_act::execute_single.
-                handler: if name == "cortex_chronos_rollback" {
-                    ToolHandler::Sync(chronos_rollback_handler)
-                } else {
-                    ToolHandler::Sync(act_handler)
+                // In-process handlers for tools not routed through cortex_act.
+                handler: match name.as_str() {
+                    "cortex_chronos_rollback" => ToolHandler::Sync(chronos_rollback_handler),
+                    "cortex_git_checkout_branch" => ToolHandler::Sync(git_checkout_handler),
+                    "cortex_git_commit_semantic" => ToolHandler::Sync(git_commit_handler),
+                    _ => ToolHandler::Sync(act_handler),
                 },
                 schema,
                 name,
@@ -803,6 +935,43 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                     }
                 },
                 "required": ["file_path", "language", "models"]
+            }
+        }),
+        // ── Semantic Shipper — Git Tools (Phase 55) ─────────────────────────
+        json!({
+            "name": "cortex_git_checkout_branch",
+            "description": "Check out an existing git branch or create a new one. Equivalent to `git checkout -b <branch>` with a fallback to `git checkout <branch>` if it already exists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "branch_name": {
+                        "type": "string",
+                        "description": "Name of the branch to create or switch to."
+                    },
+                    "repoPath": {
+                        "type": "string",
+                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
+                    }
+                },
+                "required": ["branch_name"]
+            }
+        }),
+        json!({
+            "name": "cortex_git_commit_semantic",
+            "description": "Stage all changes (`git add -A`) then commit with a conventional commit message. Returns the git output showing files changed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "commit_message": {
+                        "type": "string",
+                        "description": "Conventional commit message, e.g. 'feat(auth): add JWT refresh endpoint'."
+                    },
+                    "repoPath": {
+                        "type": "string",
+                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
+                    }
+                },
+                "required": ["commit_message"]
             }
         }),
         // ── Chronos Rollback (Phase 53) ────────────────────────────────────
