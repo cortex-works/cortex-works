@@ -175,11 +175,14 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // Only the first process to bind wins the port. Subsequent thin-client
     // instances connect as gRPC clients to this Leader's server — same
     // cost model as the Highlander pattern used for cortex-sync.
-    GLOBAL_RUNTIME.spawn(async {
+    //
+    // Phase 52: shutdown signal ensures port 47477 is freed when stdin closes.
+    let (grpc_shutdown_tx, grpc_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    GLOBAL_RUNTIME.spawn(async move {
         let addr = cortex_db::grpc_server::GRPC_ADDR
             .parse()
             .expect("invalid gRPC addr");
-        if let Err(e) = cortex_db::grpc_server::start_server(addr).await {
+        if let Err(e) = cortex_db::grpc_server::start_server(addr, grpc_shutdown_rx).await {
             // Port already bound by another cortex-mcp leader — thin client mode.
             tracing::info!(
                 target: "cortex_db",
@@ -703,6 +706,12 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // Signal sync daemon to stop when stdin closes (IDE disconnected).
     // Thin-client instances skip this — there is no daemon to stop.
     keep_running.store(false, Ordering::Relaxed);
+
+    // Phase 52: signal gRPC server to shut down gracefully and free port 47477.
+    // Works for both the Leader (server running) and thin-client instances
+    // (server never started; the send is a harmless no-op in that case).
+    grpc_shutdown_tx.send(()).ok();
+
     if let Some(handle) = sync_handle {
         tracing::info!("stdin closed — waiting for cortex-sync to flush WAL and exit…");
         // Joining ensures in-progress SQLite writes complete before the process exits.

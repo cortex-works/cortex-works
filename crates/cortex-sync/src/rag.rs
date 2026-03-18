@@ -1,176 +1,103 @@
-//! # cortex-sync — Push-Based RAG Interceptor (Phase 50)
+//! # cortex-sync — Push-Based RAG Interceptor (Phase 52: gRPC client)
 //!
 //! Provides [`fetch_relevant_memory`] — called inside the `/api/chat/normalize`
 //! handler to automatically append relevant long-term memories to every
 //! normalized prompt before it reaches the LLM.
 //!
-//! ## Design
+//! ## Phase 52 Migration
 //!
-//! * A process-global [`LazyLock`] initialises a `RagMemory` helper on first
-//!   access. If either the model or the LanceDB connection fails to open, the
-//!   helper is `None` and every subsequent call is a silent no-op — the chat
-//!   flow is never broken.
-//! * Embeddings use **`minishlab/potion-base-8M`** (256-dim) to match the
-//!   vectors stored by `cortex-mcp`'s `CortexMemory` in the
-//!   `cortex_agent_memory` table.  cortex-sync's own `Embedder` uses
-//!   `potion-retrieval-32M` (512-dim) for a different purpose and must NOT
-//!   be reused here.
-//! * The semantic search runs against the shared LanceDB at the default path
-//!   (`~/.cortexast/data/cortex_lance/`), the same instance used by
-//!   `cortex-mcp`. Both processes open the same directory; LanceDB's MVCC
-//!   ensures safe concurrent reads and writes.
+//! Previously (Phase 50) this module opened its own LanceDB connection AND
+//! loaded a separate `potion-base-8M` (256-dim) model — duplicating resources
+//! already owned by `cortex-db`'s gRPC server.
+//!
+//! Now, all embedding and search is delegated to the `CortexStorageClient`
+//! gRPC stub (connecting to `[::1]:47477`), which:
+//!   - Shares the same model binary already loaded by the Leader process.
+//!   - Uses the LanceDB MVCC connection owned exclusively by cortex-db.
+//!   - Removes direct `lancedb` and `arrow-array` dependencies from this crate.
+//!
+//! The public function signature is unchanged — callers in `api.rs` need no
+//! modification.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use arrow_array::{Array, Float32Array, StringArray};
-use cortex_db::LanceDb;
-use futures_util::TryStreamExt;
-use lancedb::query::{ExecutableQuery, QueryBase};
-use model2vec_rs::model::StaticModel;
+// ── Proto client stub ─────────────────────────────────────────────────────────
 
-// ─── Constants ────────────────────────────────────────────────────────────────
-
-const TABLE: &str = "cortex_agent_memory";
-const MODEL_ID: &str = "minishlab/potion-base-8M";
-const VECTOR_DIM: usize = 256;
-
-// ─── Global helper ────────────────────────────────────────────────────────────
-
-struct RagMemory {
-    db: LanceDb,
-    model: Arc<StaticModel>,
+/// Generated protobuf types for the `cortex.storage` gRPC package.
+mod cortex_storage {
+    tonic::include_proto!("cortex.storage");
 }
 
-// SAFETY: StaticModel's encode_single takes &self (read-only / no interior
-// mutability). Sharing a reference across threads is sound.
-unsafe impl Send for RagMemory {}
-unsafe impl Sync for RagMemory {}
+use cortex_storage::{SearchRequest, cortex_storage_client::CortexStorageClient};
 
-/// Process-global RAG helper. `None` when the model or DB failed to initialise.
+// ── Lazy client ───────────────────────────────────────────────────────────────
+
+const GRPC_ENDPOINT: &str = "http://[::1]:47477";
+
+/// Process-global lazy gRPC channel.
 ///
-/// Initialised on first call to [`fetch_relevant_memory`]. Failures are logged
-/// at `warn` level and the helper is permanently disabled for the process so
-/// subsequent calls are O(1) no-ops.
-static RAG_MEMORY: LazyLock<Option<RagMemory>> = LazyLock::new(|| {
-    let db = match LanceDb::open_default_sync() {
-        Ok(db) => db,
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "cortex-sync RAG: failed to open LanceDB — context injection disabled"
-            );
-            return None;
-        }
-    };
+/// `connect_lazy()` is synchronous and creates no TCP connection; the actual
+/// handshake happens on the first RPC call.  `CortexStorageClient<Channel>`
+/// is `Clone` — clone is O(1) and shares the same underlying connection pool.
+///
+/// This replaces the old `static RAG_MEMORY: LazyLock<Option<RagMemory>>` that
+/// embedded a LanceDb connection + a `StaticModel` in this process.
+static RAG_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> =
+    LazyLock::new(|| {
+        let channel = tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy();
+        tracing::info!(
+            endpoint = GRPC_ENDPOINT,
+            "cortex-sync RAG: gRPC client initialized (lazy connect)"
+        );
+        CortexStorageClient::new(channel)
+    });
 
-    let model = match StaticModel::from_pretrained(MODEL_ID, None, None, None) {
-        Ok(m) => Arc::new(m),
-        Err(e) => {
-            tracing::warn!(
-                model = MODEL_ID,
-                error = %e,
-                "cortex-sync RAG: failed to load model — context injection disabled"
-            );
-            return None;
-        }
-    };
-
-    tracing::info!(
-        model = MODEL_ID,
-        table = TABLE,
-        "cortex-sync RAG: memory helper initialized"
-    );
-
-    Some(RagMemory { db, model })
-});
-
-// ─── Public API ───────────────────────────────────────────────────────────────
+// ── Public API ────────────────────────────────────────────────────────────────
 
 /// Search `cortex_agent_memory` for the top-3 entries relevant to `query`.
 ///
 /// Returns a formatted Markdown block ready to be appended to a normalised
 /// prompt, or `None` when:
-/// * the RAG helper is uninitialised / errored, or
-/// * no memories are found, or
-/// * any runtime error occurs (all errors are swallowed to protect chat flow).
+/// * the gRPC server is unavailable (cortex-db not yet started / thin client), or
+/// * no memories pass the distance threshold, or
+/// * any transport/timeout error occurs (all errors are swallowed to protect
+///   the chat flow — this function must never panic or propagate errors).
 pub async fn fetch_relevant_memory(query: &str) -> Option<String> {
-    let rag = RAG_MEMORY.as_ref()?;
-
-    // Embed the query on a blocking thread so the tokio worker is never stalled
-    // by the CPU-bound model inference.
-    let model = Arc::clone(&rag.model);
-    let query_owned = query.to_string();
-    let query_vec: Vec<f32> = tokio::task::spawn_blocking(move || {
-        model.encode_single(&query_owned)
-    })
-    .await
-    .ok()?;
-
-    if query_vec.len() != VECTOR_DIM {
-        tracing::warn!(
-            expected = VECTOR_DIM,
-            got = query_vec.len(),
-            "cortex-sync RAG: unexpected embedding dimension — skipping context injection"
-        );
+    if query.trim().is_empty() {
         return None;
     }
 
-    // Open the agent memory table (created by cortex-mcp on its first run).
-    let table = rag
-        .db
-        .conn()
-        .open_table(TABLE)
-        .execute()
+    let mut client = RAG_CLIENT.clone();
+
+    let resp = client
+        .semantic_search(SearchRequest {
+            query: query.to_string(),
+            top_k: 3,
+            // gRPC server default applies when 0.0 is passed (threshold = 1.5).
+            distance_threshold: 0.0,
+        })
         .await
+        .map_err(|e| {
+            tracing::debug!(
+                error = %e,
+                "cortex-sync RAG: gRPC semantic_search unavailable — context injection skipped"
+            );
+        })
         .ok()?;
 
-    let batches = table
-        .query()
-        .nearest_to(query_vec.as_slice())
-        .ok()?
-        .limit(3)
-        .execute()
-        .await
-        .ok()?
-        .try_collect::<Vec<_>>()
-        .await
-        .ok()?;
-
-    let mut items: Vec<String> = Vec::new();
-    'outer: for batch in &batches {
-        for row in 0..batch.num_rows() {
-            let value = batch
-                .column_by_name("value")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                .map(|a| if a.is_null(row) { "" } else { a.value(row) })
-                .unwrap_or("");
-
-            if value.is_empty() {
-                continue;
+    let items: Vec<String> = resp
+        .into_inner()
+        .hits
+        .into_iter()
+        .filter_map(|h| {
+            if h.value.is_empty() {
+                return None;
             }
-
-            // Optionally read the distance for a threshold guard (kept loose).
-            let distance = batch
-                .column_by_name("_distance")
-                .and_then(|c| c.as_any().downcast_ref::<Float32Array>())
-                .map(|a| if a.is_null(row) { f32::MAX } else { a.value(row) })
-                .unwrap_or(f32::MAX);
-
-            // Only include memories that are meaningfully close (distance < 1.5).
-            // This prevents completely unrelated auto-ingested snippets from
-            // polluting every single prompt.
-            if distance < 1.5 {
-                // Trim value to 200 chars to keep the injected block concise.
-                let trimmed: String = value.chars().take(200).collect();
-                let suffix = if value.chars().count() > 200 { "…" } else { "" };
-                items.push(format!("- {trimmed}{suffix}"));
-            }
-
-            if items.len() >= 3 {
-                break 'outer;
-            }
-        }
-    }
+            let trimmed: String = h.value.chars().take(200).collect();
+            let suffix = if h.value.chars().count() > 200 { "…" } else { "" };
+            Some(format!("- {trimmed}{suffix}"))
+        })
+        .collect();
 
     if items.is_empty() {
         return None;
@@ -181,3 +108,4 @@ pub async fn fetch_relevant_memory(query: &str) -> Option<String> {
         items.join("\n")
     ))
 }
+

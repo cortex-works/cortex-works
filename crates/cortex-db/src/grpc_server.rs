@@ -26,6 +26,7 @@ use futures_util::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
 use model2vec_rs::model::StaticModel;
 use tonic::{Request, Response, Status, transport::Server};
+use tokio::sync::oneshot;
 
 use crate::LanceDb;
 
@@ -274,18 +275,29 @@ impl CortexStorage for CortexStorageService {
 ///
 /// Call from a dedicated tokio task:
 /// ```ignore
-/// GLOBAL_RUNTIME.spawn(async {
+/// let (tx, rx) = tokio::sync::oneshot::channel();
+/// GLOBAL_RUNTIME.spawn(async move {
 ///     let addr = cortex_db::grpc_server::GRPC_ADDR.parse().unwrap();
-///     cortex_db::grpc_server::start_server(addr).await
+///     cortex_db::grpc_server::start_server(addr, rx).await
 /// });
+/// // later, to free the port:
+/// tx.send(()).ok();
 /// ```
-pub async fn start_server(addr: std::net::SocketAddr) -> Result<()> {
+pub async fn start_server(
+    addr: std::net::SocketAddr,
+    shutdown: oneshot::Receiver<()>,
+) -> Result<()> {
     let service = CortexStorageService::new().await?;
     tracing::info!(target: "cortex_db", %addr, "gRPC CortexStorage server listening");
     Server::builder()
         .add_service(CortexStorageServer::new(service))
-        .serve(addr)
+        // serve_with_shutdown stops accepting new connections and drains
+        // existing ones when the shutdown signal fires (or the sender drops).
+        .serve_with_shutdown(addr, async move {
+            shutdown.await.ok();
+        })
         .await?;
+    tracing::info!(target: "cortex_db", "gRPC CortexStorage server stopped — port 47477 freed");
     Ok(())
 }
 

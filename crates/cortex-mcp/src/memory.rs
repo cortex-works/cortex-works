@@ -12,8 +12,6 @@
 
 use std::sync::{Arc, OnceLock};
 
-use serde_json::json;
-
 /// Generated protobuf client for the `cortex.storage` gRPC package.
 pub mod cortex_storage {
     tonic::include_proto!("cortex.storage");
