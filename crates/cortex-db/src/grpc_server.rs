@@ -25,6 +25,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures_util::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
 use model2vec_rs::model::StaticModel;
+use serde_json::{Value, json};
 use tonic::{Request, Response, Status, transport::Server};
 use tokio::sync::oneshot;
 
@@ -40,7 +41,7 @@ pub mod proto {
 use proto::{
     DeleteMemoryRequest, DeleteMemoryResponse, EmbedRequest, EmbedResponse, GetMemoryRequest,
     GetMemoryResponse, ListAllRequest, MemoryHit, SearchByTagRequest, SearchRequest, SearchResponse,
-    StoreMemoryRequest, StoreMemoryResponse,
+    StoreJournalRequest, StoreJournalResponse, StoreMemoryRequest, StoreMemoryResponse,
     cortex_storage_server::{CortexStorage, CortexStorageServer},
 };
 
@@ -173,6 +174,56 @@ impl CortexStorage for CortexStorageService {
             })),
             Err(e) => Ok(Response::new(StoreMemoryResponse {
                 ok: false,
+                message: e.to_string(),
+            })),
+        }
+    }
+
+    // ── StoreJournal ───────────────────────────────────────────────────────
+
+    async fn store_journal(
+        &self,
+        request: Request<StoreJournalRequest>,
+    ) -> Result<Response<StoreJournalResponse>, Status> {
+        let req = request.into_inner();
+        if req.id.trim().is_empty() {
+            return Err(Status::invalid_argument("store_journal: 'id' is required"));
+        }
+
+        let embed_text = build_journal_embed_text(&req);
+        let model = self.model_large.clone();
+        let vector = if embed_text.trim().is_empty() {
+            Vec::new()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let passage = format!("passage: {embed_text}");
+                model.encode_single(&passage)
+            })
+            .await
+            .map_err(|e| Status::internal(format!("journal embed spawn: {e}")))?
+        };
+
+        let timestamp_iso = if req.timestamp_ms > 0 {
+            ms_to_iso(req.timestamp_ms)
+        } else {
+            chrono::Utc::now().to_rfc3339()
+        };
+        let data_json = build_journal_json(&req, &timestamp_iso, &vector)?;
+
+        match crate::memory_store::insert_raw(
+            &self.db,
+            &req.id,
+            &req.session_id,
+            &req.project_path,
+            &timestamp_iso,
+            &data_json,
+        ) {
+            Ok(()) => Ok(Response::new(StoreJournalResponse {
+                success: true,
+                message: "ok".into(),
+            })),
+            Err(e) => Ok(Response::new(StoreJournalResponse {
+                success: false,
                 message: e.to_string(),
             })),
         }
@@ -342,6 +393,79 @@ fn schema_needs_rebuild(schema: &arrow_schema::Schema) -> bool {
         ),
         Err(_) => true,
     }
+}
+
+fn build_journal_embed_text(req: &StoreJournalRequest) -> String {
+    let mut parts = Vec::new();
+    for part in [
+        req.intent.trim(),
+        req.normalized.trim(),
+        req.decision.trim(),
+        req.active_file.trim(),
+    ] {
+        if !part.is_empty() {
+            parts.push(part.to_string());
+        }
+    }
+    if !req.tags.is_empty() {
+        parts.push(format!("tags: {}", req.tags.join(", ")));
+    }
+    if !req.files_touched.is_empty() {
+        parts.push(format!("files: {}", req.files_touched.join(", ")));
+    }
+    parts.join(" | ")
+}
+
+fn build_journal_json(
+    req: &StoreJournalRequest,
+    timestamp_iso: &str,
+    vector: &[f32],
+) -> Result<String, Status> {
+    let mut value = if req.data_json.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str::<Value>(&req.data_json)
+            .map_err(|e| Status::invalid_argument(format!("store_journal: invalid data_json: {e}")))?
+    };
+
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| Status::invalid_argument("store_journal: data_json must encode a JSON object"))?;
+
+    obj.insert("id".into(), json!(req.id));
+    if !req.session_id.is_empty() {
+        obj.insert("session_id".into(), json!(req.session_id));
+    }
+    if !req.source_ide.is_empty() {
+        obj.insert("source_ide".into(), json!(req.source_ide));
+    }
+    obj.insert("project_path".into(), json!(req.project_path));
+    obj.insert("intent".into(), json!(req.intent));
+    obj.insert("decision".into(), json!(req.decision));
+    obj.insert("timestamp".into(), json!(timestamp_iso));
+    obj.insert("tags".into(), json!(req.tags));
+    obj.insert("files_touched".into(), json!(req.files_touched));
+    obj.insert("tool_calls".into(), json!(req.tool_calls));
+    obj.insert("is_manual".into(), json!(req.is_manual));
+    obj.insert("vector".into(), json!(vector));
+
+    if !req.normalized.is_empty() {
+        obj.insert("normalized".into(), json!(req.normalized));
+    }
+    if !req.active_file.is_empty() {
+        obj.insert("active_file".into(), json!(req.active_file));
+    }
+    if !req.agent_model.is_empty() {
+        obj.insert("agent_model".into(), json!(req.agent_model));
+    }
+    if !req.heavy_artifacts_json.trim().is_empty() {
+        let heavy_artifacts = serde_json::from_str::<Value>(&req.heavy_artifacts_json)
+            .map_err(|e| Status::invalid_argument(format!("store_journal: invalid heavy_artifacts_json: {e}")))?;
+        obj.insert("heavy_artifacts".into(), heavy_artifacts);
+    }
+
+    serde_json::to_string(&value)
+        .map_err(|e| Status::internal(format!("store_journal: serialize json: {e}")))
 }
 
 async fn store_entry(db: &LanceDb, key: &str, value: &str, tags: &str, vector: &[f32]) -> Result<()> {

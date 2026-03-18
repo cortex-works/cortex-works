@@ -23,6 +23,9 @@ service CortexStorage {
     // Upsert a key/value entry with optional tags into the agent memory table.
     rpc StoreMemory (StoreMemoryRequest) returns (StoreMemoryResponse);
 
+    // Persist a full journal entry in the memory_entries table.
+    rpc StoreJournal (StoreJournalRequest) returns (StoreJournalResponse);
+
     // Retrieve a single memory entry by exact key.
     rpc GetMemory (GetMemoryRequest) returns (GetMemoryResponse);
 
@@ -75,6 +78,32 @@ message StoreMemoryRequest {
 message StoreMemoryResponse {
     bool   ok      = 1;
     // Human-readable status or error description.
+    string message = 2;
+}
+
+// ── StoreJournal ───────────────────────────────────────────────────────────
+
+message StoreJournalRequest {
+    string id = 1;
+    string session_id = 2;
+    string source_ide = 3;
+    string project_path = 4;
+    string intent = 5;
+    string normalized = 6;
+    string active_file = 7;
+    string decision = 8;
+    repeated string tags = 9;
+    repeated string files_touched = 10;
+    int64 timestamp_ms = 11;
+    repeated string tool_calls = 12;
+    string data_json = 13;
+    string agent_model = 14;
+    bool is_manual = 15;
+    string heavy_artifacts_json = 16;
+}
+
+message StoreJournalResponse {
+    bool success = 1;
     string message = 2;
 }
 

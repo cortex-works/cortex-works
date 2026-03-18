@@ -299,20 +299,6 @@ fn cached_os_user() -> &'static str {
     OS_USER.get_or_init(|| whoami::username())
 }
 
-/// Truncate `s` to at most `max_chars` Unicode scalar values.
-/// Appends `"…"` if the string was shortened.
-///
-/// Used by the event loop to cap embedding inputs without touching stored text.
-pub(crate) fn truncate_str(s: &str, max_chars: usize) -> String {
-    let char_count = s.chars().count();
-    if char_count <= max_chars {
-        s.to_string()
-    } else {
-        let truncated: String = s.chars().take(max_chars).collect();
-        format!("{truncated}…")
-    }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────

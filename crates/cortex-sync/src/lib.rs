@@ -16,14 +16,13 @@
 //!         ├─ GeminiWatcher    (tokio::task::spawn_blocking)
 //!         ├─ AntigravityWatcher (tokio::task::spawn_blocking)
 //!         ├─ Axum dashboard   (tokio::spawn → 127.0.0.1:47474)
-//!         └─ event-loop task  (adapter_rx → JournalWriter + Embedder)
+//!         └─ event-loop task  (adapter_rx → JournalWriter)
 //! ```
 
 pub mod adapters;
 pub mod api;
 pub mod bootstrapper;
 pub mod config;
-pub mod embedder;
 pub mod full_sync;
 pub mod indexer;
 pub mod platform;
@@ -51,7 +50,6 @@ use adapters::gemini_cli::GeminiWatcher;
 use adapters::trae::TraeWatcher;
 use adapters::vscode_copilot::VSCodeCopilotWatcher;
 use adapters::windsurf::WindsurfWatcher;
-use embedder::Embedder;
 use writer::{JournalWriter, WriterConfig, default_output_path};
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -252,20 +250,6 @@ pub async fn start_daemon(
         .context("Failed to open journal writer")?
         .shared();
 
-    // ── Embedding model (optional — graceful degradation) ────────────────────
-    let model_id = Embedder::resolve_model_id();
-    eprintln!("[cortex_sync] Loading embedding model '{model_id}' …");
-    let embedder = match Embedder::load(&model_id) {
-        Ok(emb) => {
-            eprintln!("[cortex_sync] Model loaded — 512-dim vectors enabled.");
-            Some(emb.shared())
-        }
-        Err(e) => {
-            eprintln!("[cortex_sync] WARN: no model ({e}); running without vectors.");
-            None
-        }
-    };
-
     // ── Adapter channel + shutdown watch ─────────────────────────────────────
     let (adapter_tx, adapter_rx) = tokio::sync::mpsc::channel::<AdapterEvent>(256);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -415,7 +399,7 @@ pub async fn start_daemon(
 
     // ── Axum dashboard ───────────────────────────────────────────────────────
     let (dashboard_state, _pause_flag) =
-        api::AppState::new(output_path.clone(), writer.clone(), embedder.clone());
+        api::AppState::new(output_path.clone(), writer.clone());
 
     // Wire SSE broadcast: every write_entry() call will push into this channel
     // so connected EventSource clients receive entries in real-time.
@@ -544,7 +528,6 @@ pub async fn start_daemon(
 
     // ── Adapter-event → journal receiver ────────────────────────────────────
     let writer_evt = writer;
-    let embedder_evt = embedder;
     let sync_flag = sync_running;
     let mod_flags = module_flags;
     tokio::spawn(async move {
@@ -580,7 +563,7 @@ pub async fn start_daemon(
                 .parse::<Uuid>()
                 .unwrap_or_else(|_| Uuid::new_v4());
 
-            let mut entry = schema::MemoryEntry::new_with_timestamp(
+            let entry = schema::MemoryEntry::new_with_timestamp(
                 Utc::now(),
                 entry_session_id,
                 evt.source,
@@ -592,14 +575,6 @@ pub async fn start_daemon(
                 evt.tags,
                 vec![],
             );
-
-            if let Some(ref emb) = embedder_evt {
-                // model2vec has a fixed context window.  Protect it by capping
-                // the embed input to 500 chars — the *stored* entry.intent is
-                // always the full lossless text written above.
-                let embed_input = schema::truncate_str(&evt.intent, 500);
-                entry.vector = Some(emb.embed(&embed_input));
-            }
 
             match writer_evt.lock() {
                 Ok(mut w) => {

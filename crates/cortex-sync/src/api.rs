@@ -43,7 +43,6 @@ use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::bootstrapper;
-use crate::embedder::Embedder;
 use crate::rules_compiler;
 use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicEntry, TopicMessage};
 use crate::settings_sync;
@@ -80,8 +79,6 @@ pub struct AppState {
     pub paused: Arc<AtomicBool>,
     /// Append-only journal writer — shared with the main thread.
     pub writer: Arc<Mutex<JournalWriter>>,
-    /// Optional embedding model — `None` when the model failed to load.
-    pub embedder: Option<Arc<Embedder>>,
     /// Broadcast channel — every `write_entry` call pushes a clone of the entry
     /// here so SSE subscribers receive it in real-time without polling.
     pub broadcast_tx: broadcast::Sender<MemoryEntry>,
@@ -91,7 +88,6 @@ impl AppState {
     pub fn new(
         journal_path: PathBuf,
         writer: Arc<Mutex<JournalWriter>>,
-        embedder: Option<Arc<Embedder>>,
     ) -> (Self, Arc<AtomicBool>) {
         let paused = Arc::new(AtomicBool::new(false));
         // Channel capacity 64: enough to absorb a burst of entries before any
@@ -102,7 +98,6 @@ impl AppState {
             journal_path,
             paused: Arc::clone(&paused),
             writer,
-            embedder,
             broadcast_tx,
         };
         (state, paused)
@@ -417,10 +412,10 @@ async fn handle_memory(State(state): State<AppState>) -> impl IntoResponse {
     const MAX_ENTRIES: usize = 200;
 
     let rows: Vec<String> = {
-        let w = state.writer.lock().unwrap();
-        w.lance
-            .as_ref()
-            .and_then(|pool| memory_store::load_all_json(pool).ok())
+        let _ = state;
+        open_memory_db()
+            .ok()
+            .and_then(|pool| memory_store::load_all_json(&pool).ok())
             .unwrap_or_default()
     };
 
@@ -571,10 +566,6 @@ fn save_history_memory_entry(
         }
     }
 
-    if let Some(ref emb) = state.embedder {
-        entry.vector = Some(emb.embed(&entry.intent));
-    }
-
     match state.writer.lock() {
         Ok(mut w) => match w.write_entry(&entry) {
             Ok(_) => Ok::<String, String>(format!("{}", entry.id)),
@@ -619,17 +610,13 @@ async fn handle_delete_memory(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    let result = {
-        let w = state.writer.lock().unwrap();
-        w.lance
-            .as_ref()
-            .map(|pool| memory_store::delete_by_id(pool, &id))
-    };
-    match result {
-        None => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
-        Some(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("delete: {e}")).into_response(),
-        Some(Ok(false)) => (StatusCode::NOT_FOUND, format!("entry {id} not found")).into_response(),
-        Some(Ok(true)) => Json(serde_json::json!({"ok": true, "deleted": id})).into_response(),
+    let _ = state;
+    match open_memory_db().and_then(|pool| {
+        memory_store::delete_by_id(&pool, &id).map_err(|e| anyhow::anyhow!(e.to_string()))
+    }) {
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, format!("entry {id} not found")).into_response(),
+        Ok(true) => Json(serde_json::json!({"ok": true, "deleted": id})).into_response(),
     }
 }
 
@@ -642,12 +629,10 @@ async fn handle_edit_memory(
     Json(payload): Json<EditMemoryPayload>,
 ) -> impl IntoResponse {
     // Load the existing entry from SQLite.
-    let existing: Option<String> = {
-        let w = state.writer.lock().unwrap();
-        w.lance
-            .as_ref()
-            .and_then(|pool| memory_store::get_by_id(pool, &id).ok().flatten())
-    };
+    let _ = state;
+    let existing: Option<String> = open_memory_db()
+        .ok()
+        .and_then(|pool| memory_store::get_by_id(&pool, &id).ok().flatten());
     let Some(existing_json) = existing else {
         return (StatusCode::NOT_FOUND, format!("entry {id} not found")).into_response();
     };
@@ -669,16 +654,11 @@ async fn handle_edit_memory(
     let Ok(new_json) = serde_json::to_string(&v) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "re-serialize failed").into_response();
     };
-    let result = {
-        let w = state.writer.lock().unwrap();
-        w.lance
-            .as_ref()
-            .map(|pool| memory_store::update_data(pool, &id, &new_json))
-    };
-    match result {
-        None => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
-        Some(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("update: {e}")).into_response(),
-        Some(Ok(_)) => Json(serde_json::json!({"ok": true, "updated": id})).into_response(),
+    match open_memory_db().and_then(|pool| {
+        memory_store::update_data(&pool, &id, &new_json).map_err(|e| anyhow::anyhow!(e.to_string()))
+    }) {
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
+        Ok(_) => Json(serde_json::json!({"ok": true, "updated": id})).into_response(),
     }
 }
 
@@ -757,16 +737,12 @@ async fn handle_purge_codebase(
     if path.is_empty() {
         return (StatusCode::BAD_REQUEST, "\"path\" must be non-empty").into_response();
     }
-    let result = {
-        let w = state.writer.lock().unwrap();
-        w.lance
-            .as_ref()
-            .map(|pool| memory_store::delete_by_project(pool, &path))
-    };
-    match result {
-        None => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
-        Some(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("delete: {e}")).into_response(),
-        Some(Ok(deleted)) => {
+    let _ = state;
+    match open_memory_db().and_then(|pool| {
+        memory_store::delete_by_project(&pool, &path).map_err(|e| anyhow::anyhow!(e.to_string()))
+    }) {
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
+        Ok(deleted) => {
             Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response()
         }
     }
@@ -869,14 +845,12 @@ async fn handle_set_rules_bootstrap_settings(
 
 /// `POST /api/settings/format` — Wipe every entry from the database (destructive).
 async fn handle_format_journal(State(state): State<AppState>) -> impl IntoResponse {
-    let result = {
-        let w = state.writer.lock().unwrap();
-        w.lance.as_ref().map(|pool| memory_store::delete_all(pool))
-    };
-    match result {
-        None => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
-        Some(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("format: {e}")).into_response(),
-        Some(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+    let _ = state;
+    match open_memory_db().and_then(|pool| {
+        memory_store::delete_all(&pool).map_err(|e| anyhow::anyhow!(e.to_string()))
+    }) {
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SQLite unavailable").into_response(),
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
     }
 }
 
@@ -2292,12 +2266,15 @@ pub async fn start_dashboard(state: AppState) -> anyhow::Result<()> {
 
 /// Count memory entries by querying SQLite.
 fn count_entries(writer: &Arc<Mutex<JournalWriter>>) -> usize {
-    if let Ok(w) = writer.lock() {
-        if let Some(ref pool) = w.lance {
-            return memory_store::count(pool).unwrap_or(0) as usize;
-        }
-    }
-    0
+    let _ = writer;
+    open_memory_db()
+        .ok()
+        .and_then(|pool| memory_store::count(&pool).ok())
+        .unwrap_or(0) as usize
+}
+
+fn open_memory_db() -> anyhow::Result<cortex_db::LanceDb> {
+    cortex_db::LanceDb::open_default_sync().map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2320,7 +2297,7 @@ mod tests {
         let wrtr = crate::writer::JournalWriter::open(&crate::writer::WriterConfig::new(&tmp_path))
             .expect("test writer")
             .shared();
-        AppState::new(path, wrtr, None).0
+        AppState::new(path, wrtr).0
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

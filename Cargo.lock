@@ -2434,7 +2434,6 @@ dependencies = [
  "ignore",
  "libc",
  "md5",
- "model2vec-rs",
  "notify",
  "prost",
  "reqwest 0.12.28",

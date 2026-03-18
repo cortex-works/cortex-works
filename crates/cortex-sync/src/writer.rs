@@ -1,32 +1,38 @@
-//! # cortex-sync — SQLite Memory Journal Writer
+//! # cortex-sync — gRPC Memory Journal Writer
 //!
-//! Writes `MemoryEntry` records to **SQLite** (`~/.cortexast/data/cortex.db`)
-//! via `cortex_db::memory_store` — the sole authoritative store.
+//! Writes `MemoryEntry` records to the `cortex-db` gRPC storage service,
+//! which is the sole authoritative owner of the LanceDB journal.
 //!
 //! JSONL file output has been fully removed (Phase B complete).
 //!
 //! ## Design invariants
-//! - SQLite is opened once in `open()` with WAL journal mode.
-//! - Duplicate entries are silently ignored via `INSERT OR IGNORE`.
+//! - The writer talks to `cortex-db` over localhost gRPC.
+//! - Duplicate entries are silently ignored by the storage service.
 //! - The writer is wrapped in `Arc<Mutex<…>>` for safe cross-task sharing.
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow};
 use tokio::sync::broadcast;
 
 use crate::schema::MemoryEntry;
 
-// ── LanceDB backend (cortex-db) ────────────────────────────────────────────
-// Opened lazily; errors are soft — broadcast still works without DB.
-use cortex_db::{LanceDb, memory_store};
+mod cortex_storage {
+    tonic::include_proto!("cortex.storage");
+}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Configuration
-// ─────────────────────────────────────────────────────────────────────────────
+use cortex_storage::{StoreJournalRequest, cortex_storage_client::CortexStorageClient};
+
+const GRPC_ENDPOINT: &str = "http://[::1]:47477";
+
+static JOURNAL_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> =
+    LazyLock::new(|| {
+        let channel = tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy();
+        CortexStorageClient::new(channel)
+    });
 
 /// Default output path: `~/.cortexast/global_memory.jsonl`.
 pub fn default_output_path() -> PathBuf {
@@ -59,77 +65,77 @@ impl WriterConfig {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// JournalWriter
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// LanceDB-backed writer for the global memory ledger.
-///
-/// Construct via [`JournalWriter::open`], then share across tasks with
-/// [`JournalWriter::shared`].
+/// gRPC-backed writer for the global memory ledger.
 pub struct JournalWriter {
     /// Tracks how many entries have been written in this session (metrics only).
     pub entries_written: u64,
     /// Optional broadcast sender — when set, every successful write is also
     /// pushed to all connected SSE subscribers in O(1).
     broadcast_tx: Option<broadcast::Sender<MemoryEntry>>,
-    /// LanceDB connection (cortex-db) — sole persistence backend.
-    /// `None` only if the database could not be opened at construction time.
-    pub lance: Option<LanceDb>,
 }
 
 impl JournalWriter {
-    /// Open the journal writer, connecting to the shared SQLite database.
-    ///
-    /// The `config.output_path` is accepted for API compatibility but is no
-    /// longer used — all data is persisted to SQLite only.
+    /// Open the journal writer.
     pub fn open(_config: &WriterConfig) -> Result<Self> {
-        // Try to open LanceDB — soft failure only (writer still usable for broadcast).
-        let lance = match LanceDb::open_default_sync() {
-            Ok(db) => Some(db),
-            Err(e) => {
-                eprintln!("[cortex_sync::writer] Could not open LanceDB: {e}");
-                None
-            }
-        };
-
         Ok(Self {
             entries_written: 0,
             broadcast_tx: None,
-            lance,
         })
     }
 
-    /// Attach a broadcast channel.  All future `write_entry` calls will push
+    /// Attach a broadcast channel. All future `write_entry` calls will push
     /// a clone of the entry to this sender so SSE subscribers receive it
     /// instantly — no polling required.
     pub fn set_broadcast(&mut self, tx: broadcast::Sender<MemoryEntry>) {
         self.broadcast_tx = Some(tx);
     }
 
-    /// Serialize `entry` to JSON and persist it to SQLite via `cortex-db`.
+    /// Serialize `entry` and persist it via `cortex-db` gRPC.
     ///
-    /// SQLite is the sole storage backend.  On success, `entries_written` is
-    /// incremented.  A SQLite error is logged but **never** propagated so the
-    /// daemon continues recording other entries gracefully.
+    /// Storage failures are logged but not propagated so the daemon keeps
+    /// recording future events gracefully.
     pub fn write_entry(&mut self, entry: &MemoryEntry) -> Result<()> {
         let line = entry.to_jsonl_line()?;
+        let source_ide = serde_json::to_value(&entry.source_ide)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unknown".to_string());
 
-        // ── LanceDB (authoritative store via cortex-db) ──────────────────
-        if let Some(ref pool) = self.lance {
-            if let Err(e) = memory_store::insert_raw(
-                pool,
-                &entry.id.to_string(),
-                &entry.session_id.to_string(),
-                &entry.project_path,
-                &entry.timestamp.to_rfc3339(),
-                &line,
-            ) {
-                eprintln!("[cortex_sync::writer] SQLite insert failed (non-fatal): {e}");
+        let req = StoreJournalRequest {
+            id: entry.id.to_string(),
+            session_id: entry.session_id.to_string(),
+            source_ide,
+            project_path: entry.project_path.clone(),
+            intent: entry.intent.clone(),
+            normalized: String::new(),
+            active_file: String::new(),
+            decision: entry.decision.clone(),
+            tags: entry.tags.clone(),
+            files_touched: entry.files_touched.clone(),
+            timestamp_ms: entry.timestamp.timestamp_millis(),
+            tool_calls: entry.tool_calls.clone(),
+            data_json: line,
+            agent_model: entry.agent_model.clone().unwrap_or_default(),
+            is_manual: entry.is_manual,
+            heavy_artifacts_json: serde_json::to_string(&entry.heavy_artifacts)
+                .unwrap_or_else(|_| "[]".to_string()),
+        };
+
+        match run_async(async move {
+            let mut client = JOURNAL_CLIENT.clone();
+            client.store_journal(req).await
+        }) {
+            Ok(resp) => {
+                let body = resp.into_inner();
+                if !body.success {
+                    eprintln!("[cortex_sync::writer] StoreJournal failed (non-fatal): {}", body.message);
+                }
+            }
+            Err(e) => {
+                eprintln!("[cortex_sync::writer] StoreJournal transport error (non-fatal): {e}");
             }
         }
 
-        // ── SSE broadcast ─────────────────────────────────────────────────
         if let Some(ref tx) = self.broadcast_tx {
             let _ = tx.send(entry.clone());
         }
@@ -143,52 +149,28 @@ impl JournalWriter {
         Arc::new(Mutex::new(self))
     }
 
-    /// Rebuild the memory table from an explicit set of raw JSON lines.
-    ///
-    /// Clears the entire `memory_entries` table then upserts each provided line.
-    /// Each `line` must be a valid JSON object containing at least the fields
-    /// `id`, `session_id`, `project_path`, and `timestamp`.
-    ///
-    /// Lines that fail to parse are silently skipped so a single corrupt entry
-    /// cannot block the full rewrite.
+    /// Full journal rewrites are not yet exposed over gRPC.
     pub fn rewrite_lines(&mut self, lines: &[String]) -> Result<()> {
-        let pool = match self.lance {
-            Some(ref p) => p,
-            None => {
-                return Err(anyhow::anyhow!(
-                    "LanceDB unavailable — cannot rewrite entries"
-                ));
-            }
-        };
-
-        // Clear the table atomically via a single DELETE.
-        memory_store::delete_all(pool).context("rewrite_lines: delete_all")?;
-
-        // Re-insert each line, parsing out the key fields.
-        for line in lines {
-            let v: serde_json::Value = match serde_json::from_str(line) {
-                Ok(v) => v,
-                Err(_) => continue, // skip corrupt lines
-            };
-            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
-            let session_id = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
-            let project_path = v.get("project_path").and_then(|x| x.as_str()).unwrap_or("");
-            let ts = v.get("timestamp").and_then(|x| x.as_str()).unwrap_or("");
-            if id.is_empty() {
-                continue;
-            }
-            if let Err(e) = memory_store::upsert_raw(pool, id, session_id, project_path, ts, line) {
-                eprintln!("[cortex_sync::writer] rewrite_lines upsert failed: {e}");
-            }
-        }
-
-        Ok(())
+        let _ = lines;
+        Err(anyhow!(
+            "rewrite_lines is not supported in gRPC journal mode yet"
+        ))
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────────────────────
+fn run_async<F>(future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(future)),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("cortex-sync: failed to build Tokio runtime for gRPC writer")
+            .block_on(future),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -209,20 +191,12 @@ mod tests {
         )
     }
 
-    /// Write 3 entries, assert entries_written == 3 and SQLite row count matches
-    /// (when SQLite is available in test environment).
     #[test]
-    fn writer_appends_lines() {
+    fn writer_tracks_entries_written() {
         let config = WriterConfig::default();
         let mut writer = JournalWriter::open(&config).expect("open must succeed");
 
         let sid = Uuid::new_v4();
-        let before_count = writer
-            .lance
-            .as_ref()
-            .and_then(|p| cortex_db::memory_store::count(p).ok())
-            .unwrap_or(0);
-
         for n in 1..=3 {
             writer
                 .write_entry(&make_entry(n, sid))
@@ -230,45 +204,8 @@ mod tests {
         }
 
         assert_eq!(writer.entries_written, 3, "entries_written must be 3");
-
-        if let Some(ref pool) = writer.lance {
-            let after_count = cortex_db::memory_store::count(pool).unwrap_or(0);
-            assert!(
-                after_count >= before_count + 3,
-                "SQLite must hold at least 3 new rows"
-            );
-        }
     }
 
-    /// Two open() calls share the same SQLite file — combined entry count
-    /// should be at least as large as both sessions combined.
-    #[test]
-    fn writer_two_sessions_append_not_truncate() {
-        let config = WriterConfig::default();
-        let sid = Uuid::new_v4();
-
-        let mut w1 = JournalWriter::open(&config).unwrap();
-        let before = w1
-            .lance
-            .as_ref()
-            .and_then(|p| cortex_db::memory_store::count(p).ok())
-            .unwrap_or(0);
-
-        w1.write_entry(&make_entry(1, sid)).unwrap();
-        w1.write_entry(&make_entry(2, sid)).unwrap();
-        drop(w1);
-
-        let mut w2 = JournalWriter::open(&config).unwrap();
-        w2.write_entry(&make_entry(3, sid)).unwrap();
-        assert_eq!(w2.entries_written, 1, "second session wrote 1 entry");
-
-        if let Some(ref pool) = w2.lance {
-            let after = cortex_db::memory_store::count(pool).unwrap_or(0);
-            assert!(after >= before + 3, "all 3 rows must be in SQLite");
-        }
-    }
-
-    /// Confirm the `shared()` helper produces a usable Arc<Mutex<…>>.
     #[test]
     fn writer_shared_arc_mutex() {
         let config = WriterConfig::default();
