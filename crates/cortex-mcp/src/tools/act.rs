@@ -171,16 +171,53 @@ fn git_commit_handler(
 
     let repo = resolve_git_root(args, workspace_roots)?;
 
-    // Stage everything.
-    let add = Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(&repo)
-        .output()
-        .map_err(|e| format!("Failed to spawn git add: {e}"))?;
+    // Collect explicit file list (preferred — atomic commits).
+    let explicit_files: Vec<String> = args
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
 
-    if !add.status.success() {
-        let stderr = String::from_utf8_lossy(&add.stderr);
-        return Err(format!("git add -A failed: {}", stderr.trim()));
+    let fallback_warning: Option<&str>;
+
+    if !explicit_files.is_empty() {
+        // Atomic add — only the requested files.
+        let mut add_cmd = Command::new("git");
+        add_cmd.arg("add").current_dir(&repo);
+        for f in &explicit_files {
+            add_cmd.arg(f);
+        }
+        let add = add_cmd
+            .output()
+            .map_err(|e| format!("Failed to spawn git add: {e}"))?;
+        if !add.status.success() {
+            let stderr = String::from_utf8_lossy(&add.stderr);
+            return Err(format!("git add failed: {}", stderr.trim()));
+        }
+        fallback_warning = None;
+    } else {
+        // Fallback: stage only already-tracked modifications/deletions.
+        // Deliberately avoids `-A` to prevent committing untracked secrets or
+        // unrelated experiments.
+        let add = Command::new("git")
+            .args(["add", "-u"])
+            .current_dir(&repo)
+            .output()
+            .map_err(|e| format!("Failed to spawn git add -u: {e}"))?;
+        if !add.status.success() {
+            let stderr = String::from_utf8_lossy(&add.stderr);
+            return Err(format!("git add -u failed: {}", stderr.trim()));
+        }
+        fallback_warning = Some(
+            "Warning: Used 'git add -u' (all tracked files). \
+In the future, explicitly provide the 'files' array for Atomic Commits.",
+        );
     }
 
     // Commit.
@@ -194,15 +231,95 @@ fn git_commit_handler(
     let stderr = String::from_utf8_lossy(&commit.stderr).to_string();
 
     if commit.status.success() {
-        Ok(format!("Committed successfully.\n{}", stdout.trim()))
+        let mut out = format!("Committed successfully.\n{}", stdout.trim());
+        if let Some(warn) = fallback_warning {
+            out.push_str(&format!("\n\n{warn}"));
+        }
+        Ok(out)
     } else {
-        // Nothing to commit is a non-error exit in some git versions; surface
-        // the message as-is so the agent can decide.
         Err(format!(
             "git commit failed.\nstdout: {}\nstderr: {}",
             stdout.trim(),
             stderr.trim()
         ))
+    }
+}
+
+/// Show the working-tree status in short format.
+fn git_status_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    _workspace_names: &[String],
+) -> Result<String, String> {
+    use std::process::Command;
+    let repo = resolve_git_root(args, workspace_roots)?;
+    let out = Command::new("git")
+        .args(["status", "-s"])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git status: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("git status failed: {}", stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        Ok("Working tree clean.".to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+/// Push the current branch to origin, setting upstream if needed.
+fn git_push_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    _workspace_names: &[String],
+) -> Result<String, String> {
+    use std::process::Command;
+    let repo = resolve_git_root(args, workspace_roots)?;
+
+    // Determine the current branch name.
+    let branch_out = Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git branch: {e}"))?;
+    if !branch_out.status.success() {
+        let stderr = String::from_utf8_lossy(&branch_out.stderr);
+        return Err(format!("git branch --show-current failed: {}", stderr.trim()));
+    }
+    let branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+    if branch.is_empty() {
+        return Err("Could not determine current branch (detached HEAD?)".to_string());
+    }
+
+    // Push and set upstream in one step.
+    let push_out = Command::new("git")
+        .args(["push", "-u", "origin", &branch])
+        .current_dir(&repo)
+        .output()
+        .map_err(|e| format!("Failed to spawn git push: {e}"))?;
+
+    // git push writes progress to stderr even on success — merge both streams.
+    let stdout = String::from_utf8_lossy(&push_out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&push_out.stderr).trim().to_string();
+    let combined = [stdout.as_str(), stderr.as_str()]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    if push_out.status.success() {
+        Ok(format!("Pushed branch '{}' to origin.\n{}", branch, combined))
+    } else {
+        Err(format!("git push failed:\n{combined}"))
     }
 }
 
@@ -263,6 +380,8 @@ pub fn register_tools() -> Vec<CortexTool> {
         // Phase 55: Semantic Shipper
         "cortex_git_checkout_branch",
         "cortex_git_commit_semantic",
+        // Phase 56: Git Hygiene — push is a mutation; status is read-only (not listed here)
+        "cortex_git_push",
     ];
 
     act_schemas()
@@ -277,6 +396,8 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "cortex_chronos_rollback" => ToolHandler::Sync(chronos_rollback_handler),
                     "cortex_git_checkout_branch" => ToolHandler::Sync(git_checkout_handler),
                     "cortex_git_commit_semantic" => ToolHandler::Sync(git_commit_handler),
+                    "cortex_git_status" => ToolHandler::Sync(git_status_handler),
+                    "cortex_git_push" => ToolHandler::Sync(git_push_handler),
                     _ => ToolHandler::Sync(act_handler),
                 },
                 schema,
@@ -958,7 +1079,7 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
         }),
         json!({
             "name": "cortex_git_commit_semantic",
-            "description": "Stage all changes (`git add -A`) then commit with a conventional commit message. Returns the git output showing files changed.",
+            "description": "Stage specific files (atomic commit) or all tracked modifications, then commit with a conventional commit message. Always run cortex_git_status first to review changes. Prefer providing 'files' to avoid committing untracked secrets or unrelated work.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -966,12 +1087,43 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                         "type": "string",
                         "description": "Conventional commit message, e.g. 'feat(auth): add JWT refresh endpoint'."
                     },
+                    "files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Explicit list of files/paths to stage (atomic commit). If omitted, falls back to 'git add -u' (tracked files only) with a hygiene warning."
+                    },
                     "repoPath": {
                         "type": "string",
                         "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
                     }
                 },
                 "required": ["commit_message"]
+            }
+        }),
+        json!({
+            "name": "cortex_git_status",
+            "description": "Show working-tree status in short format. ALWAYS run this before committing to review modified and untracked files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repoPath": {
+                        "type": "string",
+                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "cortex_git_push",
+            "description": "Push the current branch to the remote repository. Automatically sets the upstream tracking branch if this is a newly created branch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repoPath": {
+                        "type": "string",
+                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
+                    }
+                }
             }
         }),
         // ── Chronos Rollback (Phase 53) ────────────────────────────────────
