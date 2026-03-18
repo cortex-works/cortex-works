@@ -166,12 +166,33 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // the MCP thread's synchronous context.  Failure to bind is non-fatal:
     // we log and continue — the node registry simply stays empty.
 
-    // ── Phase 47: Initialise GLOBAL_MEMORY (vector DB) before the MCP loop ─
-    // Eagerly populates `memory::GLOBAL_MEMORY` so that:
-    //   • The LanceDB table is provisioned (or auto-migrated) before the first
-    //     tool request arrives.
-    //   • Background auto-ingestion threads can call `memory::memory()` without
-    //     racing against a cold-start initialisation.
+    // ── 2b. cortex-db gRPC Storage Microservice ───────────────────────────
+    // Starts the CortexStorage server on [::1]:47477.
+    // This server is the single owner of:
+    //   • the LanceDB `cortex_agent_memory` connection
+    //   • the potion-base-8M (256-dim) and potion-retrieval-32M (512-dim) models
+    //
+    // Only the first process to bind wins the port. Subsequent thin-client
+    // instances connect as gRPC clients to this Leader's server — same
+    // cost model as the Highlander pattern used for cortex-sync.
+    GLOBAL_RUNTIME.spawn(async {
+        let addr = cortex_db::grpc_server::GRPC_ADDR
+            .parse()
+            .expect("invalid gRPC addr");
+        if let Err(e) = cortex_db::grpc_server::start_server(addr).await {
+            // Port already bound by another cortex-mcp leader — thin client mode.
+            tracing::info!(
+                target: "cortex_db",
+                error = %e,
+                "gRPC storage server not started (another leader may hold the port)"
+            );
+        }
+    });
+
+    // ── Phase 47: Initialise GLOBAL_MEMORY (gRPC client) before the MCP loop ─
+    // The channel uses lazy connect — no TCP until the first actual RPC call.
+    // By then the gRPC server above will be bound (startup takes ~100-500 ms
+    // for model loading; first MCP tool call arrives well after that).
     let _ = memory::memory();
     std::thread::Builder::new()
         .name("cortex-fleet".into())

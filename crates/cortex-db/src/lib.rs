@@ -9,6 +9,7 @@
 pub mod checkpoint_store;
 pub mod code_store;
 pub mod embed;
+pub mod grpc_server;
 pub mod memory_store;
 pub mod project_store;
 pub mod rules_store;

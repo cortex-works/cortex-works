@@ -23,6 +23,18 @@ service CortexStorage {
     // Upsert a key/value entry with optional tags into the agent memory table.
     rpc StoreMemory (StoreMemoryRequest) returns (StoreMemoryResponse);
 
+    // Retrieve a single memory entry by exact key.
+    rpc GetMemory (GetMemoryRequest) returns (GetMemoryResponse);
+
+    // Delete a memory entry by key; returns whether it existed.
+    rpc DeleteMemory (DeleteMemoryRequest) returns (DeleteMemoryResponse);
+
+    // Filter entries whose tags JSON array contains the given tag string.
+    rpc SearchByTag (SearchByTagRequest) returns (SearchResponse);
+
+    // Return all stored memory entries sorted by most-recently updated.
+    rpc ListAllMemory (ListAllRequest) returns (SearchResponse);
+
     // Semantic nearest-neighbour search over stored memories.
     rpc SemanticSearch (SearchRequest) returns (SearchResponse);
 }
@@ -88,9 +100,47 @@ message SearchResponse {
 message MemoryHit {
     string key      = 1;
     string value    = 2;
+    // JSON-serialized Vec<String>, e.g. ["tag1","tag2"].
     string tags     = 3;
     // Cosine distance from the query vector (lower is more similar).
     float  distance = 4;
     // ISO-8601 timestamp of last update.
     string updated_at = 5;
+}
+
+// ── GetMemory ─────────────────────────────────────────────────────────────────
+
+message GetMemoryRequest {
+    string key = 1;
+}
+
+message GetMemoryResponse {
+    bool found    = 1;
+    MemoryHit hit = 2;  // populated only when found = true; distance = 0.0
+}
+
+// ── DeleteMemory ──────────────────────────────────────────────────────────────
+
+message DeleteMemoryRequest {
+    string key = 1;
+}
+
+message DeleteMemoryResponse {
+    // True if an entry with the given key was present and has now been removed.
+    bool existed = 1;
+    bool ok      = 2;
+}
+
+// ── SearchByTag ───────────────────────────────────────────────────────────────
+
+message SearchByTagRequest {
+    // Single tag string to search for (exact match within the JSON tags array).
+    string tag = 1;
+}
+
+// ── ListAllMemory ─────────────────────────────────────────────────────────────
+
+message ListAllRequest {
+    // Reserved for future pagination — pass 0 to return all entries.
+    uint32 limit = 1;
 }

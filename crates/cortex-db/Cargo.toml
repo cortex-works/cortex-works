@@ -31,5 +31,13 @@ arrow-array.workspace  = true
 # Embedding model for vector search
 model2vec-rs.workspace = true
 
+# gRPC server (Phase 51)
+tonic.workspace       = true
+prost.workspace       = true
+tokio-stream.workspace = true
+
+[build-dependencies]
+tonic-build.workspace = true
+
 [dev-dependencies]
 tempfile.workspace   = true

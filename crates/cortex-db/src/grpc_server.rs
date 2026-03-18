@@ -1,0 +1,531 @@
+//! # cortex-db — gRPC Storage Microservice (Phase 51)
+//!
+//! Implements the `CortexStorage` gRPC service defined in `proto/cortex.proto`.
+//!
+//! **Single owner principle:** this server is the ONLY code in the entire
+//! monorepo that:
+//! - Holds an open `LanceDb` connection to `~/.cortexast/data/cortex_lance/`
+//! - Loads the `potion-base-8M` (256-dim) and `potion-retrieval-32M` (512-dim)
+//!   model2vec models into memory
+//!
+//! All other crates (`cortex-mcp`, `cortex-sync`) communicate with this service
+//! via the generated `CortexStorageClient` gRPC stub over localhost.
+//!
+//! ## Binding
+//! Default: `[::1]:47477`  (constant [`GRPC_ADDR`])
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use arrow_array::{
+    Array, FixedSizeListArray, Float32Array, Int64Array, RecordBatch, RecordBatchIterator,
+    StringArray,
+};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use futures_util::TryStreamExt;
+use lancedb::query::{ExecutableQuery, QueryBase};
+use model2vec_rs::model::StaticModel;
+use tonic::{Request, Response, Status, transport::Server};
+
+use crate::LanceDb;
+
+// ── Proto includes ─────────────────────────────────────────────────────────────
+
+/// Generated protobuf types for the `cortex.storage` package.
+pub mod proto {
+    tonic::include_proto!("cortex.storage");
+}
+
+use proto::{
+    DeleteMemoryRequest, DeleteMemoryResponse, EmbedRequest, EmbedResponse, GetMemoryRequest,
+    GetMemoryResponse, ListAllRequest, MemoryHit, SearchByTagRequest, SearchRequest, SearchResponse,
+    StoreMemoryRequest, StoreMemoryResponse,
+    cortex_storage_server::{CortexStorage, CortexStorageServer},
+};
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+/// Default localhost gRPC binding address.
+pub const GRPC_ADDR: &str = "[::1]:47477";
+
+const TABLE: &str = "cortex_agent_memory";
+const VECTOR_DIM: i32 = 256;
+const MODEL_SMALL: &str = "minishlab/potion-base-8M";   // 256-dim — agent memory
+const MODEL_LARGE: &str = "minishlab/potion-retrieval-32M"; // 512-dim — corpus/journal
+
+// ── Schema ────────────────────────────────────────────────────────────────────
+
+fn kv_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, false),
+        Field::new("tags", DataType::Utf8, true),
+        Field::new("updated_at", DataType::Int64, true),
+        Field::new(
+            "vector",
+            DataType::FixedSizeList(
+                Arc::new(Field::new("item", DataType::Float32, true)),
+                VECTOR_DIM,
+            ),
+            true,
+        ),
+    ]))
+}
+
+// ── Service struct ─────────────────────────────────────────────────────────────
+
+/// gRPC service implementation — owns the DB connection and both model weights.
+pub struct CortexStorageService {
+    db: LanceDb,
+    /// potion-base-8M (256-dim) — used for agent memory storage & search.
+    model_small: Arc<StaticModel>,
+    /// potion-retrieval-32M (512-dim) — provided for cortex-sync journal embeddings.
+    model_large: Arc<StaticModel>,
+}
+
+// StaticModel is safe to share across threads (read-only weights).
+unsafe impl Send for CortexStorageService {}
+unsafe impl Sync for CortexStorageService {}
+
+impl CortexStorageService {
+    /// Create the service, loading models and provisioning the DB table.
+    ///
+    /// Must be called from within a tokio multi-thread runtime because it
+    /// uses `spawn_blocking` for CPU-bound model loading.
+    pub async fn new() -> Result<Self> {
+        let db = LanceDb::open_default().await?;
+        ensure_table(&db).await?;
+
+        let model_small = tokio::task::spawn_blocking(|| {
+            StaticModel::from_pretrained(MODEL_SMALL, None, None, None)
+                .map_err(|e| anyhow::anyhow!("Failed to load {MODEL_SMALL}: {e}"))
+        })
+        .await??;
+
+        let model_large = tokio::task::spawn_blocking(|| {
+            StaticModel::from_pretrained(MODEL_LARGE, None, None, None)
+                .map_err(|e| anyhow::anyhow!("Failed to load {MODEL_LARGE}: {e}"))
+        })
+        .await??;
+
+        tracing::info!(
+            target: "cortex_db",
+            model_small = MODEL_SMALL,
+            model_large = MODEL_LARGE,
+            table = TABLE,
+            "CortexStorageService ready"
+        );
+
+        Ok(Self {
+            db,
+            model_small: Arc::new(model_small),
+            model_large: Arc::new(model_large),
+        })
+    }
+}
+
+// ── gRPC trait implementation ─────────────────────────────────────────────────
+
+#[tonic::async_trait]
+impl CortexStorage for CortexStorageService {
+    // ── EmbedText ──────────────────────────────────────────────────────────
+
+    async fn embed_text(
+        &self,
+        request: Request<EmbedRequest>,
+    ) -> Result<Response<EmbedResponse>, Status> {
+        let req = request.into_inner();
+        let use_large = req.model == "large";
+        let model = if use_large {
+            self.model_large.clone()
+        } else {
+            self.model_small.clone()
+        };
+        let model_used = if use_large { "large" } else { "small" }.to_string();
+
+        let text = req.text;
+        let vector = tokio::task::spawn_blocking(move || model.encode_single(&text))
+            .await
+            .map_err(|e| Status::internal(format!("spawn_blocking: {e}")))?;
+
+        Ok(Response::new(EmbedResponse { vector, model_used }))
+    }
+
+    // ── StoreMemory ────────────────────────────────────────────────────────
+
+    async fn store_memory(
+        &self,
+        request: Request<StoreMemoryRequest>,
+    ) -> Result<Response<StoreMemoryResponse>, Status> {
+        let req = request.into_inner();
+        let model = self.model_small.clone();
+        let text_for_embed = req.value.clone();
+
+        let vector = tokio::task::spawn_blocking(move || model.encode_single(&text_for_embed))
+            .await
+            .map_err(|e| Status::internal(format!("embed spawn: {e}")))?;
+
+        match store_entry(&self.db, &req.key, &req.value, &req.tags, &vector).await {
+            Ok(()) => Ok(Response::new(StoreMemoryResponse {
+                ok: true,
+                message: "ok".into(),
+            })),
+            Err(e) => Ok(Response::new(StoreMemoryResponse {
+                ok: false,
+                message: e.to_string(),
+            })),
+        }
+    }
+
+    // ── GetMemory ──────────────────────────────────────────────────────────
+
+    async fn get_memory(
+        &self,
+        request: Request<GetMemoryRequest>,
+    ) -> Result<Response<GetMemoryResponse>, Status> {
+        let key = request.into_inner().key;
+        match get_entry(&self.db, &key).await {
+            Ok(Some(hit)) => Ok(Response::new(GetMemoryResponse {
+                found: true,
+                hit: Some(hit),
+            })),
+            Ok(None) => Ok(Response::new(GetMemoryResponse {
+                found: false,
+                hit: None,
+            })),
+            Err(e) => Err(Status::internal(e.to_string())),
+        }
+    }
+
+    // ── DeleteMemory ───────────────────────────────────────────────────────
+
+    async fn delete_memory(
+        &self,
+        request: Request<DeleteMemoryRequest>,
+    ) -> Result<Response<DeleteMemoryResponse>, Status> {
+        let key = request.into_inner().key;
+        match delete_entry(&self.db, &key).await {
+            Ok(existed) => Ok(Response::new(DeleteMemoryResponse { existed, ok: true })),
+            Err(e) => Ok(Response::new(DeleteMemoryResponse {
+                existed: false,
+                ok: false,
+            })),
+        }
+    }
+
+    // ── SearchByTag ────────────────────────────────────────────────────────
+
+    async fn search_by_tag(
+        &self,
+        request: Request<SearchByTagRequest>,
+    ) -> Result<Response<SearchResponse>, Status> {
+        let tag = request.into_inner().tag;
+        match search_by_tag(&self.db, &tag).await {
+            Ok(hits) => Ok(Response::new(SearchResponse { hits })),
+            Err(e) => Err(Status::internal(e.to_string())),
+        }
+    }
+
+    // ── ListAllMemory ──────────────────────────────────────────────────────
+
+    async fn list_all_memory(
+        &self,
+        _request: Request<ListAllRequest>,
+    ) -> Result<Response<SearchResponse>, Status> {
+        match list_all(&self.db).await {
+            Ok(hits) => Ok(Response::new(SearchResponse { hits })),
+            Err(e) => Err(Status::internal(e.to_string())),
+        }
+    }
+
+    // ── SemanticSearch ─────────────────────────────────────────────────────
+
+    async fn semantic_search(
+        &self,
+        request: Request<SearchRequest>,
+    ) -> Result<Response<SearchResponse>, Status> {
+        let req = request.into_inner();
+        let model = self.model_small.clone();
+        let query = req.query.clone();
+        let top_k = (req.top_k as usize).max(1);
+        let threshold = if req.distance_threshold == 0.0 {
+            1.5_f32
+        } else {
+            req.distance_threshold
+        };
+
+        let query_vec = tokio::task::spawn_blocking(move || model.encode_single(&query))
+            .await
+            .map_err(|e| Status::internal(format!("embed spawn: {e}")))?;
+
+        match semantic_search_impl(&self.db, &query_vec, top_k, threshold).await {
+            Ok(hits) => Ok(Response::new(SearchResponse { hits })),
+            Err(e) => Err(Status::internal(e.to_string())),
+        }
+    }
+}
+
+// ── Public server entry point ─────────────────────────────────────────────────
+
+/// Start the `CortexStorage` gRPC server.
+///
+/// Binds to `addr`, initialises the service (loads models + opens LanceDB),
+/// then serves indefinitely.  Returns only on fatal error.
+///
+/// Call from a dedicated tokio task:
+/// ```ignore
+/// GLOBAL_RUNTIME.spawn(async {
+///     let addr = cortex_db::grpc_server::GRPC_ADDR.parse().unwrap();
+///     cortex_db::grpc_server::start_server(addr).await
+/// });
+/// ```
+pub async fn start_server(addr: std::net::SocketAddr) -> Result<()> {
+    let service = CortexStorageService::new().await?;
+    tracing::info!(target: "cortex_db", %addr, "gRPC CortexStorage server listening");
+    Server::builder()
+        .add_service(CortexStorageServer::new(service))
+        .serve(addr)
+        .await?;
+    Ok(())
+}
+
+// ── LanceDB helpers ───────────────────────────────────────────────────────────
+
+async fn ensure_table(db: &LanceDb) -> Result<()> {
+    match db.conn().open_table(TABLE).execute().await {
+        Ok(table) => {
+            let schema = table.schema().await?;
+            if schema_needs_rebuild(schema.as_ref()) {
+                tracing::warn!(target: "cortex_db", table = TABLE, "Rebuilding memory table for schema upgrade");
+                let _ = db.conn().drop_table(TABLE, &[]).await;
+                create_table(db).await?;
+            }
+        }
+        Err(_) => {
+            create_table(db).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn create_table(db: &LanceDb) -> Result<lancedb::Table> {
+    let schema = kv_schema();
+    let empty = RecordBatch::new_empty(schema.clone());
+    let reader = RecordBatchIterator::new(vec![Ok(empty)], schema);
+    Ok(db.conn().create_table(TABLE, reader).execute().await?)
+}
+
+async fn get_or_create_table(db: &LanceDb) -> Result<lancedb::Table> {
+    match db.conn().open_table(TABLE).execute().await {
+        Ok(t) => Ok(t),
+        Err(_) => create_table(db).await,
+    }
+}
+
+fn schema_needs_rebuild(schema: &arrow_schema::Schema) -> bool {
+    match schema.field_with_name("vector") {
+        Ok(field) => !matches!(
+            field.data_type(),
+            DataType::FixedSizeList(_, dims) if *dims == VECTOR_DIM
+        ),
+        Err(_) => true,
+    }
+}
+
+async fn store_entry(db: &LanceDb, key: &str, value: &str, tags: &str, vector: &[f32]) -> Result<()> {
+    let table = get_or_create_table(db).await?;
+    table.delete(&format!("key = '{}'", esc(key))).await?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let batch = build_row(key, value, tags, now_ms, vector)?;
+    let reader = RecordBatchIterator::new(vec![Ok(batch)], kv_schema());
+    table.add(reader).execute().await?;
+
+    tracing::debug!(target: "cortex_db", key = %key, "memory entry stored");
+    Ok(())
+}
+
+async fn get_entry(db: &LanceDb, key: &str) -> Result<Option<MemoryHit>> {
+    let table = get_or_create_table(db).await?;
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .only_if(format!("key = '{}'", esc(key)))
+        .limit(1)
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    for batch in &batches {
+        if batch.num_rows() > 0 {
+            return Ok(Some(row_to_hit(batch, 0, 0.0)));
+        }
+    }
+    Ok(None)
+}
+
+async fn delete_entry(db: &LanceDb, key: &str) -> Result<bool> {
+    let table = get_or_create_table(db).await?;
+    let filter = format!("key = '{}'", esc(key));
+
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .only_if(filter.as_str())
+        .limit(1)
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+    let existed = batches.iter().any(|b| b.num_rows() > 0);
+
+    table.delete(&filter).await?;
+    Ok(existed)
+}
+
+async fn search_by_tag(db: &LanceDb, tag: &str) -> Result<Vec<MemoryHit>> {
+    let table = get_or_create_table(db).await?;
+    let filter = format!(r#"tags LIKE '%"{}"%'"#, esc(tag));
+
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .only_if(filter.as_str())
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    let mut hits = batches_to_hits(batches, 0.0);
+    hits.sort_by_key(|h| std::cmp::Reverse(updated_at_ms(&h.updated_at)));
+    Ok(hits)
+}
+
+async fn list_all(db: &LanceDb) -> Result<Vec<MemoryHit>> {
+    let table = get_or_create_table(db).await?;
+    let batches: Vec<RecordBatch> = table.query().execute().await?.try_collect().await?;
+    let mut hits = batches_to_hits(batches, 0.0);
+    hits.sort_by_key(|h| std::cmp::Reverse(updated_at_ms(&h.updated_at)));
+    Ok(hits)
+}
+
+async fn semantic_search_impl(
+    db: &LanceDb,
+    query_vec: &[f32],
+    top_k: usize,
+    threshold: f32,
+) -> Result<Vec<MemoryHit>> {
+
+    let table = get_or_create_table(db).await?;
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .nearest_to(query_vec)?
+        .limit(top_k)
+        .execute()
+        .await?
+        .try_collect()
+        .await?;
+
+    let mut hits = Vec::new();
+    'outer: for batch in &batches {
+        for row in 0..batch.num_rows() {
+            let distance = read_f32(batch, "_distance", row);
+            if distance > threshold {
+                continue;
+            }
+            hits.push(row_to_hit(batch, row, distance));
+            if hits.len() >= top_k {
+                break 'outer;
+            }
+        }
+    }
+    Ok(hits)
+}
+
+// ── Arrow serialisation helpers ───────────────────────────────────────────────
+
+fn build_row(
+    key: &str,
+    value: &str,
+    tags: &str,
+    updated_at_ms: i64,
+    vector: &[f32],
+) -> Result<RecordBatch> {
+    let mut padded = vector.to_vec();
+    padded.resize(VECTOR_DIM as usize, 0.0_f32);
+
+    let float_vals = Arc::new(Float32Array::from(padded)) as Arc<dyn Array>;
+    let vector_col = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        VECTOR_DIM,
+        float_vals,
+        None,
+    )) as Arc<dyn Array>;
+
+    Ok(RecordBatch::try_new(
+        kv_schema(),
+        vec![
+            Arc::new(StringArray::from(vec![key])) as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![value])) as Arc<dyn Array>,
+            Arc::new(StringArray::from(vec![Some(tags)])) as Arc<dyn Array>,
+            Arc::new(Int64Array::from(vec![Some(updated_at_ms)])) as Arc<dyn Array>,
+            vector_col,
+        ],
+    )?)
+}
+
+fn row_to_hit(batch: &RecordBatch, row: usize, distance: f32) -> MemoryHit {
+    let updated_at_ms = batch
+        .column_by_name("updated_at")
+        .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
+        .map(|a| if a.is_null(row) { 0_i64 } else { a.value(row) })
+        .unwrap_or(0);
+
+    MemoryHit {
+        key: read_str(batch, "key", row),
+        value: read_str(batch, "value", row),
+        tags: read_str(batch, "tags", row),
+        distance,
+        updated_at: ms_to_iso(updated_at_ms),
+    }
+}
+
+fn batches_to_hits(batches: Vec<RecordBatch>, default_distance: f32) -> Vec<MemoryHit> {
+    let mut hits = Vec::new();
+    for batch in &batches {
+        for row in 0..batch.num_rows() {
+            hits.push(row_to_hit(batch, row, default_distance));
+        }
+    }
+    hits
+}
+
+fn read_str(batch: &RecordBatch, col: &str, row: usize) -> String {
+    batch
+        .column_by_name(col)
+        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+        .map(|a| if a.is_null(row) { String::new() } else { a.value(row).to_string() })
+        .unwrap_or_default()
+}
+
+fn read_f32(batch: &RecordBatch, col: &str, row: usize) -> f32 {
+    batch
+        .column_by_name(col)
+        .and_then(|c| c.as_any().downcast_ref::<Float32Array>())
+        .map(|a| if a.is_null(row) { 0.0 } else { a.value(row) })
+        .unwrap_or(0.0)
+}
+
+fn ms_to_iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt: chrono::DateTime<chrono::Utc>| dt.to_rfc3339())
+        .unwrap_or_else(|| ms.to_string())
+}
+
+fn updated_at_ms(iso: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(0)
+}
+
+fn esc(s: &str) -> String {
+    s.replace('\'', "''")
+}

@@ -72,13 +72,10 @@ cortex-db   = { path = "../cortex-db" }
 cron   = "0.12"
 chrono = { version = "0.4", features = ["clock"] }
 
-# ── Phase 37 → 44: Cortex Memory Core (LanceDB/Arrow — replaces rusqlite) ────
-# Reuse the workspace LanceDB + Arrow stack already present in cortex-db;
-# a separate SQLite file is no longer needed.
-lancedb.workspace     = true
-arrow-array.workspace = true
-arrow-schema.workspace = true
-model2vec-rs.workspace = true
+# ── Phase 51: gRPC client for cortex-db Storage Microservice ────────────────
+# LanceDB, Arrow, and model2vec are now centralized in cortex-db's gRPC server.
+tonic.workspace       = true
+prost.workspace       = true
 
 # ── Phase 38: OS Intercom — native desktop notifications ─────────────────────
 notify-rust = "4"
@@ -91,4 +88,6 @@ reqwest.workspace = true
 flate2 = "1"
 tar    = "0.4"
 
+[build-dependencies]
+tonic-build.workspace = true
 
