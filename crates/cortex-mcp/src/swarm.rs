@@ -26,6 +26,71 @@ pub fn delegate(req: DelegateRequest<'_>) -> Result<String, String> {
     crate::GLOBAL_RUNTIME.block_on(delegate_async(req))
 }
 
+/// Fan-out a list of independent tasks to concurrent Tokio sub-tasks and
+/// aggregate their results into a single Markdown string.
+///
+/// Each task is spawned as its own `tokio::spawn` future so they run in
+/// parallel.  Individual failures are captured in-line rather than aborting
+/// the whole batch.
+pub fn delegate_concurrent(agent_role: &str, tasks: Vec<String>) -> Result<String, String> {
+    let role = agent_role.to_owned();
+    crate::GLOBAL_RUNTIME.block_on(async move {
+        // Fetch inference settings once — all sub-tasks share the same config.
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(300))
+            .build()
+            .map_err(|e| format!("swarm/concurrent: failed to build HTTP client: {e}"))?;
+
+        let settings = std::sync::Arc::new(fetch_inference_settings(&client).await?);
+        let client = std::sync::Arc::new(client);
+
+        // Spawn one Tokio task per input task.
+        let handles: Vec<_> = tasks
+            .iter()
+            .map(|task| {
+                let role = role.clone();
+                let task = task.clone();
+                let settings = std::sync::Arc::clone(&settings);
+                let client = std::sync::Arc::clone(&client);
+                tokio::spawn(async move {
+                    let req = DelegateRequest {
+                        agent_role: &role,
+                        task: &task,
+                    };
+                    match settings.provider.trim().to_ascii_lowercase().as_str() {
+                        "ollama" => ollama_chat(&client, req, &settings).await,
+                        "openai" | "lmstudio" | "openrouter" => {
+                            openai_compatible_chat(&client, req, &settings).await
+                        }
+                        other => Err(format!(
+                            "swarm/concurrent: unsupported provider '{other}'"
+                        )),
+                    }
+                })
+            })
+            .collect();
+
+        // Wait for all sub-tasks to complete (join_all never cancels siblings on
+        // failure — every handle is awaited regardless).
+        let outcomes = futures_util::future::join_all(handles).await;
+
+        // Aggregate into a Markdown report.
+        let mut parts: Vec<String> = Vec::with_capacity(tasks.len());
+        for (i, (task, outcome)) in tasks.iter().zip(outcomes).enumerate() {
+            let task_num = i + 1;
+            let result_text = match outcome {
+                Err(join_err) => format!("❌ Task panicked: {join_err}"),
+                Ok(Err(agent_err)) => format!("❌ Sub-agent error: {agent_err}"),
+                Ok(Ok(reply)) => reply,
+            };
+            parts.push(format!(
+                "## Task {task_num}: {task}\n\n{result_text}"
+            ));
+        }
+        Ok(parts.join("\n\n---\n\n"))
+    })
+}
+
 async fn delegate_async(req: DelegateRequest<'_>) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))

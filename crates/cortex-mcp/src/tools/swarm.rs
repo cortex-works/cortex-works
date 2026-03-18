@@ -1,8 +1,9 @@
 //! Swarm tools exposed to the AI agent via MCP.
 //!
-//! | Tool                    | What it does                                             |
-//! |-------------------------|----------------------------------------------------------|
-//! | `cortex_swarm_delegate` | Delegate a sub-task to a secondary LLM and return reply. |
+//! | Tool                         | What it does                                                      |
+//! |------------------------------|-------------------------------------------------------------------|
+//! | `cortex_swarm_delegate`      | Delegate a sub-task to a secondary LLM and return reply.          |
+//! | `cortex_swarm_map_reduce`    | Fan-out multiple independent tasks concurrently, aggregate output. |
 //!
 //! Requests are routed through centralized daemon-managed inference settings.
 
@@ -23,6 +24,7 @@ pub fn swarm_handler(
 ) -> Result<String, String> {
     match name {
         "cortex_swarm_delegate" => delegate(args),
+        "cortex_swarm_map_reduce" => map_reduce(args),
         _ => Err(format!("Unknown swarm tool: {name}")),
     }
 }
@@ -63,6 +65,59 @@ fn delegate(args: &Value) -> Result<String, String> {
     .to_string())
 }
 
+// ── map_reduce ───────────────────────────────────────────────────────────────
+
+/// Maximum concurrent sub-agents to prevent accidental rate-limit storms.
+const MAX_CONCURRENT_TASKS: usize = 5;
+
+fn map_reduce(args: &Value) -> Result<String, String> {
+    let agent_role = args["agent_role"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'agent_role' is required and must be a non-empty string")?;
+
+    let tasks: Vec<String> = args["tasks"]
+        .as_array()
+        .ok_or("'tasks' must be a JSON array of strings")?
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("tasks[{i}] must be a non-empty string"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    if tasks.is_empty() {
+        return Err("'tasks' array must contain at least one task".to_string());
+    }
+    if tasks.len() > MAX_CONCURRENT_TASKS {
+        return Err(format!(
+            "'tasks' exceeds the maximum of {MAX_CONCURRENT_TASKS} concurrent sub-agents \
+             (got {}). Split into smaller batches.",
+            tasks.len()
+        ));
+    }
+
+    tracing::info!(
+        target: "cortex_mcp::swarm",
+        task_count = tasks.len(),
+        "fan-out: dispatching {} concurrent sub-agents",
+        tasks.len()
+    );
+
+    let result = swarm::delegate_concurrent(agent_role, tasks)?;
+
+    tracing::info!(
+        target: "cortex_mcp::swarm",
+        result_len = result.len(),
+        "fan-out: all sub-agents completed"
+    );
+
+    Ok(result)
+}
+
 // ── Schema registration ───────────────────────────────────────────────────────
 
 pub fn register_tools() -> Vec<CortexTool> {
@@ -91,6 +146,47 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "task": {
                         "type": "string",
                         "description": "The specific task or question for the sub-agent to answer.",
+                    },
+                },
+            },
+        }),
+        handler: ToolHandler::Sync(swarm_handler),
+        is_rules_reader: false,
+        is_mutation: false,
+    },
+    CortexTool {
+        name: "cortex_swarm_map_reduce".to_string(),
+        schema: json!({
+            "name": "cortex_swarm_map_reduce",
+            "description": concat!(
+                "Delegate multiple independent tasks to a swarm of sub-agents to be ",
+                "executed concurrently (fan-out). Use this when you need to research, ",
+                "analyze, or write code for several isolated components at the same time. ",
+                "All sub-agents share the same agent_role persona. Results are aggregated ",
+                "into a single Markdown report. Maximum 5 concurrent tasks per call."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent_role", "tasks"],
+                "properties": {
+                    "agent_role": {
+                        "type": "string",
+                        "description": concat!(
+                            "System prompt / persona applied to every sub-agent. ",
+                            "Example: 'You are a senior Rust code reviewer. ",
+                            "Be concise and focus on correctness.'",
+                        ),
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "description": concat!(
+                            "List of independent task strings to dispatch concurrently. ",
+                            "Each element is sent as a separate user message to a dedicated ",
+                            "sub-agent. Maximum 5 items."
+                        ),
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": 5,
                     },
                 },
             },
