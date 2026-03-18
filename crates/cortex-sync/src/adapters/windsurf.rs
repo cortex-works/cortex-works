@@ -546,14 +546,14 @@ impl WindsurfWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                tracing::error!("[windsurf] ERROR: cannot create watcher: {e}");
+                tracing::error!("[windsurf] cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
             tracing::info!(
-                "[windsurf] WARN: cannot watch {}: {e}",
+                "[windsurf] cannot watch {}: {e}",
                 self.storage_root.display()
             );
             // Fall through — caller already logged the error; daemon continues for other adapters.
@@ -583,7 +583,7 @@ impl WindsurfWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => tracing::warn!("[windsurf] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[windsurf] notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} // normal
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     tracing::info!("[windsurf] Notify channel disconnected.");
@@ -767,7 +767,7 @@ impl WindsurfWatcher {
             let fname = PathBuf::from(&key);
             let fname = fname.file_name().unwrap_or_default().to_string_lossy();
             if let Err(e) = self.tx.blocking_send(event) {
-                tracing::warn!("[windsurf] WARN: channel closed: {e}");
+                tracing::warn!("[windsurf] channel closed: {e}");
             } else {
                 tracing::info!("[windsurf] {fname}: emitted after ≥3 s silence");
             }

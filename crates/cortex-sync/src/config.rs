@@ -92,17 +92,14 @@ impl CortexastConfig {
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!("[cortex_sync] WARN: could not read {}: {e}", path.display());
+                tracing::warn!("[cortex_sync] could not read {}: {e}", path.display());
                 return Self::default();
             }
         };
         match serde_json::from_str::<Self>(&content) {
             Ok(cfg) => cfg,
             Err(e) => {
-                tracing::info!(
-                    "[cortex_sync] WARN: could not parse {}: {e}",
-                    path.display()
-                );
+                tracing::info!("[cortex_sync] could not parse {}: {e}", path.display());
                 Self::default()
             }
         }

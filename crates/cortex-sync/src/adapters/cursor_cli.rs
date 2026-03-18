@@ -477,11 +477,11 @@ impl CursorWatcher {
             match tokio::task::spawn_blocking(move || cursor_session_dirs(&hash_dir)).await {
                 Ok(Ok(dirs)) => dirs,
                 Ok(Err(e)) => {
-                    tracing::warn!("[cursor_cli] WARN: could not list sessions: {e}");
+                    tracing::warn!("[cursor_cli] could not list sessions: {e}");
                     return;
                 }
                 Err(e) => {
-                    tracing::warn!("[cursor_cli] WARN: spawn_blocking panicked: {e}");
+                    tracing::warn!("[cursor_cli] spawn_blocking panicked: {e}");
                     return;
                 }
             };
@@ -505,11 +505,11 @@ impl CursorWatcher {
                 {
                     Ok(Ok(pair)) => pair,
                     Ok(Err(e)) => {
-                        tracing::warn!("[cursor_cli] WARN: extract_session_text({session_id}): {e}");
+                        tracing::warn!("[cursor_cli] extract_session_text({session_id}): {e}");
                         continue;
                     }
                     Err(e) => {
-                        tracing::warn!("[cursor_cli] WARN: spawn_blocking panic ({session_id}): {e}");
+                        tracing::warn!("[cursor_cli] spawn_blocking panic ({session_id}): {e}");
                         continue;
                     }
                 };
@@ -590,7 +590,7 @@ impl CursorWatcher {
                 TickAction::Emit { event, hash } => {
                     // Send the event (async — no live state borrow here).
                     if let Err(e) = self.tx.send(event).await {
-                        tracing::warn!("[cursor_cli] WARN: channel closed: {e}");
+                        tracing::warn!("[cursor_cli] channel closed: {e}");
                     } else {
                         tracing::info!("[cursor_cli] Session {session_id}: emitted after ≥3 s silence");
                     }
@@ -723,11 +723,11 @@ impl CursorGlobalWatcher {
             match tokio::task::spawn_blocking(move || Self::extract_all_sessions(&db_path)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
-                    tracing::warn!("[cursor_global] WARN: extract failed: {e}");
+                    tracing::warn!("[cursor_global] extract failed: {e}");
                     return;
                 }
                 Err(e) => {
-                    tracing::warn!("[cursor_global] WARN: spawn_blocking panic: {e}");
+                    tracing::warn!("[cursor_global] spawn_blocking panic: {e}");
                     return;
                 }
             };
@@ -757,7 +757,7 @@ impl CursorGlobalWatcher {
             };
 
             if let Err(e) = self.tx.send(event).await {
-                tracing::warn!("[cursor_global] WARN: channel closed: {e}");
+                tracing::warn!("[cursor_global] channel closed: {e}");
             } else {
                 tracing::info!(
                     "[cursor_global] Emitted composer session: {}",

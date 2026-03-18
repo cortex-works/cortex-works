@@ -16,7 +16,10 @@ use tauri::{
 
 fn init_tracing() {
     let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
         .with_target(true)
         .with_writer(std::io::stderr)
         .try_init();
@@ -678,7 +681,7 @@ fn main() {
                                 );
                             }
                             Ok(Err(err)) => {
-                                tracing::error!("[cortex_daemon] CRITICAL: {err}");
+                                tracing::error!("[cortex_daemon] {err}");
                                 run_flag.store(false, Ordering::SeqCst);
                                 write_sync_state(false);
                                 if let Ok(mut g) = storage.lock() {
@@ -691,7 +694,7 @@ fn main() {
                             }
                             Err(join_err) => {
                                 tracing::error!(
-                                    "[cortex_daemon] CRITICAL: readiness join failure: {join_err}"
+                                    "[cortex_daemon] readiness join failure: {join_err}"
                                 );
                                 run_flag.store(false, Ordering::SeqCst);
                                 write_sync_state(false);

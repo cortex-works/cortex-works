@@ -167,7 +167,7 @@ impl TraeWatcher {
             {
                 Ok(ws) => ws,
                 Err(e) => {
-                    tracing::warn!("[trae] WARN: spawn_blocking panic: {e}");
+                    tracing::warn!("[trae] spawn_blocking panic: {e}");
                     return;
                 }
             };
@@ -232,7 +232,7 @@ impl TraeWatcher {
             };
 
             if let Err(e) = self.tx.send(event).await {
-                tracing::warn!("[trae] WARN: channel closed: {e}");
+                tracing::warn!("[trae] channel closed: {e}");
             } else {
                 tracing::info!(
                     "[trae] Emitted {} new prompt(s) for workspace {} (project: {})",

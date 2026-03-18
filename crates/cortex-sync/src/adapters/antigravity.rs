@@ -498,7 +498,7 @@ impl AntigravityWatcher {
             .expect("antigravity: failed to create watcher");
 
         if let Err(e) = watcher.watch(root, RecursiveMode::Recursive) {
-            tracing::warn!("[antigravity] WARN: cannot watch {root:?}: {e}");
+            tracing::warn!("[antigravity] cannot watch {root:?}: {e}");
             return;
         }
         tracing::info!(

@@ -103,14 +103,14 @@ impl CodexWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                tracing::error!("[codex_cli] ERROR: cannot create watcher: {e}");
+                tracing::error!("[codex_cli] cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
             tracing::info!(
-                "[codex_cli] WARN: cannot watch {}: {e}",
+                "[codex_cli] cannot watch {}: {e}",
                 self.storage_root.display()
             );
             return;
@@ -134,7 +134,7 @@ impl CodexWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => tracing::warn!("[codex_cli] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[codex_cli] notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     tracing::info!("[codex_cli] Notify channel disconnected.");

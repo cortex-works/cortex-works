@@ -105,14 +105,14 @@ impl GeminiWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                tracing::error!("[gemini_cli] ERROR: cannot create watcher: {e}");
+                tracing::error!("[gemini_cli] cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
             tracing::info!(
-                "[gemini_cli] WARN: cannot watch {}: {e}",
+                "[gemini_cli] cannot watch {}: {e}",
                 self.storage_root.display()
             );
             return;
@@ -136,7 +136,7 @@ impl GeminiWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => tracing::warn!("[gemini_cli] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[gemini_cli] notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     tracing::info!("[gemini_cli] Notify channel disconnected.");

@@ -246,7 +246,7 @@ impl ClaudeWatcher {
         // Ensure the target directory exists (create it if necessary).
         if let Err(e) = std::fs::create_dir_all(&self.project_dir) {
             tracing::info!(
-                "[claude_code] WARN: cannot create project dir {}: {e}",
+                "[claude_code] cannot create project dir {}: {e}",
                 self.project_dir.display()
             );
         }
@@ -257,14 +257,14 @@ impl ClaudeWatcher {
         let mut watcher = match RecommendedWatcher::new(notify_tx, notify::Config::default()) {
             Ok(w) => w,
             Err(e) => {
-                tracing::error!("[claude_code] ERROR: cannot create watcher: {e}");
+                tracing::error!("[claude_code] cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.project_dir, RecursiveMode::NonRecursive) {
             tracing::info!(
-                "[claude_code] WARN: cannot watch {}: {e}",
+                "[claude_code] cannot watch {}: {e}",
                 self.project_dir.display()
             );
         }
@@ -291,7 +291,7 @@ impl ClaudeWatcher {
                     self.handle_notify_event(event);
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!("[claude_code] WARN: notify error: {e}");
+                    tracing::warn!("[claude_code] notify error: {e}");
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     // Normal — just loop and re-check shutdown.
@@ -327,7 +327,7 @@ impl ClaudeWatcher {
         match parse_jsonl_session(path) {
             Ok((session_id, intent, decision)) => {
                 if intent.is_empty() && decision.is_empty() {
-                    tracing::warn!("[claude_code] WARN: {} — no messages yet", path.display());
+                    tracing::warn!("[claude_code] {} — no messages yet", path.display());
                     return;
                 }
 
@@ -351,10 +351,10 @@ impl ClaudeWatcher {
                 };
 
                 if let Err(e) = self.tx.blocking_send(event) {
-                    tracing::warn!("[claude_code] WARN: channel closed: {e}");
+                    tracing::warn!("[claude_code] channel closed: {e}");
                 }
             }
-            Err(e) => tracing::error!("[claude_code] ERROR: parse_jsonl_session: {e}"),
+            Err(e) => tracing::error!("[claude_code] parse_jsonl_session: {e}"),
         }
     }
 }

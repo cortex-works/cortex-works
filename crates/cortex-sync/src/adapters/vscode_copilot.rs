@@ -708,14 +708,14 @@ impl VSCodeCopilotWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                tracing::error!("[vscode_copilot] ERROR: cannot create watcher: {e}");
+                tracing::error!("[vscode_copilot] cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
             tracing::info!(
-                "[vscode_copilot] WARN: cannot watch {}: {e}",
+                "[vscode_copilot] cannot watch {}: {e}",
                 self.storage_root.display()
             );
             // Fall through — caller already logged the error; daemon continues for other adapters.
@@ -747,7 +747,7 @@ impl VSCodeCopilotWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => tracing::warn!("[vscode_copilot] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[vscode_copilot] notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} // normal
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     tracing::info!("[vscode_copilot] Notify channel disconnected.");
@@ -939,7 +939,7 @@ impl VSCodeCopilotWatcher {
             let fname = PathBuf::from(&key);
             let fname = fname.file_name().unwrap_or_default().to_string_lossy();
             if let Err(e) = self.tx.blocking_send(event) {
-                tracing::warn!("[vscode_copilot] WARN: channel closed: {e}");
+                tracing::warn!("[vscode_copilot] channel closed: {e}");
             } else {
                 tracing::info!("[vscode_copilot] {fname}: emitted after ≥3 s silence");
             }

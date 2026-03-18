@@ -266,7 +266,7 @@ pub fn push_settings_to_ide(ide: &str, settings: &HashMap<String, Value>) -> Res
         let clean = strip_jsonc_comments(&raw);
         serde_json::from_str(&clean).unwrap_or_else(|_| {
             tracing::info!(
-                "[settings_sync] WARN: could not parse {}, starting fresh",
+                "[settings_sync] could not parse {}, starting fresh",
                 path.display()
             );
             Map::new()
@@ -279,7 +279,7 @@ pub fn push_settings_to_ide(ide: &str, settings: &HashMap<String, Value>) -> Res
     if path.exists() {
         let backup = path.with_extension("json.backup");
         if let Err(e) = std::fs::copy(&path, &backup) {
-            tracing::warn!("[settings_sync] WARN: could not create backup for {ide}: {e}");
+            tracing::warn!("[settings_sync] could not create backup for {ide}: {e}");
         }
     }
 

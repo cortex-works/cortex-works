@@ -103,14 +103,14 @@ impl DroidWatcher {
         ) {
             Ok(w) => w,
             Err(e) => {
-                tracing::error!("[droid_cli] ERROR: cannot create watcher: {e}");
+                tracing::error!("[droid_cli] cannot create watcher: {e}");
                 return;
             }
         };
 
         if let Err(e) = watcher.watch(&self.storage_root, RecursiveMode::Recursive) {
             tracing::info!(
-                "[droid_cli] WARN: cannot watch {}: {e}",
+                "[droid_cli] cannot watch {}: {e}",
                 self.storage_root.display()
             );
             return;
@@ -134,7 +134,7 @@ impl DroidWatcher {
                     }
                     _ => {}
                 },
-                Ok(Err(e)) => tracing::warn!("[droid_cli] WARN: notify error: {e}"),
+                Ok(Err(e)) => tracing::warn!("[droid_cli] notify error: {e}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     tracing::info!("[droid_cli] Notify channel disconnected.");
