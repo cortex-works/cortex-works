@@ -60,8 +60,9 @@ pub struct CortexMemory {
 impl CortexMemory {
     pub fn new() -> Result<Self, String> {
         // `connect_lazy()` is synchronous — no TCP connection is made here.
-        let channel = tonic::transport::Channel::from_static(GRPC_ENDPOINT)
-            .connect_lazy();
+        // hyper-util still expects a Tokio reactor while constructing the lazy
+        // channel, so enter the shared runtime explicitly before calling it.
+        let channel = lazy_grpc_channel();
         Ok(Self {
             client: CortexStorageClient::new(channel),
         })
@@ -192,6 +193,19 @@ impl CortexMemory {
             .map_err(|e| anyhow::anyhow!("gRPC SemanticSearch: {e}"))?
             .into_inner();
         Ok(resp.hits.into_iter().map(|h| (h.key, h.value, h.distance)).collect())
+    }
+}
+
+fn lazy_grpc_channel() -> tonic::transport::Channel {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let _guard = handle.enter();
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
+        }
+        Err(_) => {
+            let _guard = crate::GLOBAL_RUNTIME.enter();
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
+        }
     }
 }
 

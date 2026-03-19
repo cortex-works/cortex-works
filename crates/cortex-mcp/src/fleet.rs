@@ -895,7 +895,16 @@ async fn fetch_fleet_config() -> anyhow::Result<serde_json::Value> {
 }
 
 async fn fetch_bootstrap_agent_rules() -> anyhow::Result<String> {
-    let channel = tonic::transport::Channel::from_static(STORAGE_GRPC_ENDPOINT).connect_lazy();
+    let channel = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let _guard = handle.enter();
+            tonic::transport::Channel::from_static(STORAGE_GRPC_ENDPOINT).connect_lazy()
+        }
+        Err(_) => {
+            let _guard = crate::GLOBAL_RUNTIME.enter();
+            tonic::transport::Channel::from_static(STORAGE_GRPC_ENDPOINT).connect_lazy()
+        }
+    };
     let mut client = CortexStorageClient::new(channel);
     let response = client
         .list_rules(ListRulesRequest {

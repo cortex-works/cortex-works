@@ -106,22 +106,6 @@ impl McpServer {
                             "required": ["file", "edits"]
                         }
                     },
-                    // ── File Patcher (legacy shim — prefer cortex_fs_manage action=patch) ──
-                    {
-                        "name": "cortex_patch_file",
-                        "description": "[DEPRECATED SHIM] Patch .env/.ini/kv files by key. Use cortex_fs_manage(action=patch) instead.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "file":          { "type": "string", "description": "Abs path to target file." },
-                                "type":          { "type": "string", "enum": ["env", "ini", "kv"], "description": "Key-value file format to patch." },
-                                "action":        { "type": "string", "enum": ["set", "delete"], "description": "set: upsert key/value. delete: remove key." },
-                                "target":        { "type": "string", "description": "Key name to modify (e.g. API_KEY)." },
-                                "value":         { "description": "New value (required for set)." }
-                            },
-                            "required": ["file", "type", "action", "target"]
-                        }
-                    },
                     // ── Job Manager (unified: start / poll / kill) ────────────
                     {
                         "name": "cortex_job_manager",

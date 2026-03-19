@@ -44,7 +44,7 @@ const GRPC_ENDPOINT: &str = "http://[::1]:47477";
 /// embedded a LanceDb connection + a `StaticModel` in this process.
 static RAG_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> =
     LazyLock::new(|| {
-        let channel = tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy();
+        let channel = lazy_grpc_channel();
         tracing::info!(
             endpoint = GRPC_ENDPOINT,
             "cortex-sync RAG: gRPC client initialized (lazy connect)"
@@ -107,5 +107,22 @@ pub async fn fetch_relevant_memory(query: &str) -> Option<String> {
         "\n\n### 🧠 Auto-Retrieved Context:\n{}",
         items.join("\n")
     ))
+}
+
+fn lazy_grpc_channel() -> tonic::transport::Channel {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let _guard = handle.enter();
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
+        }
+        Err(_) => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("cortex-sync: failed to build Tokio runtime for RAG lazy channel");
+            let _guard = runtime.enter();
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
+        }
+    }
 }
 

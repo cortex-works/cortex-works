@@ -90,42 +90,6 @@ pub fn execute_single(
                 .map_err(|e| format!("cortex_act_edit_ast failed: {}", e))
         }
 
-        // ── Legacy compat shim: cortex_patch_file → cortex_fs_manage action=patch ──
-        // Prefer cortex_fs_manage(action=patch) for new code.
-        "cortex_patch_file" => {
-            let file_str = req_str!("file");
-            let patch_type = req_str!("type");
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("set");
-            let target = req_str!("target");
-
-            // Coerce any JSON value type (number, bool, string) → String
-            let value_as_string: Option<String> = args.get("value").map(|v| {
-                if let Some(s) = v.as_str() {
-                    s.to_string()
-                } else if let Some(n) = v.as_i64() {
-                    n.to_string()
-                } else if let Some(n) = v.as_f64() {
-                    n.to_string()
-                } else if let Some(b) = v.as_bool() {
-                    b.to_string()
-                } else {
-                    v.to_string()
-                }
-            });
-
-            match patch_type {
-                "env" | "ini" | "kv" => {
-                    let value = value_as_string.as_deref();
-                    crate::act::env_patcher::patch_env(file_str, action, target, value)
-                        .map_err(|e| format!("cortex_patch_file({patch_type}) failed: {}", e))
-                }
-                other => Err(format!(
-                    "Unknown patch type: '{}'. Use: env | ini | kv",
-                    other
-                )),
-            }
-        }
-
         // ── Unified Job Manager (combines run_async / check / kill) ──────
         // Accepts: { action: "start"|"poll"|"kill", command?, cwd?, timeout_secs?, job_id? }
         "cortex_job_manager" => {
@@ -448,9 +412,6 @@ pub fn execute_single(
 
         "cortex_mcp_hot_reload" => crate::act::hot_reload::run(args)
             .map_err(|e| format!("cortex_mcp_hot_reload failed: {e}")),
-        // Compat shim: old name still routed to same handler
-        "cortex_mcp_refresh_tools" => crate::act::hot_reload::run(args)
-            .map_err(|e| format!("cortex_mcp_refresh_tools (deprecated) failed: {e}")),
 
         // ── TDD Test Runner ───────────────────────────────────────
         "cortex_test_runner" => {
@@ -468,19 +429,6 @@ pub fn execute_single(
         // ── Safe FS operations ─────────────────────────────────
         "cortex_fs_manage" => crate::act::fs_manage::run(args, workspace_roots)
             .map_err(|e| format!("cortex_fs_manage failed: {e}")),
-
-        // Compat shims — old standalone tools; now handled by cortex_fs_manage.
-        // cortex_patch_file shim lives higher up in this match.
-        "cortex_write_file" => {
-            // Compat shim: remap file_path → path, inject action=write
-            let mut remapped = args.clone();
-            if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
-                remapped["path"] = serde_json::Value::String(fp.to_string());
-            }
-            remapped["action"] = serde_json::Value::String("write".to_string());
-            crate::act::fs_manage::run(&remapped, workspace_roots)
-                .map_err(|e| format!("cortex_write_file (shim) failed: {e}"))
-        }
 
         // ── LSP type-inference bridge ─────────────────────────────────────
         "cortex_lsp_hover" => {

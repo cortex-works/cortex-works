@@ -130,11 +130,46 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     )
     .is_ok();
 
-    // ── 2. cortex-sync daemon (Leader mode only) ──────────────────────────
+    let keep_running = Arc::new(AtomicBool::new(true));
+    // ── 2. Fleet Commander — accept inbound WebSocket connections from
+    //        remote cortex-remote nodes running in --connect mode.
+    //
+    // Runs in its own thread + dedicated tokio runtime so it never shares
+    // the MCP thread's synchronous context.  Failure to bind is non-fatal:
+    // we log and continue — the node registry simply stays empty.
+
+    // ── 2a. cortex-db gRPC Storage Microservice ───────────────────────────
+    // Starts the CortexStorage server on [::1]:47477.
+    // This server is the single owner of:
+    //   • the LanceDB `cortex_agent_memory` connection
+    //   • the potion-base-8M (256-dim) and potion-retrieval-32M (512-dim) models
+    //
+    // Only the first process to bind wins the port. Subsequent thin-client
+    // instances connect as gRPC clients to this Leader's server — same
+    // cost model as the Highlander pattern used for cortex-sync.
+    //
+    // Phase 52: shutdown signal ensures port 47477 is freed when stdin closes.
+    let (grpc_shutdown_tx, grpc_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    GLOBAL_RUNTIME.spawn(async move {
+        let addr = cortex_db::grpc_server::GRPC_ADDR
+            .parse()
+            .expect("invalid gRPC addr");
+        if let Err(e) = cortex_db::grpc_server::start_server(addr, grpc_shutdown_rx).await {
+            // Port already bound by another cortex-mcp leader — thin client mode.
+            tracing::info!(
+                target: "cortex_db",
+                error = %e,
+                "gRPC storage server not started (another leader may hold the port)"
+            );
+        }
+    });
+
+    wait_for_grpc_storage_ready();
+
+    // ── 2b. cortex-sync daemon (Leader mode only) ─────────────────────────
     // Runs in a dedicated thread with its own multi-thread tokio runtime.
     // Provides:  IDE chat history ingestion, file watchers, axum REST API
     //            (localhost:47474) consumed by cortex-studio & cortex-sync-ext.
-    let keep_running = Arc::new(AtomicBool::new(true));
     let sync_handle: Option<std::thread::JoinHandle<()>> = if daemon_already_running {
         tracing::info!(
             target: "cortex_sync",
@@ -164,39 +199,6 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
                 .expect("failed to spawn cortex-sync thread"),
         )
     };
-
-    // ── 2b. Fleet Commander — accept inbound WebSocket connections from
-    //        remote cortex-remote nodes running in --connect mode.
-    //
-    // Runs in its own thread + dedicated tokio runtime so it never shares
-    // the MCP thread's synchronous context.  Failure to bind is non-fatal:
-    // we log and continue — the node registry simply stays empty.
-
-    // ── 2b. cortex-db gRPC Storage Microservice ───────────────────────────
-    // Starts the CortexStorage server on [::1]:47477.
-    // This server is the single owner of:
-    //   • the LanceDB `cortex_agent_memory` connection
-    //   • the potion-base-8M (256-dim) and potion-retrieval-32M (512-dim) models
-    //
-    // Only the first process to bind wins the port. Subsequent thin-client
-    // instances connect as gRPC clients to this Leader's server — same
-    // cost model as the Highlander pattern used for cortex-sync.
-    //
-    // Phase 52: shutdown signal ensures port 47477 is freed when stdin closes.
-    let (grpc_shutdown_tx, grpc_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    GLOBAL_RUNTIME.spawn(async move {
-        let addr = cortex_db::grpc_server::GRPC_ADDR
-            .parse()
-            .expect("invalid gRPC addr");
-        if let Err(e) = cortex_db::grpc_server::start_server(addr, grpc_shutdown_rx).await {
-            // Port already bound by another cortex-mcp leader — thin client mode.
-            tracing::info!(
-                target: "cortex_db",
-                error = %e,
-                "gRPC storage server not started (another leader may hold the port)"
-            );
-        }
-    });
 
     // ── Phase 47: Initialise GLOBAL_MEMORY (gRPC client) before the MCP loop ─
     // The channel uses lazy connect — no TCP until the first actual RPC call.
@@ -727,6 +729,42 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
         tracing::info!("stdin closed — thin-client exiting (daemon owned by another instance).");
     }
     Ok(())
+}
+
+fn wait_for_grpc_storage_ready() {
+    const READY_TIMEOUT_SECS: u64 = 180;
+    const READY_POLL_MS: u64 = 200;
+
+    let addr: std::net::SocketAddr = cortex_db::grpc_server::GRPC_ADDR
+        .parse()
+        .expect("invalid gRPC readiness addr");
+
+    tracing::info!(
+        target: "cortex_db",
+        addr = %addr,
+        timeout_secs = READY_TIMEOUT_SECS,
+        "waiting for gRPC storage service warmup"
+    );
+
+    for attempt in 0..((READY_TIMEOUT_SECS * 1000) / READY_POLL_MS) {
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok() {
+            if attempt > 0 {
+                tracing::info!(
+                    target: "cortex_db",
+                    attempts = attempt + 1,
+                    "gRPC storage service is ready"
+                );
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(READY_POLL_MS));
+    }
+
+    tracing::warn!(
+        target: "cortex_db",
+        timeout_secs = READY_TIMEOUT_SECS,
+        "gRPC storage service did not become ready before startup timeout; continuing"
+    );
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

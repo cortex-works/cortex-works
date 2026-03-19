@@ -10,7 +10,7 @@ const GRPC_ENDPOINT: &str = "http://[::1]:47477";
 
 static STORAGE_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> =
     LazyLock::new(|| {
-        let channel = tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy();
+        let channel = lazy_grpc_channel();
         CortexStorageClient::new(channel)
     });
 
@@ -29,5 +29,22 @@ where
             .build()
             .expect("cortex-sync: failed to build Tokio runtime for storage client")
             .block_on(future),
+    }
+}
+
+fn lazy_grpc_channel() -> tonic::transport::Channel {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let _guard = handle.enter();
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
+        }
+        Err(_) => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("cortex-sync: failed to build Tokio runtime for lazy gRPC channel");
+            let _guard = runtime.enter();
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
+        }
     }
 }
