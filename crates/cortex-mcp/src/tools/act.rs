@@ -551,6 +551,116 @@ fn git_push_handler(
     }
 }
 
+/// Router for consolidated git operations.
+fn git_manager_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "'command' is required and must be one of: status, checkout, commit, push".to_string())?;
+
+    match command {
+        "status" => git_status_handler(_name, args, workspace_roots, workspace_names),
+        "checkout" => git_checkout_handler(_name, args, workspace_roots, workspace_names),
+        "commit" => git_commit_handler(_name, args, workspace_roots, workspace_names),
+        "push" => git_push_handler(_name, args, workspace_roots, workspace_names),
+        _ => Err(format!(
+            "Unsupported git command '{command}'. Expected one of: status, checkout, commit, push."
+        )),
+    }
+}
+
+/// Router for consolidated computer-use interaction tools.
+fn os_interact_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "'action' is required and must be one of: click, press, type, screenshot, capture_sequence"
+                .to_string()
+        })?;
+
+    let mapped = match action {
+        "click" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("x") {
+                out.insert("x".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("y") {
+                out.insert("y".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("button") {
+                out.insert("button".to_string(), v.clone());
+            }
+            ("cortex_act_click_mouse", Value::Object(out))
+        }
+        "press" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("key_code") {
+                out.insert("key".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("key") {
+                out.insert("key".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("modifiers") {
+                out.insert("modifiers".to_string(), v.clone());
+            }
+            ("cortex_act_press_key", Value::Object(out))
+        }
+        "type" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("text") {
+                out.insert("text".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("press_enter") {
+                out.insert("press_enter".to_string(), v.clone());
+            }
+            ("cortex_act_type_keyboard", Value::Object(out))
+        }
+        "screenshot" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("monitor_index") {
+                out.insert("monitor_index".to_string(), v.clone());
+            }
+            ("cortex_act_take_screenshot", Value::Object(out))
+        }
+        "capture_sequence" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("duration_seconds").and_then(|v| v.as_f64()) {
+                out.insert("duration_secs".to_string(), Value::from(v.round() as i64));
+            }
+            if let Some(v) = args.get("duration_secs") {
+                out.insert("duration_secs".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("interval_ms") {
+                out.insert("interval_ms".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("monitor_index") {
+                out.insert("monitor_index".to_string(), v.clone());
+            }
+            ("cortex_act_capture_sequence", Value::Object(out))
+        }
+        _ => {
+            return Err(format!(
+                "Unsupported os interaction action '{action}'. Expected one of: click, press, type, screenshot, capture_sequence."
+            ))
+        }
+    };
+
+    cortex_act::act::dispatch::execute_single(mapped.0, &mapped.1, workspace_roots, workspace_names)
+}
+
 /// Resolve the git repo root from `repoPath` arg or the first workspace root.
 fn resolve_git_root(
     args: &Value,
@@ -592,12 +702,8 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_fs_manage",
         "cortex_act_shell_exec",
         "cortex_job_manager",
-        // Computer Use
-        "cortex_act_take_screenshot",
-        "cortex_act_capture_sequence",
-        "cortex_act_click_mouse",
-        "cortex_act_type_keyboard",
-        "cortex_act_press_key",
+        // Consolidated computer-use router
+        "cortex_os_interact",
         // Phase 22: OS Avatar
         "cortex_os_mouse_macro",
         "cortex_os_take_screenshot",
@@ -606,11 +712,8 @@ pub fn register_tools() -> Vec<CortexTool> {
         "cortex_act_bulk_scaffold",
         // Phase 53: Chronos rollback
         "cortex_chronos_rollback",
-        // Phase 55: Semantic Shipper
-        "cortex_git_checkout_branch",
-        "cortex_git_commit_semantic",
-        // Phase 56: Git Hygiene — push is a mutation; status is read-only (not listed here)
-        "cortex_git_push",
+        // Consolidated git router
+        "cortex_git_manager",
     ];
 
     act_schemas()
@@ -618,16 +721,14 @@ pub fn register_tools() -> Vec<CortexTool> {
         .map(|schema| {
             let name = schema["name"].as_str().unwrap_or("").to_string();
             CortexTool {
-                is_rules_reader: name == "cortex_memory_retriever",
+                is_rules_reader: false,
                 is_mutation: MUTATION_TOOLS.contains(&name.as_str()),
                 // In-process handlers for tools not routed through cortex_act.
                 handler: match name.as_str() {
                     "cortex_act_auto_fix" => ToolHandler::Sync(act_auto_fix_handler),
                     "cortex_chronos_rollback" => ToolHandler::Sync(chronos_rollback_handler),
-                    "cortex_git_checkout_branch" => ToolHandler::Sync(git_checkout_handler),
-                    "cortex_git_commit_semantic" => ToolHandler::Sync(git_commit_handler),
-                    "cortex_git_status" => ToolHandler::Sync(git_status_handler),
-                    "cortex_git_push" => ToolHandler::Sync(git_push_handler),
+                    "cortex_git_manager" => ToolHandler::Sync(git_manager_handler),
+                    "cortex_os_interact" => ToolHandler::Sync(os_interact_handler),
                     _ => ToolHandler::Sync(act_handler),
                 },
                 schema,
@@ -828,23 +929,6 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["operations"]
             }
         }),
-        // ── Memory Retriever ───────────────────────────────────────────
-        json!({
-            "name": "cortex_memory_retriever",
-            "description": "Semantic+keyword search over past task decisions. Returns intent, decision, tags, files_touched. Also unlocks the mutation gate.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query":        { "type": "string",  "description": "Natural-language search query." },
-                    "project_path": { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to filter matching project entries." },
-                    "tags":         { "type": "array",   "items": { "type": "string" }, "description": "Filter by tags (case-insensitive)." },
-                    "start_date":   { "type": "string",  "description": "ISO-8601 date/datetime lower bound (inclusive)." },
-                    "end_date":     { "type": "string",  "description": "ISO-8601 date/datetime upper bound (inclusive)." },
-                    "top_k":        { "type": "integer", "description": "Max results. Default 5.", "default": 5 }
-                },
-                "required": ["query"]
-            }
-        }),
         // ── Semantic Code Search ───────────────────────────────────────
         json!({
             "name": "cortex_semantic_code_search",
@@ -1017,100 +1101,64 @@ fn act_schemas() -> Vec<Value> {
                 "required": ["user_prompt"]
             }
         }),
-        // ── Computer Use — Vision ─────────────────────────────────────────────────
+        // ── Consolidated OS/UI Interaction Router (Phase 73) ───────────────────
         json!({
-            "name": "cortex_act_take_screenshot",
-            "description": "Capture a local display and return a Base64-encoded PNG plus a scaling hint. Always read the scaling hint before calling cortex_act_click_mouse.",
+            "name": "cortex_os_interact",
+            "description": "Router tool for local UI automation. Use action enum to route to click, key press, text typing, screenshot capture, or capture sequence flows without exposing five separate tools.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "monitor_index": {
-                        "type": "integer",
-                        "description": "Zero-based index of the monitor to capture. Default: 0 (primary)."
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "cortex_act_capture_sequence",
-            "description": "Capture a sequence of screenshots over a time window and stitch them into a single storyboard JPEG. This gives one image token with temporal UI context.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "duration_secs": {
-                        "type": "integer",
-                        "description": "Total recording duration in seconds (1–5).",
-                        "default": 3,
-                        "minimum": 1,
-                        "maximum": 5
+                    "action": {
+                        "type": "string",
+                        "enum": ["click", "press", "type", "screenshot", "capture_sequence"],
+                        "description": "click: mouse click. press: special key with optional modifiers. type: type text. screenshot: single capture. capture_sequence: storyboard capture over time."
                     },
-                    "interval_ms": {
-                        "type": "integer",
-                        "description": "Milliseconds between frames (minimum 200).",
-                        "default": 1000,
-                        "minimum": 200
-                    },
-                    "monitor_index": {
-                        "type": "integer",
-                        "description": "Zero-based monitor index (default 0).",
-                        "default": 0
-                    }
-                }
-            }
-        }),
-        // ── Computer Use — Input ──────────────────────────────────────────────────
-        json!({
-            "name": "cortex_act_click_mouse",
-            "description": "Move the mouse to LOGICAL screen coordinates (x, y) and click. Always use the logical dimensions from take_screenshot's scaling hint.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "x": { "type": "integer", "description": "Logical screen X coordinate." },
-                    "y": { "type": "integer", "description": "Logical screen Y coordinate." },
+                    "x": { "type": "number", "description": "Logical X coordinate for action='click'." },
+                    "y": { "type": "number", "description": "Logical Y coordinate for action='click'." },
                     "button": {
                         "type": "string",
                         "enum": ["left", "right", "middle"],
-                        "description": "Mouse button to click. Default: left."
-                    }
-                },
-                "required": ["x", "y"]
-            }
-        }),
-        json!({
-            "name": "cortex_act_type_keyboard",
-            "description": "Type a Unicode text string on the local host using the system keyboard.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "text": {
-                        "type": "string",
-                        "description": "The text to type."
+                        "description": "Mouse button for action='click'."
                     },
-                    "press_enter": {
-                        "type": "boolean",
-                        "description": "If true, simulate pressing the Return key after typing. Default: false."
-                    }
-                },
-                "required": ["text"]
-            }
-        }),
-        json!({
-            "name": "cortex_act_press_key",
-            "description": "Send a special key (with optional modifier keys) on the local host. Use this for shortcuts like Ctrl+C, Cmd+S, arrow keys, Escape, Tab, etc.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
+                    "key_code": {
+                        "type": "string",
+                        "description": "Key code/name for action='press'. Alias of key."
+                    },
                     "key": {
                         "type": "string",
-                        "description": "The key to press. Supported values: Return, Backspace, Tab, Escape, Space, Delete, Home, End, PageUp, PageDown, UpArrow, DownArrow, LeftArrow, RightArrow, F1–F12, a–z, A–Z, 0–9."
+                        "description": "Key name for action='press' (fallback if key_code is omitted)."
                     },
                     "modifiers": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional modifier keys to hold while pressing the key. Values: Control, Shift, Alt, Meta (Cmd on macOS / Win key on Windows)."
+                        "description": "Modifier keys for action='press'."
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Text payload for action='type'."
+                    },
+                    "press_enter": {
+                        "type": "boolean",
+                        "description": "Press Enter after typing for action='type'."
+                    },
+                    "monitor_index": {
+                        "type": "integer",
+                        "description": "Monitor index for action='screenshot' or action='capture_sequence'."
+                    },
+                    "duration_seconds": {
+                        "type": "number",
+                        "description": "Capture duration in seconds for action='capture_sequence'."
+                    },
+                    "duration_secs": {
+                        "type": "integer",
+                        "description": "Backward-compatible integer duration for action='capture_sequence'."
+                    },
+                    "interval_ms": {
+                        "type": "integer",
+                        "description": "Frame interval in ms for action='capture_sequence'."
                     }
                 },
-                "required": ["key"]
+                "required": ["action"]
             }
         }),
         // ── Phase 22: OS Avatar ─────────────────────────────────────────────────────────────
@@ -1313,72 +1361,37 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                 "required": ["file_path", "language", "models"]
             }
         }),
-        // ── Semantic Shipper — Git Tools (Phase 55) ─────────────────────────
+        // ── Consolidated Git Router (Phase 73) ────────────────────────────────
         json!({
-            "name": "cortex_git_checkout_branch",
-            "description": "Check out an existing git branch or create a new one. Equivalent to `git checkout -b <branch>` with a fallback to `git checkout <branch>` if it already exists.",
+            "name": "cortex_git_manager",
+            "description": "Router tool for git operations. Select a command via enum and pass optional parameters. checkout, commit, and push mutate repository state; status is read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "command": {
+                        "type": "string",
+                        "enum": ["status", "checkout", "commit", "push"],
+                        "description": "status: working tree summary. checkout: create/switch branch. commit: stage and commit. push: safe push with test gate."
+                    },
                     "branch_name": {
                         "type": "string",
-                        "description": "Name of the branch to create or switch to."
+                        "description": "Branch name for command='checkout'."
                     },
-                    "repoPath": {
-                        "type": "string",
-                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
-                    }
-                },
-                "required": ["branch_name"]
-            }
-        }),
-        json!({
-            "name": "cortex_git_commit_semantic",
-            "description": "Stage specific files (atomic commit) or all tracked modifications, then commit with a conventional commit message. Always run cortex_git_status first to review changes. Prefer providing 'files' to avoid committing untracked secrets or unrelated work.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
                     "commit_message": {
                         "type": "string",
-                        "description": "Conventional commit message, e.g. 'feat(auth): add JWT refresh endpoint'."
+                        "description": "Commit message for command='commit'."
                     },
                     "files": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Explicit list of files/paths to stage (atomic commit). If omitted, falls back to 'git add -u' (tracked files only) with a hygiene warning."
+                        "description": "Explicit files to stage for command='commit'."
                     },
                     "repoPath": {
                         "type": "string",
-                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
+                        "description": "Workspace-prefixed or absolute repository path."
                     }
                 },
-                "required": ["commit_message"]
-            }
-        }),
-        json!({
-            "name": "cortex_git_status",
-            "description": "Show working-tree status in short format. ALWAYS run this before committing to review modified and untracked files.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "repoPath": {
-                        "type": "string",
-                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "cortex_git_push",
-            "description": "Push the current branch to the remote repository. Automatically sets the upstream tracking branch if this is a newly created branch. NOTE: This tool automatically runs the test suite before pushing (cargo test for Rust projects). If tests fail, the push will be aborted and you will receive the full error log to fix before retrying.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "repoPath": {
-                        "type": "string",
-                        "description": "Workspace-prefixed or absolute path to the git repo root. Defaults to the active workspace root."
-                    }
-                }
+                "required": ["command"]
             }
         }),
         // ── Chronos Rollback (Phase 53) ────────────────────────────────────

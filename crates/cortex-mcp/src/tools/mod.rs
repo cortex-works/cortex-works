@@ -36,7 +36,7 @@ use tracing::Instrument;
 use cortex_act::act::batch_executor::DEFAULT_MAX_OUTPUT_CHARS;
 
 pub fn mark_rules_read() {
-    // No-op: mutation gate removed. cortex_memory_retriever is recommended
+    // No-op: mutation gate removed. cortex_memory_manager is recommended
     // by copilot-instructions.md but no longer enforced at runtime.
 }
 

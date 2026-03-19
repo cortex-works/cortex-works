@@ -581,9 +581,9 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
                                     .to_string();
                             }
                             let mut md = String::from(
-                                "# Recent Cortex Memory\n\
-                                 > Auto-injected at session start. \
-                                   Use `cortex_memory_retriever` for semantic search.\n\n",
+                                                                "# Recent Cortex Memory\n\
+                                                                 > Auto-injected at session start. \
+                                                                     Use `cortex_memory_manager` with action=`semantic_search` for semantic search.\n\n",
                             );
                             for (i, e) in entries.iter().enumerate() {
                                 md.push_str(&format!(

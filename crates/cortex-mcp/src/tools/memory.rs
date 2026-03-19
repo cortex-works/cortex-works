@@ -1,14 +1,8 @@
-//! Memory tools exposed to the AI agent via MCP (Phase 37).
+//! Memory tools exposed to the AI agent via MCP.
 //!
-//! | Tool                    | What it does                                        |
-//! |-------------------------|-----------------------------------------------------|
-//! | `cortex_memory_store`   | Persist a key-value entry with optional tags.       |
-//! | `cortex_memory_retrieve`| Retrieve a single entry by exact key.               |
-//! | `cortex_memory_search`  | Full-text tag search; returns all matching entries. |
-//! | `cortex_memory_delete`  | Remove an entry by key.                             |
-//! | `cortex_memory_list`    | List all stored entries for inspection.             |
-//! | `cortex_memory_semantic_search` | ANN search over value embeddings.          |
-//! | `cortex_context_preflight` | Pull relevant prior context at task start.      |
+//! Phase 73 consolidates the prior single-purpose memory tools into the
+//! router-style `cortex_memory_manager`, while keeping the underlying
+//! execution logic intact.
 
 use std::path::PathBuf;
 
@@ -22,22 +16,36 @@ use crate::memory;
 pub fn memory_handler(
     name: &str,
     args: &Value,
-    _workspace_roots: &[PathBuf],
+    workspace_roots: &[PathBuf],
     _workspace_names: &[String],
 ) -> Result<String, String> {
     match name {
         "cortex_context_preflight" => context_preflight(args),
-        "cortex_memory_store"    => store(args),
-        "cortex_memory_retrieve" => retrieve(args),
-        "cortex_memory_search"   => search(args),
-        "cortex_memory_semantic_search" => semantic_search(args),
-        "cortex_memory_delete"   => delete(args),
-        "cortex_memory_list"     => list(),
+        "cortex_memory_manager" => memory_manager(args, workspace_roots),
         _ => Err(format!("Unknown memory tool: {name}")),
     }
 }
 
 // ── Tool implementations ──────────────────────────────────────────────────────
+
+fn memory_manager(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
+    let action = args["action"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'action' is required and must be a non-empty string")?;
+
+    match action {
+        "store" => store(args),
+        "retrieve" => retrieve(args),
+        "search" => search(args),
+        "semantic_search" => semantic_search_router(args, workspace_roots),
+        "delete" => delete(args),
+        "list" => list(),
+        _ => Err(format!(
+            "Unsupported memory action '{action}'. Expected one of: store, retrieve, search, semantic_search, delete, list."
+        )),
+    }
+}
 
 fn context_preflight(args: &Value) -> Result<String, String> {
     let current_task = args["current_task"]
@@ -88,10 +96,12 @@ fn store(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("'key' is required and must be a non-empty string")?;
 
-    let value = args["value"]
-        .as_str()
+    let value = args
+        .get("content")
+        .or_else(|| args.get("value"))
+        .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or("'value' is required and must be a non-empty string")?;
+        .ok_or("'content' is required and must be a non-empty string")?;
 
     let tags: Vec<String> = args
         .get("tags")
@@ -128,10 +138,12 @@ fn retrieve(args: &Value) -> Result<String, String> {
 }
 
 fn search(args: &Value) -> Result<String, String> {
-    let tag = args["tag"]
-        .as_str()
+    let tag = args
+        .get("tag")
+        .or_else(|| args.get("query"))
+        .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or("'tag' is required")?;
+        .ok_or("'tag' is required for action='search'")?;
 
     let entries = memory::memory().search_by_tag(tag)?;
 
@@ -143,11 +155,11 @@ fn search(args: &Value) -> Result<String, String> {
         .map_err(|e| format!("Serialisation error: {e}"))
 }
 
-fn semantic_search(args: &Value) -> Result<String, String> {
+fn semantic_search_basic(args: &Value) -> Result<String, String> {
     let query = args["query"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("'query' is required")?;
+        .ok_or("'query' is required for action='semantic_search'")?;
 
     let limit = args
         .get("limit")
@@ -178,6 +190,38 @@ fn semantic_search(args: &Value) -> Result<String, String> {
         .join("\n\n");
 
     Ok(rendered)
+}
+
+fn semantic_search_router(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
+    if uses_memory_retriever(args) {
+        semantic_search_decisions(args, workspace_roots)
+    } else {
+        semantic_search_basic(args)
+    }
+}
+
+fn uses_memory_retriever(args: &Value) -> bool {
+    args.get("project_path").and_then(|v| v.as_str()).is_some()
+        || args.get("start_date").and_then(|v| v.as_str()).is_some()
+        || args.get("end_date").and_then(|v| v.as_str()).is_some()
+        || args.get("top_k").and_then(|v| v.as_u64()).is_some()
+        || args.get("tags").and_then(|v| v.as_array()).is_some()
+}
+
+fn semantic_search_decisions(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
+    let mut remapped = args.clone();
+    if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
+        remapped["project_path"] = Value::String(
+            cortex_act::act::pathing::resolve_path_string(workspace_roots, project_path),
+        );
+    }
+    let top_k = args.get("top_k").cloned().or_else(|| args.get("limit").cloned());
+    if let Some(top_k) = top_k {
+        remapped["top_k"] = top_k;
+    }
+
+    cortex_act::act::memory_retriever::run(&remapped)
+        .map_err(|e| format!("cortex_memory_manager semantic_search failed: {e}"))
 }
 
 fn delete(args: &Value) -> Result<String, String> {
@@ -252,159 +296,74 @@ pub fn register_tools() -> Vec<CortexTool> {
             is_rules_reader: false,
         },
 
-        // ── cortex_memory_store ───────────────────────────────────────────
+        // ── cortex_memory_manager ────────────────────────────────────────
         CortexTool {
-            name: "cortex_memory_store".to_string(),
+            name: "cortex_memory_manager".to_string(),
             schema: json!({
-                "name": "cortex_memory_store",
-                "description": "Persist a long-term memory entry that survives context-window resets. \
-                    Use this to remember architectural decisions, user preferences, successful \
-                    commands, project conventions, or any knowledge the agent should retain \
-                    across sessions. Entries are retrievable by key or by tag.",
+                "name": "cortex_memory_manager",
+                "description": "Router tool for all long-term memory operations. Select an action from the enum and provide the corresponding parameters. Actions: store, retrieve, search, semantic_search, delete, list. For action='semantic_search', providing project_path, tags, start_date, end_date, or top_k routes to the existing decision-memory retriever; otherwise it runs vector semantic search over long-term memory entries.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["store", "retrieve", "search", "semantic_search", "delete", "list"],
+                            "description": "store: persist a memory entry. retrieve: fetch one entry by key. search: search by tag. semantic_search: vector search or decision retriever. delete: remove a key. list: list all entries."
+                        },
                         "key": {
                             "type": "string",
-                            "description": "Unique identifier for this memory entry (e.g. \
-                                'user.prefers_tabs', 'arch.decision.db_choice', \
-                                'cmd.deploy_frontend')."
+                            "description": "Exact memory key for actions store, retrieve, or delete."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Memory content for action='store'. Preferred canonical field name."
                         },
                         "value": {
                             "type": "string",
-                            "description": "The content to remember. Can be plain text, Markdown, \
-                                or a JSON-encoded structured object."
+                            "description": "Backward-compatible alias for content when action='store'."
+                        },
+                        "tag": {
+                            "type": "string",
+                            "description": "Tag to search when action='search'."
+                        },
+                        "query": {
+                            "type": "string",
+                            "description": "Query text for action='search' or action='semantic_search'."
                         },
                         "tags": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "Optional classification tags for later retrieval via \
-                                cortex_memory_search (e.g. [\"preference\", \"rust\", \"deploy\"])."
-                        }
-                    },
-                    "required": ["key", "value"]
-                }
-            }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   true,
-            is_rules_reader: false,
-        },
-
-        // ── cortex_memory_retrieve ────────────────────────────────────────
-        CortexTool {
-            name: "cortex_memory_retrieve".to_string(),
-            schema: json!({
-                "name": "cortex_memory_retrieve",
-                "description": "Retrieve a single long-term memory entry by its exact key. \
-                    Returns the stored value, tags, and timestamp. \
-                    Use cortex_memory_search to find entries by tag when the exact key is unknown.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "key": {
-                            "type": "string",
-                            "description": "The exact key to look up."
-                        }
-                    },
-                    "required": ["key"]
-                }
-            }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   false,
-            is_rules_reader: false,
-        },
-
-        // ── cortex_memory_search ──────────────────────────────────────────
-        CortexTool {
-            name: "cortex_memory_search".to_string(),
-            schema: json!({
-                "name": "cortex_memory_search",
-                "description": "Search long-term memory for all entries that carry a specific tag. \
-                    Returns all matching entries sorted by last-updated time (newest first). \
-                    Useful for 'what do I know about X?' style recall at the start of a session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "tag": {
-                            "type": "string",
-                            "description": "Tag to search for (e.g. 'rust', 'preference', 'deploy')."
-                        }
-                    },
-                    "required": ["tag"]
-                }
-            }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   false,
-            is_rules_reader: false,
-        },
-
-        // ── cortex_memory_semantic_search ───────────────────────────────
-        CortexTool {
-            name: "cortex_memory_semantic_search".to_string(),
-            schema: json!({
-                "name": "cortex_memory_semantic_search",
-                "description": "Run semantic search over long-term memory using native model2vec embeddings and LanceDB ANN. \
-                    Returns the nearest memory entries by embedding distance, which is useful when the exact key \
-                    or tag is unknown but the concept is similar.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Natural-language query to embed and search for similar memories."
+                            "description": "Classification tags for action='store', or retriever filters for action='semantic_search'."
                         },
                         "limit": {
-                            "type": "number",
-                            "description": "Maximum number of semantic matches to return. Defaults to 3."
-                        }
-                    },
-                    "required": ["query"]
-                }
-            }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   false,
-            is_rules_reader: false,
-        },
-
-        // ── cortex_memory_delete ──────────────────────────────────────────
-        CortexTool {
-            name: "cortex_memory_delete".to_string(),
-            schema: json!({
-                "name": "cortex_memory_delete",
-                "description": "Permanently delete a long-term memory entry by key. \
-                    Use when a stored fact is no longer relevant or has been superseded.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "key": {
+                            "type": "integer",
+                            "description": "Max results for vector semantic search. Default 3.",
+                            "default": 3
+                        },
+                        "project_path": {
                             "type": "string",
-                            "description": "The exact key of the memory entry to remove."
+                            "description": "Workspace-prefixed or absolute project filter for action='semantic_search' decision retrieval mode."
+                        },
+                        "start_date": {
+                            "type": "string",
+                            "description": "ISO-8601 lower time bound for decision retrieval mode."
+                        },
+                        "end_date": {
+                            "type": "string",
+                            "description": "ISO-8601 upper time bound for decision retrieval mode."
+                        },
+                        "top_k": {
+                            "type": "integer",
+                            "description": "Max results for decision retrieval mode. Default 5.",
+                            "default": 5
                         }
                     },
-                    "required": ["key"]
+                    "required": ["action"]
                 }
             }),
             handler:       ToolHandler::Sync(memory_handler),
             is_mutation:   true,
-            is_rules_reader: false,
-        },
-
-        // ── cortex_memory_list ────────────────────────────────────────────
-        CortexTool {
-            name: "cortex_memory_list".to_string(),
-            schema: json!({
-                "name": "cortex_memory_list",
-                "description": "List all entries currently stored in long-term memory. \
-                    Returns key, value preview, tags, and last-updated timestamp for each entry. \
-                    Useful for a full inventory review at the start of a session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {}
-                }
-            }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   false,
-            is_rules_reader: false,
+            is_rules_reader: true,
         },
     ]
 }

@@ -42,6 +42,7 @@ pub fn fleet_handler(
 ) -> Result<String, String> {
     match name {
         "cortex_fleet_list_nodes" => list_nodes(),
+        "cortex_fleet_executor" => fleet_executor(args),
         "cortex_fleet_execute" => fleet_execute(args),
         "cortex_fleet_batch_execute" => fleet_batch_execute(args),
         "cortex_fleet_broadcast" => fleet_broadcast(args),
@@ -57,6 +58,149 @@ pub fn fleet_handler(
         "cortex_fleet_cancel_schedule" => cancel_schedule(args),
         "cortex_fleet_run_pipeline" => run_pipeline(args),
         _ => Err(format!("unknown fleet tool: {name}")),
+    }
+}
+
+fn fleet_executor(args: &Value) -> Result<String, String> {
+    let mode = args["mode"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'mode' is required and must be one of: single, batch, broadcast, pipeline")?;
+
+    match mode {
+        "single" => {
+            let node_id = args
+                .get("node_id")
+                .or_else(|| args.get("target_node"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'node_id' is required for mode='single'")?;
+            let tool_name = args
+                .get("tool_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'tool_name' is required for mode='single'")?;
+            let tool_args = args
+                .get("tool_args")
+                .cloned()
+                .or_else(|| args.get("parameters").cloned())
+                .unwrap_or_else(|| json!({}));
+
+            fleet_execute(&json!({
+                "target_node": node_id,
+                "tool_name": tool_name,
+                "parameters": tool_args,
+            }))
+        }
+        "batch" => {
+            let operations = if let Some(tasks) = args.get("tasks").and_then(|v| v.as_array()) {
+                let mut out = Vec::with_capacity(tasks.len());
+                for (i, task) in tasks.iter().enumerate() {
+                    let node_id = task
+                        .get("node_id")
+                        .or_else(|| task.get("target_node"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("tasks[{i}].node_id is required for mode='batch'"))?;
+                    let tool_name = task
+                        .get("tool_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("tasks[{i}].tool_name is required for mode='batch'"))?;
+                    let tool_args = task
+                        .get("tool_args")
+                        .cloned()
+                        .or_else(|| task.get("parameters").cloned())
+                        .unwrap_or_else(|| json!({}));
+                    out.push(json!({
+                        "target_node": node_id,
+                        "tool_name": tool_name,
+                        "parameters": tool_args,
+                    }));
+                }
+                Value::Array(out)
+            } else {
+                args.get("operations").cloned().unwrap_or_else(|| json!([]))
+            };
+
+            fleet_batch_execute(&json!({ "operations": operations }))
+        }
+        "broadcast" => {
+            let tool_name = args
+                .get("tool_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'tool_name' is required for mode='broadcast'")?;
+            let tool_args = args
+                .get("tool_args")
+                .cloned()
+                .or_else(|| args.get("base_parameters").cloned())
+                .unwrap_or_else(|| json!({}));
+            let node_overrides = args
+                .get("node_overrides")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+
+            fleet_broadcast(&json!({
+                "tool_name": tool_name,
+                "base_parameters": tool_args,
+                "node_overrides": node_overrides,
+            }))
+        }
+        "pipeline" => {
+            let tasks = args
+                .get("tasks")
+                .and_then(|v| v.as_array())
+                .ok_or("'tasks' is required for mode='pipeline'")?;
+            let mut steps = Vec::with_capacity(tasks.len());
+
+            for (i, task) in tasks.iter().enumerate() {
+                let node_id = task
+                    .get("node_id")
+                    .or_else(|| task.get("target_node"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("tasks[{i}].node_id is required for mode='pipeline'"))?;
+                let tool_name = task
+                    .get("tool_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("tasks[{i}].tool_name is required for mode='pipeline'"))?;
+                let tool_args = task
+                    .get("tool_args")
+                    .cloned()
+                    .or_else(|| task.get("args").cloned())
+                    .or_else(|| task.get("parameters").cloned())
+                    .unwrap_or_else(|| json!({}));
+                let step_name = task
+                    .get("step_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("step_{}", i + 1));
+
+                steps.push(json!({
+                    "step_name": step_name,
+                    "target_node": node_id,
+                    "tool_name": tool_name,
+                    "args": tool_args,
+                }));
+            }
+
+            let pipeline_name = args
+                .get("pipeline_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("fleet_executor_pipeline");
+
+            run_pipeline(&json!({
+                "pipeline_name": pipeline_name,
+                "steps": steps,
+            }))
+        }
+        _ => Err(format!(
+            "Unsupported fleet mode '{mode}'. Expected one of: single, batch, broadcast, pipeline."
+        )),
     }
 }
 
@@ -1271,110 +1415,58 @@ wormhole transfers, or linking new mirrors.",
             is_rules_reader: false,
             is_mutation: false,
         },
-        // ── cortex_fleet_execute ─────────────────────────────────────────
+        // ── cortex_fleet_executor (Phase 73 consolidation) ───────────────
         CortexTool {
-            name: "cortex_fleet_execute".to_string(),
+            name: "cortex_fleet_executor".to_string(),
             schema: json!({
-                "name": "cortex_fleet_execute",
-                "description": "Execute a cortex-remote tool on a specific remote node in the fleet. The node must appear in cortex_fleet_list_nodes. Returns the raw JSON-RPC response from the node.",
+                "name": "cortex_fleet_executor",
+                "description": "Router tool for core fleet execution modes: single, batch, broadcast, and pipeline. Routes to existing Fleet Commander logic without removing underlying implementations.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "target_node": {
-                            "type":        "string",
-                            "description": "The exact hostname of the target remote node (from cortex_fleet_list_nodes)."
+                        "mode": {
+                            "type": "string",
+                            "enum": ["single", "batch", "broadcast", "pipeline"],
+                            "description": "single: execute one remote call. batch: execute multiple remote calls. broadcast: fan-out one call to all nodes. pipeline: sequential cross-node workflow."
+                        },
+                        "node_id": {
+                            "type": "string",
+                            "description": "Target node hostname for mode='single'."
                         },
                         "tool_name": {
-                            "type":        "string",
-                            "description": "The remote tool to execute, e.g. 'execute_command', 'cortex_remote_take_screenshot', 'cortex_remote_fs_read'."
+                            "type": "string",
+                            "description": "Remote tool name for single/broadcast modes, or per-task field in batch/pipeline."
                         },
-                        "parameters": {
-                            "type":        "object",
-                            "description": "Arguments to pass to the remote tool. Must match the tool's own input schema.",
-                            "default":     {}
-                        }
-                    },
-                    "required": ["target_node", "tool_name"]
-                }
-            }),
-            handler: ToolHandler::Sync(fleet_handler),
-            is_rules_reader: false,
-            is_mutation: true,
-        },
-        // ── cortex_fleet_batch_execute ───────────────────────────────────
-        CortexTool {
-            name: "cortex_fleet_batch_execute".to_string(),
-            schema: json!({
-                "name": "cortex_fleet_batch_execute",
-                "description": "Execute multiple tool calls across one or more remote nodes in a single round-trip. Operations run sequentially; each result (success or error) is collected and returned as a consolidated JSON array. Use this for distributed pipelines, e.g. query DB on Node A while editing code on Node B.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "operations": {
+                        "tool_args": {
+                            "type": "object",
+                            "description": "Arguments for tool_name in single/broadcast modes or per-task field.",
+                            "default": {}
+                        },
+                        "tasks": {
                             "type": "array",
-                            "description": "Ordered list of operations to execute. Each operation is dispatched to its target_node in sequence.",
+                            "description": "Task list for batch/pipeline modes. Each task supports node_id, tool_name, and tool_args.",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "target_node": {
-                                        "type": "string",
-                                        "description": "Hostname of the remote node to run this operation on (from cortex_fleet_list_nodes)."
-                                    },
-                                    "tool_name": {
-                                        "type": "string",
-                                        "description": "The remote tool name to invoke on that node."
-                                    },
-                                    "parameters": {
-                                        "type": "object",
-                                        "description": "Arguments for the tool call.",
-                                        "default": {}
-                                    }
+                                    "node_id": { "type": "string" },
+                                    "tool_name": { "type": "string" },
+                                    "tool_args": { "type": "object", "default": {} },
+                                    "step_name": { "type": "string" }
                                 },
-                                "required": ["target_node", "tool_name"]
-                            },
-                            "minItems": 1
-                        }
-                    },
-                    "required": ["operations"]
-                }
-            }),
-            handler: ToolHandler::Sync(fleet_handler),
-            is_rules_reader: false,
-            is_mutation: true,
-        },
-        // ── cortex_fleet_broadcast ────────────────────────────────────────
-        CortexTool {
-            name: "cortex_fleet_broadcast".to_string(),
-            schema: json!({
-                "name": "cortex_fleet_broadcast",
-                "description": "Broadcast a single tool call to ALL currently connected remote nodes simultaneously \
-(map-reduce style). Results from every node are collected concurrently and returned as a unified array. \
-Performance: all nodes execute in parallel — total latency equals the slowest node, not the sum. \
-Ideal for: fleet-wide diagnostics, distributed semantic code search, sweeping config changes, \
-or running the same command on macOS/Linux/Windows nodes at once. \
-Use node_overrides to provide per-OS parameter variants (e.g. different shell command syntax).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "tool_name": {
-                            "type": "string",
-                            "description": "The remote tool to invoke on every node, e.g. 'cortex_act_shell_exec', \
-'cortex_semantic_code_search', 'cortex_remote_take_screenshot'."
+                                "required": ["node_id", "tool_name"]
+                            }
                         },
-                        "base_parameters": {
-                            "type": "object",
-                            "description": "Default arguments sent to all nodes. Per-node overrides are merged on top of this.",
-                            "default": {}
+                        "pipeline_name": {
+                            "type": "string",
+                            "description": "Optional pipeline name for mode='pipeline'."
                         },
                         "node_overrides": {
                             "type": "object",
-                            "description": "Optional dictionary keyed by exact node hostname (from cortex_fleet_list_nodes). \
-Each value is a partial parameter object whose keys override the corresponding keys in base_parameters \
-for that node only. Example: {\"win-node\": {\"command\": \"dir\"}} while base has {\"command\": \"ls -la\"}.",
+                            "description": "Optional per-node overrides for mode='broadcast'.",
                             "default": {}
                         }
                     },
-                    "required": ["tool_name"]
+                    "required": ["mode"]
                 }
             }),
             handler: ToolHandler::Sync(fleet_handler),
@@ -1572,59 +1664,6 @@ cortex_fleet_list_schedules. Use cortex_fleet_list_schedules to find the job_id.
                         }
                     },
                     "required": ["job_id"]
-                }
-            }),
-            handler: ToolHandler::Sync(fleet_handler),
-            is_rules_reader: false,
-            is_mutation: true,
-        },
-        // ── Phase 35: cortex_fleet_run_pipeline ────────────────────────────
-        CortexTool {
-            name: "cortex_fleet_run_pipeline".to_string(),
-            schema: json!({
-                "name": "cortex_fleet_run_pipeline",
-                "description": "Execute a sequential pipeline of tools across multiple remote fleet nodes. \
-Each step runs on a specific node and must succeed before the next step begins. \
-The pipeline runs in the background — this tool returns immediately. \
-Use this to orchestrate complex workflows, e.g. build on Linux, transfer artifact to Windows, \
-then run tests. All target nodes must be online when the pipeline is submitted.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "pipeline_name": {
-                            "type": "string",
-                            "description": "Human-readable name for this pipeline run, used in logs."
-                        },
-                        "steps": {
-                            "type": "array",
-                            "description": "Ordered list of steps. Steps execute sequentially; any failure halts the pipeline.",
-                            "minItems": 1,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "step_name": {
-                                        "type": "string",
-                                        "description": "Human-readable label for this step, used in logs."
-                                    },
-                                    "target_node": {
-                                        "type": "string",
-                                        "description": "Hostname of the fleet node to run this step on (from cortex_fleet_list_nodes)."
-                                    },
-                                    "tool_name": {
-                                        "type": "string",
-                                        "description": "The remote tool to invoke on this node."
-                                    },
-                                    "args": {
-                                        "type": "object",
-                                        "description": "Arguments for the tool call.",
-                                        "default": {}
-                                    }
-                                },
-                                "required": ["step_name", "target_node", "tool_name"]
-                            }
-                        }
-                    },
-                    "required": ["pipeline_name", "steps"]
                 }
             }),
             handler: ToolHandler::Sync(fleet_handler),

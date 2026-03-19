@@ -68,7 +68,7 @@ pub struct CortexTool {
     pub handler: ToolHandler,
 
     /// When `true`, a *successful* execution unlocks the mutation gate for
-    /// the current session — this is how `cortex_memory_retriever` and
+    /// the current session — this is how `cortex_memory_manager` and
     /// `cortex_get_rules` satisfy the boot-sequence requirement.
     pub is_rules_reader: bool,
 
