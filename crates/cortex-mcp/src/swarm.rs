@@ -5,10 +5,9 @@
 //! configured provider instead of using hardcoded local URLs or environment
 //! variables.
 
+use cortex_sync::api::DASHBOARD_BASE_URL;
 use serde_json::{Value, json};
 use tracing::{Instrument, info_span};
-
-const INFERENCE_SETTINGS_URL: &str = "http://127.0.0.1:47474/api/inference/settings";
 
 pub struct DelegateRequest<'a> {
     pub agent_role: &'a str,
@@ -145,7 +144,7 @@ async fn delegate_async(req: DelegateRequest<'_>) -> Result<String, String> {
 
 async fn fetch_inference_settings(client: &reqwest::Client) -> Result<InferenceSettings, String> {
     let resp = client
-        .get(INFERENCE_SETTINGS_URL)
+    .get(format!("{DASHBOARD_BASE_URL}/api/inference/settings"))
         .send()
         .await
         .map_err(|e| format!("swarm: failed to fetch centralized inference settings: {e}"))?;

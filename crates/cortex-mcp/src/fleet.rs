@@ -54,6 +54,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use cortex_db::grpc_server::GRPC_ENDPOINT;
+use cortex_sync::api::DASHBOARD_BASE_URL;
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -67,8 +69,6 @@ use crate::memory::cortex_storage::{ListRulesRequest, cortex_storage_client::Cor
 /// Port the Fleet Commander listens on (separate from cortex-sync's 47474 and
 /// cortex-remote's passive 47475).
 pub const FLEET_PORT: u16 = 47476;
-const STORAGE_GRPC_ENDPOINT: &str = "http://[::1]:47477";
-const CORTEX_SYNC_API_BASE: &str = "http://127.0.0.1:47474";
 const BOOTSTRAP_RULE_SCOPE: &str = "bootstrap_payload";
 
 #[derive(Deserialize)]
@@ -898,11 +898,11 @@ async fn fetch_bootstrap_agent_rules() -> anyhow::Result<String> {
     let channel = match tokio::runtime::Handle::try_current() {
         Ok(handle) => {
             let _guard = handle.enter();
-            tonic::transport::Channel::from_static(STORAGE_GRPC_ENDPOINT).connect_lazy()
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
         }
         Err(_) => {
             let _guard = crate::GLOBAL_RUNTIME.enter();
-            tonic::transport::Channel::from_static(STORAGE_GRPC_ENDPOINT).connect_lazy()
+            tonic::transport::Channel::from_static(GRPC_ENDPOINT).connect_lazy()
         }
     };
     let mut client = CortexStorageClient::new(channel);
@@ -925,7 +925,7 @@ async fn fetch_bootstrap_agent_rules() -> anyhow::Result<String> {
 }
 
 async fn fetch_inference_settings() -> anyhow::Result<InferenceSettingsPayload> {
-    let response = reqwest::get(format!("{CORTEX_SYNC_API_BASE}/api/inference/settings"))
+    let response = reqwest::get(format!("{DASHBOARD_BASE_URL}/api/inference/settings"))
         .await
         .map_err(|error| anyhow::anyhow!("request to cortex-sync inference settings failed: {error}"))?;
     response

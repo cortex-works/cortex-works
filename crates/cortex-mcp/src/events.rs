@@ -1,9 +1,8 @@
 use std::sync::LazyLock;
 
+use cortex_sync::api::DASHBOARD_BASE_URL;
 use reqwest::Client;
 use serde_json::{Map, Value};
-
-const SYNC_EVENT_BRIDGE_URL: &str = "http://127.0.0.1:47474/api/internal/events/fire";
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(Client::new);
 
@@ -42,7 +41,7 @@ pub fn fire_sync_event(event_name: &str, payload: Value) {
 
     crate::GLOBAL_RUNTIME.spawn(async move {
         match HTTP_CLIENT
-            .post(SYNC_EVENT_BRIDGE_URL)
+            .post(format!("{DASHBOARD_BASE_URL}/api/internal/events/fire"))
             .json(&Value::Object(body))
             .send()
             .await

@@ -66,6 +66,7 @@ use proto::{
 
 /// Default localhost gRPC binding address.
 pub const GRPC_ADDR: &str = "[::1]:47477";
+pub const GRPC_ENDPOINT: &str = "http://[::1]:47477";
 
 const TABLE: &str = "cortex_agent_memory";
 const VECTOR_DIM: i32 = 256;

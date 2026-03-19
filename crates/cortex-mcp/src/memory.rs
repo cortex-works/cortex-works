@@ -12,6 +12,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use cortex_db::grpc_server::GRPC_ENDPOINT;
 use serde_json::json;
 
 /// Generated protobuf client for the `cortex.storage` gRPC package.
@@ -24,9 +25,6 @@ use cortex_storage::{
     SearchRequest, StoreMemoryRequest,
     cortex_storage_client::CortexStorageClient,
 };
-
-/// gRPC server address — must match `cortex_db::grpc_server::GRPC_ADDR`.
-const GRPC_ENDPOINT: &str = "http://[::1]:47477";
 
 /// Global memory instance — holds a lazy-connect gRPC channel; initialised once.
 pub static GLOBAL_MEMORY: OnceLock<Arc<CortexMemory>> = OnceLock::new();

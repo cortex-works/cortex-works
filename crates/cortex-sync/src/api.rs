@@ -71,6 +71,7 @@ static DASHBOARD_HTML: &str = include_str!("../assets/dashboard.html");
 
 /// Port the dashboard server binds to.
 pub const DASHBOARD_PORT: u16 = 47474;
+pub const DASHBOARD_BASE_URL: &str = "http://127.0.0.1:47474";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared state
