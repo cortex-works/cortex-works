@@ -1,127 +1,134 @@
-# Cortex Works Tool Catalog
+# Cortex-Works Tool Catalog
 
-This document is a fresh markdown inventory of the 75 tools attached in the current session.
+> **Total exposed tools: 49** (as of Phase 73.1 — verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
+>
+> Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action.
 
-Source set for this catalog:
-- Current session tool surface shown in the chat attachment.
-- The local `mcp.json` configuration in the editor.
 
-## Counts
+---
 
-- ACT: 14 tools
-- AST and project intelligence: 15 tools
-- Fleet and remote execution: 13 tools
-- Files, git, jobs, and memory: 14 tools
-- Mesh, workspace, and data: 14 tools
-- Prompt, response, and subagents: 5 tools
-- Total: 75 tools
-
-## ACT tools
+## 1. Memory & Knowledge
 
 | Tool | Description |
-|---|---|
-| `cortex_act_auto_fix` | Edit Rust, TypeScript, or Python by AST and automatically try to fix compiler or linter errors up to 3 times. |
-| `cortex_act_batch_execute` | Run multiple Cortex tool calls in one sequential batch. |
-| `cortex_act_bulk_scaffold` | Generate syntax-correct data models from JSON definitions and append them to a source file. |
-| `cortex_act_capture_sequence` | Record a short screenshot sequence and stitch it into a storyboard JPEG. |
-| `cortex_act_click_mouse` | Move the mouse and click at logical screen coordinates. |
-| `cortex_act_edit_ast` | Edit Rust, TypeScript, or Python symbols by name using AST-aware replacement. |
-| `cortex_act_edit_data_graph` | Apply structural edits to JSON, YAML, or TOML via JSONPath-like targets. |
-| `cortex_act_edit_markup` | Edit Markdown, HTML, or XML by semantic target such as heading, tag, or id. |
-| `cortex_act_press_key` | Send special keys and optional modifiers to the local host. |
-| `cortex_act_shell_exec` | Run a bounded shell command or diagnostics check. |
-| `cortex_act_sql_surgery` | Replace or delete named SQL DDL statements safely. |
-| `cortex_act_take_screenshot` | Capture the local display or a specific window as a 720p JPEG. |
-| `cortex_act_type_keyboard` | Type Unicode text on the local host, optionally pressing Enter. |
-| `cortex_mcp_hot_reload` | Restart the MCP worker to pick up a rebuilt binary. |
+|------|-------------|
+| `cortex_context_preflight` | **Always call at the start of a new task.** Retrieves long-term memory, architectural constraints, and recent context for the current workspace based on the user's task description. |
+| `cortex_memory_manager` | **[Router]** All long-term memory operations. Actions: `store`, `retrieve`, `search`, `semantic_search`, `delete`, `list`. Passing `project_path`/`tags`/`start_date`/`end_date`/`top_k` with `semantic_search` routes to the decision-memory retriever; otherwise runs vector semantic search. |
+| `cortex_remember` | Save completed task outcome to permanent global memory (intent + decision ≤ 200 chars each). Call at the end of every task. |
+| `cortex_learn_rule` | Save a project constraint or best-practice to the agent_rules DB. Injected at every session start via `cortex://rules/active`. |
+| `cortex_get_rules` | Load and merge project rules from 3 YAML tiers (global → team → project). Unlocks the mutation gate. |
+| `cortex_checkpoint_manager` | **[Router]** Checkpoint and Chronos flows. Actions: `save` (persist vector blueprint), `search` (semantic lookup), `chronos_snapshot` (capture symbol to timeline), `chronos_rollback` (restore symbols from a tag). |
+| `cortex_semantic_code_search` | Concept-based code search over the local semantic index. Use when you know the intent but not exact filenames or symbol names. |
+| `cortex_search_exact` | Regex search over source files (ripgrep-style, ignore-aware). Returns file paths and 1-based line numbers. |
+| `cortex_prompt_compressor` | Compress verbose or non-English prompts to dense Robot Language via the local LLM. Output: `[FILE]/[ACT]/[LOGIC]/[CONTEXT]`. |
 
-## AST and project intelligence
+---
+
+## 2. AST & Code Editing
 
 | Tool | Description |
-|---|---|
-| `cortex_chronos` | Save AST checkpoints and compare semantic changes across refactors. |
-| `cortex_chronos_rollback` | Roll back or restore a previously saved Chronos checkpoint. |
-| `cortex_code_explorer` | Map a codebase, inspect topology, deep-slice files, or emit a skeleton. |
-| `cortex_context_preflight` | Load relevant long-term memory and task context before starting work. |
-| `cortex_get_rules` | Load active rules from the layered rules backend with file context. |
-| `cortex_lsp_goto_def` | Ask the active language server for go-to-definition at a position. |
-| `cortex_lsp_hover` | Ask the active language server for hover information at a position. |
-| `cortex_manage_ast_languages` | Install or manage supported Tree-sitter grammar parsers. |
-| `cortex_review_diff` | Return a compact, token-efficient summary of git diff changes. |
-| `cortex_save_checkpoint` | Store a reusable logic blueprint in the checkpoint memory store. |
-| `cortex_search_checkpoint` | Search saved logic blueprints by natural-language description. |
-| `cortex_search_exact` | Run ripgrep-style regex search over source files. |
-| `cortex_semantic_code_search` | Find code by meaning instead of exact text. |
-| `cortex_symbol_analyzer` | Inspect symbol source, usages, implementations, and blast radius. |
-| `cortex_test_runner` | Run tests and return normalized assertion failures. |
+|------|-------------|
+| `cortex_code_explorer` | Map an unfamiliar repo, inspect workspace topology, deep-slice relevant files, or emit a signatures-only skeleton. Start with `workspace_topology`; use `deep_slice` for bodies. Supports `target_dirs` arrays for multi-root analysis. |
+| `cortex_symbol_analyzer` | Exact symbol analysis: read source, find usages, implementations, blast radius, and propagation checklist. |
+| `cortex_act_edit_ast` | Edit Rust, TypeScript, or Python by symbol name instead of line number. Replaces or deletes whole symbols (functions, structs, classes, methods). |
+| `cortex_act_auto_fix` | Edit an AST symbol and automatically attempt to fix any linter/compiler errors up to 3 times before returning. |
+| `cortex_act_edit_data_graph` | Structural JSON and YAML edits via JSONPath-like targets. For TOML rewrites use `cortex_fs_manage(write)`. |
+| `cortex_act_edit_markup` | Structural Markdown, HTML, and XML edits by section or node target. |
+| `cortex_act_sql_surgery` | Edit SQL DDL statements (CREATE TABLE, CREATE INDEX) by statement type and object name. |
+| `cortex_act_bulk_scaffold` | Bulk-generate data models (structs, classes, interfaces) from a JSON definition into a target source file. Languages: `rust`, `typescript`, `dart`, `python`. |
+| `cortex_lsp_hover` | LSP hover: get inferred type, doc-comment, or signature at a file position. |
+| `cortex_lsp_goto_def` | LSP go-to-definition: returns `file:line:col` of the symbol at the given position. |
+| `cortex_manage_ast_languages` | Install Wasm Tree-sitter grammar parsers for extra languages. Core (always active): `rust`, `ts`, `python`. Available: `go`, `php`, `cpp`, `c_sharp`, `java`, `ruby`, `dart`. |
 
-## Fleet and remote execution
+---
+
+## 3. File System & Shell
 
 | Tool | Description |
-|---|---|
-| `cortex_fleet_batch_execute` | Run ordered tool operations across multiple remote fleet nodes. |
-| `cortex_fleet_broadcast` | Broadcast one tool call to every connected remote node at once. |
-| `cortex_fleet_cancel_schedule` | Cancel a recurring cron task on a remote fleet node. |
-| `cortex_fleet_execute` | Execute a remote Cortex tool on one specific fleet node. |
-| `cortex_fleet_link_mirror` | Mirror local file mutations to a remote fleet node. |
-| `cortex_fleet_list_nodes` | List connected remote fleet nodes and their OS/arch. |
-| `cortex_fleet_list_schedules` | List active scheduled cron jobs in the fleet. |
-| `cortex_fleet_network_map` | Show fleet topology, telemetry, and active mirror links. |
-| `cortex_fleet_ota_update` | Push an over-the-air cortex-remote update to all nodes. |
-| `cortex_fleet_run_pipeline` | Run a sequential multi-node pipeline across the fleet. |
-| `cortex_fleet_schedule_task` | Schedule a recurring cron task on a specific remote node. |
-| `cortex_fleet_unlink_mirror` | Remove a previously registered mirror link. |
-| `cortex_fleet_wormhole` | Transfer a file directly from one remote node to another. |
+|------|-------------|
+| `cortex_fs_manage` | Write, patch, create, delete, rename, move, or copy files/directories. Use for physical filesystem changes, not structural code edits. |
+| `cortex_act_shell_exec` | Run a bounded shell command synchronously. Use `run_diagnostics=true` for `cargo`/`tsc`/`go` compiler checks. Not for long-running processes. |
+| `cortex_job_manager` | Start/poll/kill/list/logs background shell jobs. Actions: `start`, `poll`, `kill`, `list`, `logs`. |
+| `cortex_act_batch_execute` | Execute multiple Cortex tool calls in one round-trip. Runs sequentially with optional fail-fast. |
+| `cortex_mcp_hot_reload` | Restart the MCP worker to load a newly built binary. Client should re-initialize and refresh `tools/list` after restart. |
+| `cortex_test_runner` | Run tests and return only assertion failures as clean JSON. Strips ANSI noise. |
+| `cortex_review_diff` | Run `git diff`, return token-efficient JSON (~70% fewer tokens than raw diff). Use before committing. |
 
-## Files, git, jobs, and memory
+---
+
+## 4. Git Operations
 
 | Tool | Description |
-|---|---|
-| `cortex_fs_manage` | Write, patch, delete, rename, move, copy, or mkdir files and directories. |
-| `cortex_git_checkout_branch` | Check out an existing git branch or create a new one. |
-| `cortex_git_commit_semantic` | Stage files and create a conventional semantic commit. |
-| `cortex_git_push` | Push the current branch and run tests before pushing. |
-| `cortex_git_status` | Show working tree status in short format. |
-| `cortex_job_manager` | Start, poll, list, inspect, or kill background shell jobs. |
-| `cortex_learn_rule` | Save a reusable rule or best practice in the rules backend. |
-| `cortex_memory_delete` | Permanently delete a long-term memory entry by key. |
-| `cortex_memory_list` | List stored long-term memory entries. |
-| `cortex_memory_retrieve` | Retrieve one long-term memory entry by exact key. |
-| `cortex_memory_retriever` | Search past decisions by semantic and keyword match. |
-| `cortex_memory_search` | Search long-term memory by tag. |
-| `cortex_memory_semantic_search` | Search long-term memory by vector similarity. |
-| `cortex_memory_store` | Store a persistent memory entry for future sessions. |
+|------|-------------|
+| `cortex_git_manager` | **[Router]** Git operations. Commands: `status` (working tree summary), `checkout` (create/switch branch), `commit` (stage and commit), `push` (safe push with test gate). |
 
-## Mesh, workspace, and data
+---
+
+## 5. Workspace & Data
 
 | Tool | Description |
-|---|---|
-| `cortex_mesh_cross_read_interface` | Read public Rust or Go interfaces from another project. |
-| `cortex_mesh_manage_map` | Discover, register, or refresh the multi-project map. |
-| `cortex_mesh_remote_tool_call` | Execute any Cortex tool against a different project path. |
-| `cortex_os_archive_workspace` | Archive an isolated workspace as a tarball. |
-| `cortex_os_create_workspace` | Create a new isolated workspace directory. |
-| `cortex_os_data_query` | Query a local CSV, TSV, Parquet, or Excel file with SQL. |
-| `cortex_os_data_schema` | Inspect a dataset's columns and data types without loading it fully. |
-| `cortex_os_data_transform` | Transform a dataset with SQL and write the result to a new file. |
-| `cortex_os_list_windows` | List open desktop windows with size and position. |
-| `cortex_os_list_workspaces` | List isolated agent workspaces on the host. |
-| `cortex_os_mouse_macro` | Run a scripted sequence of mouse and keyboard actions. |
-| `cortex_os_notify` | Trigger a native desktop notification. |
-| `cortex_os_remove_workspace` | Remove an isolated workspace and free its disk space. |
-| `cortex_os_take_screenshot` | Capture a monitor or window at 720p with lower token cost. |
+|------|-------------|
+| `cortex_workspace_manager` | **[Router]** Isolated workspace lifecycle. Actions: `create`, `list`, `remove`, `archive` (creates `.tar.gz`). |
+| `cortex_data_manager` | **[Router]** Local structured data operations. Operations: `schema` (inspect CSV/Parquet/Excel columns), `query` (run SQL + return preview), `transform` (write SQL output to disk — no row cap). |
 
-## Prompt, response, and subagents
+---
+
+## 6. OS & UI Automation
 
 | Tool | Description |
-|---|---|
-| `cortex_prompt_compressor` | Compress a verbose prompt into dense robot-language shorthand. |
-| `cortex_remember` | Save the final task outcome to durable global memory. |
-| `cortex_respond` | Convert a dense internal payload into a short user-facing response. |
-| `cortex_swarm_delegate` | Delegate one task to a specialized subagent and return the result. |
-| `cortex_swarm_map_reduce` | Fan out several independent tasks to multiple subagents and merge results. |
+|------|-------------|
+| `cortex_os_interact` | **[Router]** Local UI automation. Actions: `click`, `press`, `type`, `screenshot`, `capture_sequence`. |
+| `cortex_os_list_windows` | List all open desktop windows with title, app name, position, size, minimised state, and `window_id`. |
+| `cortex_os_take_screenshot` | Capture a monitor or specific window at 720p JPEG. Call `cortex_os_list_windows` first to get `window_ids`. |
+| `cortex_os_mouse_macro` | Execute an ordered sequence of OS-level mouse and keyboard actions in one call. |
+| `cortex_os_notify` | Trigger a native desktop notification. Urgency: `low` / `normal` / `critical`. |
 
-## Notes
+---
 
-- This file intentionally replaces the earlier mixed live-registry plus historical notes version.
-- If the session tool surface changes, regenerate this catalog from the current attached tools list.
+## 7. Multi-Repo Mesh
+
+| Tool | Description |
+|------|-------------|
+| `cortex_mesh_manage_map` | Discover, register, or refresh the multi-repo project map. Actions: `discover`, `track`, `refresh`. |
+| `cortex_mesh_cross_read_interface` | Read public API signatures from a file in another project without opening it in the IDE. |
+| `cortex_mesh_remote_tool_call` | Execute any Cortex tool against a different project by injecting its `repoPath`. |
+
+---
+
+## 8. Fleet Operations
+
+| Tool | Description |
+|------|-------------|
+| `cortex_fleet_network_map` | Real-time topology and telemetry of the entire Cortex Fleet. Run before fleet broadcasts or wormhole transfers. |
+| `cortex_fleet_list_nodes` | List all connected remote nodes (hostname, OS, CPU arch). Use before `cortex_fleet_executor`. |
+| `cortex_fleet_executor` | **[Router]** Core fleet execution. Modes: `single`, `batch`, `broadcast`, `pipeline`. |
+| `cortex_fleet_ota_update` | Broadcast OTA update to all remote nodes. Requires `download_url_template` with `{os}` and `{arch}` placeholders. |
+| `cortex_fleet_link_manager` | **[Router]** Mirror-link and wormhole operations. Actions: `link` (broadcast mutations to remote node), `unlink`, `wormhole` (stream file between two nodes). |
+| `cortex_fleet_schedule_task` | Schedule a recurring cron task on a remote fleet node. Standard 5-field Unix cron syntax. Returns `job_id`. |
+| `cortex_fleet_list_schedules` | List all active scheduled cron jobs (id, expression, target node, tool, args). |
+| `cortex_fleet_cancel_schedule` | Cancel a scheduled cron job by `job_id`. Use `cortex_fleet_list_schedules` to find the id. |
+
+---
+
+## 9. Subagent Orchestration
+
+| Tool | Description |
+|------|-------------|
+| `cortex_swarm_delegate` | Delegate a sub-task to a secondary LLM sub-agent synchronously. |
+| `cortex_swarm_map_reduce` | Fan-out multiple independent tasks to concurrent sub-agents. Aggregates into a single Markdown report. Maximum 5 tasks per call. |
+| `cortex_respond` | Deliver final answer to the user via local LLM translation. Accepts telegraphic `robot_payload` (e.g. `'login.rs null bug fixed'`). |
+
+---
+
+## Router Tool Quick Reference
+
+| Router Tool | Enum Field | Sub-Actions |
+|-------------|-----------|-------------|
+| `cortex_memory_manager` | `action` | `store`, `retrieve`, `search`, `semantic_search`, `delete`, `list` |
+| `cortex_checkpoint_manager` | `action` | `save`, `search`, `chronos_snapshot`, `chronos_rollback` |
+| `cortex_git_manager` | `command` | `status`, `checkout`, `commit`, `push` |
+| `cortex_workspace_manager` | `action` | `create`, `list`, `remove`, `archive` |
+| `cortex_data_manager` | `operation` | `schema`, `query`, `transform` |
+| `cortex_os_interact` | `action` | `click`, `press`, `type`, `screenshot`, `capture_sequence` |
+| `cortex_fleet_executor` | `mode` | `single`, `batch`, `broadcast`, `pipeline` |
+| `cortex_fleet_link_manager` | `action` | `link`, `unlink`, `wormhole` |
+| `cortex_job_manager` | `action` | `start`, `poll`, `kill`, `list`, `logs` |
