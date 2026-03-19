@@ -249,6 +249,7 @@ fn make_rpc(id: Value, result: Result<String, String>) -> Value {
 /// only (no duplication).
 pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
     let (registry, order) = get_registry();
+    const HIDDEN_AST_TOOLS: &[&str] = &["cortex_chronos"];
 
     // AST tools first — from ServerState; de-duplicate against registry.
     let ast_resp = ast_state.tool_list(Value::Null);
@@ -256,7 +257,10 @@ pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
         .as_array()
         .map(|arr| {
             arr.iter()
-                .filter(|s| !registry.contains_key(s["name"].as_str().unwrap_or("")))
+                .filter(|s| {
+                    let name = s["name"].as_str().unwrap_or("");
+                    !registry.contains_key(name) && !HIDDEN_AST_TOOLS.contains(&name)
+                })
                 .cloned()
                 .collect()
         })

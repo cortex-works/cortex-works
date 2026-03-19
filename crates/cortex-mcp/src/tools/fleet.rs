@@ -43,6 +43,7 @@ pub fn fleet_handler(
     match name {
         "cortex_fleet_list_nodes" => list_nodes(),
         "cortex_fleet_executor" => fleet_executor(args),
+        "cortex_fleet_link_manager" => fleet_link_manager(args),
         "cortex_fleet_execute" => fleet_execute(args),
         "cortex_fleet_batch_execute" => fleet_batch_execute(args),
         "cortex_fleet_broadcast" => fleet_broadcast(args),
@@ -58,6 +59,22 @@ pub fn fleet_handler(
         "cortex_fleet_cancel_schedule" => cancel_schedule(args),
         "cortex_fleet_run_pipeline" => run_pipeline(args),
         _ => Err(format!("unknown fleet tool: {name}")),
+    }
+}
+
+fn fleet_link_manager(args: &Value) -> Result<String, String> {
+    let action = args["action"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'action' is required and must be one of: link, unlink, wormhole")?;
+
+    match action {
+        "link" => link_mirror_tool(args),
+        "unlink" => unlink_mirror_tool(args),
+        "wormhole" => fleet_wormhole(args),
+        _ => Err(format!(
+            "Unsupported fleet link action '{action}'. Expected one of: link, unlink, wormhole."
+        )),
     }
 }
 
@@ -1493,98 +1510,50 @@ wormhole transfers, or linking new mirrors.",
             is_rules_reader: false,
             is_mutation: true,
         },
-        // ── cortex_fleet_link_mirror ─────────────────────────────────────
+        // ── cortex_fleet_link_manager (Phase 73.1 consolidation) ───────────
         CortexTool {
-            name: "cortex_fleet_link_mirror".to_string(),
+            name: "cortex_fleet_link_manager".to_string(),
             schema: json!({
-                "name": "cortex_fleet_link_mirror",
-                "description": "Register a Mirror Mesh link that automatically broadcasts AST-mutation edits \
-(cortex_act_edit_ast, cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, cortex_fs_manage) \
-to a remote fleet node whenever a local file falls under the registered workspace path. \
-The local edit is never blocked — the remote broadcast is fire-and-forget. \
-Use cortex_fleet_list_nodes to discover available remote_node hostnames.",
+                "name": "cortex_fleet_link_manager",
+                "description": "Router tool for mirror-link and wormhole transfer operations. Use action enum to create/remove mirror links or run node-to-node wormhole file transfer.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["link", "unlink", "wormhole"],
+                            "description": "link: register mirror link. unlink: remove mirror link. wormhole: transfer file between two nodes."
+                        },
                         "local_path": {
                             "type": "string",
-                            "description": "Absolute local workspace root to watch, e.g. '/Users/hero/cortex-works'. \
-Any mutation tool call targeting a file under this path will be mirrored."
+                            "description": "Local workspace path for action='link' or action='unlink'."
                         },
                         "remote_node": {
                             "type": "string",
-                            "description": "Hostname of the connected fleet node that will receive mirrored edits \
-(from cortex_fleet_list_nodes)."
+                            "description": "Destination node for action='link'."
                         },
                         "remote_path": {
                             "type": "string",
-                            "description": "Optional: absolute workspace root on the remote node. \
-When provided, the local_path prefix in file arguments is rewritten to this value before forwarding. \
-Omit if the remote uses the same absolute paths or workspace-prefixed paths."
-                        }
-                    },
-                    "required": ["local_path", "remote_node"]
-                }
-            }),
-            handler: ToolHandler::Sync(fleet_handler),
-            is_rules_reader: false,
-            is_mutation: false,
-        },
-        // ── cortex_fleet_unlink_mirror ───────────────────────────────────
-        CortexTool {
-            name: "cortex_fleet_unlink_mirror".to_string(),
-            schema: json!({
-                "name": "cortex_fleet_unlink_mirror",
-                "description": "Remove a previously registered Mirror Mesh link. \
-After this call, mutation tools targeting files under local_path will no longer be broadcast to the remote node.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "local_path": {
-                            "type": "string",
-                            "description": "The local workspace root that was passed to cortex_fleet_link_mirror."
-                        }
-                    },
-                    "required": ["local_path"]
-                }
-            }),
-            handler: ToolHandler::Sync(fleet_handler),
-            is_rules_reader: false,
-            is_mutation: false,
-        },
-        // ── cortex_fleet_wormhole ────────────────────────────────────────
-        CortexTool {
-            name: "cortex_fleet_wormhole".to_string(),
-            schema: json!({
-                "name": "cortex_fleet_wormhole",
-                "description": "Transfer a file directly from one remote node to another. \
-This bypasses the LLM context completely, saving tokens and allowing large file transfers. \
-The relay runs entirely in the background — this tool returns immediately with a confirmation \
-while the transfer proceeds chunk-by-chunk over the fleet WebSocket connections. \
-Use this to move build artifacts, logs, databases, or any binary across your fleet \
-without hitting token limits.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
+                            "description": "Optional remote workspace root for action='link'."
+                        },
                         "source_node": {
                             "type": "string",
-                            "description": "Hostname of the node where the file currently exists (from cortex_fleet_list_nodes)."
+                            "description": "Source node for action='wormhole'."
                         },
                         "source_path": {
                             "type": "string",
-                            "description": "Absolute path to the file on the source node."
+                            "description": "Source file path for action='wormhole'."
                         },
                         "target_node": {
                             "type": "string",
-                            "description": "Hostname of the destination node (from cortex_fleet_list_nodes)."
+                            "description": "Target node for action='wormhole'."
                         },
                         "target_path": {
                             "type": "string",
-                            "description": "Absolute path where the file should be saved on the destination node. \
-Parent directories are created automatically if they do not exist."
+                            "description": "Destination file path for action='wormhole'."
                         }
                     },
-                    "required": ["source_node", "source_path", "target_node", "target_path"]
+                    "required": ["action"]
                 }
             }),
             handler: ToolHandler::Sync(fleet_handler),

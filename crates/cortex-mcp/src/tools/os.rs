@@ -37,11 +37,29 @@ pub fn os_handler(
 ) -> Result<String, String> {
     match name {
         "cortex_os_notify"           => notify(args),
+        "cortex_workspace_manager" => workspace_manager(args),
         "cortex_os_create_workspace" => create_workspace(args),
         "cortex_os_list_workspaces"   => list_workspaces(),
         "cortex_os_remove_workspace"  => remove_workspace(args),
         "cortex_os_archive_workspace" => archive_workspace(args),
         _ => Err(format!("Unknown OS tool: {name}")),
+    }
+}
+
+fn workspace_manager(args: &Value) -> Result<String, String> {
+    let action = args["action"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("'action' is required and must be one of: create, list, remove, archive")?;
+
+    match action {
+        "create" => create_workspace(args),
+        "list" => list_workspaces(),
+        "remove" => remove_workspace(args),
+        "archive" => archive_workspace(args),
+        _ => Err(format!(
+            "Unsupported workspace action '{action}'. Expected one of: create, list, remove, archive."
+        )),
     }
 }
 
@@ -376,73 +394,28 @@ pub fn register_tools() -> Vec<CortexTool> {
             is_rules_reader: false,
         },
         CortexTool {
-            name: "cortex_os_create_workspace".to_string(),
+            name: "cortex_workspace_manager".to_string(),
             schema: json!({
-                "name": "cortex_os_create_workspace",
-                "description": "Create an isolated workspace directory for a new project or task. Always use this tool before starting a multi-file generation task to keep the host system clean. Returns the absolute path to the new workspace.",
+                "name": "cortex_workspace_manager",
+                "description": "Router tool for isolated workspace lifecycle management. Use action enum to create, list, remove, or archive managed workspaces.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["create", "list", "remove", "archive"],
+                            "description": "create: make workspace directory. list: return all workspaces. remove: delete a workspace. archive: create tar.gz artifact."
+                        },
                         "project_name": {
                             "type": "string",
-                            "description": "Short descriptive project name used as the workspace folder prefix, for example 'snake_game' or 'react_dashboard'."
-                        }
-                    },
-                    "required": ["project_name"]
-                }
-            }),
-            handler:       ToolHandler::Sync(os_handler),
-            is_mutation:   true,
-            is_rules_reader: false,
-        },
-        CortexTool {
-            name: "cortex_os_list_workspaces".to_string(),
-            schema: json!({
-                "name": "cortex_os_list_workspaces",
-                "description": "List all existing isolated agent workspaces on the host machine.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {}
-                }
-            }),
-            handler:       ToolHandler::Sync(os_handler),
-            is_mutation:   false,
-            is_rules_reader: false,
-        },
-        CortexTool {
-            name: "cortex_os_remove_workspace".to_string(),
-            schema: json!({
-                "name": "cortex_os_remove_workspace",
-                "description": "Remove an isolated agent workspace directory and free its disk space. This only works for directories under ~/.cortex-works/workspaces/.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
+                            "description": "Project name used for action='create'."
+                        },
                         "absolute_path": {
                             "type": "string",
-                            "description": "Absolute path to the managed workspace directory to remove. Must be inside ~/.cortex-works/workspaces/."
+                            "description": "Workspace path used for action='remove' or action='archive'."
                         }
                     },
-                    "required": ["absolute_path"]
-                }
-            }),
-            handler:       ToolHandler::Sync(os_handler),
-            is_mutation:   true,
-            is_rules_reader: false,
-        },
-        CortexTool {
-            name: "cortex_os_archive_workspace".to_string(),
-            schema: json!({
-                "name": "cortex_os_archive_workspace",
-                "description": "Create a .tar.gz archive of an isolated agent workspace. Returns the absolute archive path so the artifact can be transferred through fleet tooling.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "absolute_path": {
-                            "type": "string",
-                            "description": "Absolute path to the managed workspace directory to archive. Must be inside ~/.cortex-works/workspaces/."
-                        }
-                    },
-                    "required": ["absolute_path"]
+                    "required": ["action"]
                 }
             }),
             handler:       ToolHandler::Sync(os_handler),

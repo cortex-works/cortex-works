@@ -661,6 +661,182 @@ fn os_interact_handler(
     cortex_act::act::dispatch::execute_single(mapped.0, &mapped.1, workspace_roots, workspace_names)
 }
 
+/// Router for consolidated data schema/query/transform tools.
+fn data_manager_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    let operation = args
+        .get("operation")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "'operation' is required and must be one of: schema, query, transform".to_string()
+        })?;
+
+    let (tool_name, mapped_args) = match operation {
+        "schema" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("file_path") {
+                out.insert("file_path".to_string(), v.clone());
+            }
+            ("cortex_os_data_schema", Value::Object(out))
+        }
+        "query" => {
+            let mut out = serde_json::Map::new();
+            for key in ["file_path", "table_name", "sql_query"] {
+                if let Some(v) = args.get(key) {
+                    out.insert(key.to_string(), v.clone());
+                }
+            }
+            ("cortex_os_data_query", Value::Object(out))
+        }
+        "transform" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("source_file").or_else(|| args.get("file_path")) {
+                out.insert("source_file".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("table_name") {
+                out.insert("table_name".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("sql_query") {
+                out.insert("sql_query".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("output_file").or_else(|| args.get("output_path")) {
+                out.insert("output_file".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("output_format") {
+                out.insert("output_format".to_string(), v.clone());
+            }
+            ("cortex_os_data_transform", Value::Object(out))
+        }
+        _ => {
+            return Err(format!(
+                "Unsupported data operation '{operation}'. Expected one of: schema, query, transform."
+            ))
+        }
+    };
+
+    cortex_act::act::dispatch::execute_single(tool_name, &mapped_args, workspace_roots, workspace_names)
+}
+
+/// Router for checkpoint and chronos operations.
+fn checkpoint_manager_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "'action' is required and must be one of: save, search, chronos_snapshot, chronos_rollback"
+                .to_string()
+        })?;
+
+    match action {
+        "save" => {
+            let concept_key = args
+                .get("concept_key")
+                .or_else(|| args.get("tag"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'concept_key' (or 'tag') is required for action='save'")?;
+            let core_logic = args
+                .get("core_logic")
+                .or_else(|| args.get("description"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'core_logic' (or 'description') is required for action='save'")?;
+            let mut save_args = json!({
+                "concept_key": concept_key,
+                "core_logic": core_logic,
+            });
+            if let Some(tags) = args.get("tags").cloned() {
+                save_args["tags"] = tags;
+            }
+            cortex_act::act::dispatch::execute_single(
+                "cortex_save_checkpoint",
+                &save_args,
+                workspace_roots,
+                workspace_names,
+            )
+        }
+        "search" => {
+            let query = args
+                .get("query")
+                .or_else(|| args.get("description"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'query' (or 'description') is required for action='search'")?;
+            let mut search_args = json!({ "query": query });
+            if let Some(limit) = args.get("limit").cloned() {
+                search_args["limit"] = limit;
+            }
+            cortex_act::act::dispatch::execute_single(
+                "cortex_search_checkpoint",
+                &search_args,
+                workspace_roots,
+                workspace_names,
+            )
+        }
+        "chronos_snapshot" => {
+            let repo_root = workspace_roots.first().ok_or_else(|| {
+                "No workspace root available; pass repoPath before chronos snapshot.".to_string()
+            })?;
+            let cfg = cortexast::config::load_config(repo_root);
+            let path = args
+                .get("file_path")
+                .or_else(|| args.get("path"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'file_path' (or 'path') is required for action='chronos_snapshot'")?;
+            let symbol_name = args
+                .get("symbol_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("'symbol_name' is required for action='chronos_snapshot'")?;
+            let tag = args
+                .get("tag")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    format!("checkpoint-manager-{ms}")
+                });
+            let namespace = args.get("namespace").and_then(|v| v.as_str());
+
+            cortexast::chronos::checkpoint_symbol(
+                repo_root,
+                workspace_roots,
+                &cfg,
+                path,
+                symbol_name,
+                &tag,
+                namespace,
+            )
+            .map_err(|e| format!("cortex_checkpoint_manager chronos_snapshot failed: {e}"))
+        }
+        "chronos_rollback" => chronos_rollback_handler(
+            "cortex_chronos_rollback",
+            args,
+            workspace_roots,
+            workspace_names,
+        ),
+        _ => Err(format!(
+            "Unsupported checkpoint action '{action}'. Expected one of: save, search, chronos_snapshot, chronos_rollback."
+        )),
+    }
+}
+
 /// Resolve the git repo root from `repoPath` arg or the first workspace root.
 fn resolve_git_root(
     args: &Value,
@@ -710,10 +886,11 @@ pub fn register_tools() -> Vec<CortexTool> {
         // Phase 27: Structured Data Engine (read-only queries, not mutations)
         // Phase 31: Legacy Whisperer
         "cortex_act_bulk_scaffold",
-        // Phase 53: Chronos rollback
-        "cortex_chronos_rollback",
         // Consolidated git router
         "cortex_git_manager",
+        // Consolidated data and checkpoint routers
+        "cortex_data_manager",
+        "cortex_checkpoint_manager",
     ];
 
     act_schemas()
@@ -726,9 +903,10 @@ pub fn register_tools() -> Vec<CortexTool> {
                 // In-process handlers for tools not routed through cortex_act.
                 handler: match name.as_str() {
                     "cortex_act_auto_fix" => ToolHandler::Sync(act_auto_fix_handler),
-                    "cortex_chronos_rollback" => ToolHandler::Sync(chronos_rollback_handler),
                     "cortex_git_manager" => ToolHandler::Sync(git_manager_handler),
                     "cortex_os_interact" => ToolHandler::Sync(os_interact_handler),
+                    "cortex_data_manager" => ToolHandler::Sync(data_manager_handler),
+                    "cortex_checkpoint_manager" => ToolHandler::Sync(checkpoint_manager_handler),
                     _ => ToolHandler::Sync(act_handler),
                 },
                 schema,
@@ -1060,30 +1238,31 @@ fn act_schemas() -> Vec<Value> {
                 }
             }
         }),
-        // ── Second Brain — Vector Checkpoint System ───────────────
+        // ── Consolidated Checkpoint Router (Phase 73.1) ────────────────────
         json!({
-            "name": "cortex_save_checkpoint",
-            "description": "Save a logic blueprint (architecture, flow, config) to the checkpoints vector table by concept_key for instant recall.",
+            "name": "cortex_checkpoint_manager",
+            "description": "Router tool for checkpoint and chronos flows. Use action enum to save/search vector checkpoints or run chronos snapshot/rollback operations through one schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "concept_key": { "type": "string",  "description": "Unique identifier for this blueprint (e.g. 'auth_flow_v2', 'pdf_parser_logic')." },
-                    "core_logic":  { "type": "string",  "description": "Dense, compressed representation of the logic, config, or blueprint to store." },
-                    "tags":        { "type": "array",   "items": { "type": "string" }, "description": "Semantic labels for filtering (e.g. ['auth', 'jwt'])." }
+                    "action": {
+                        "type": "string",
+                        "enum": ["save", "search", "chronos_snapshot", "chronos_rollback"],
+                        "description": "save: persist blueprint. search: semantic lookup. chronos_snapshot: capture symbol checkpoint. chronos_rollback: restore symbols from a tag."
+                    },
+                    "concept_key": { "type": "string", "description": "Checkpoint key for action='save'. Alias: tag." },
+                    "core_logic": { "type": "string", "description": "Checkpoint payload for action='save'. Alias: description." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional checkpoint tags for action='save'." },
+                    "query": { "type": "string", "description": "Search query for action='search'. Alias: description." },
+                    "limit": { "type": "integer", "description": "Optional result cap for action='search'." },
+                    "file_path": { "type": "string", "description": "Source path for action='chronos_snapshot'. Alias: path." },
+                    "path": { "type": "string", "description": "Alias of file_path for action='chronos_snapshot'." },
+                    "symbol_name": { "type": "string", "description": "Symbol to snapshot for action='chronos_snapshot'." },
+                    "tag": { "type": "string", "description": "Tag for chronos snapshot/rollback. Optional for snapshot; required for rollback." },
+                    "namespace": { "type": "string", "description": "Checkpoint namespace for chronos actions. Default auto." },
+                    "dry_run": { "type": "boolean", "description": "Only preview rollback changes for action='chronos_rollback'." }
                 },
-                "required": ["concept_key", "core_logic"]
-            }
-        }),
-        json!({
-            "name": "cortex_search_checkpoint",
-            "description": "Find a saved logic blueprint by natural-language description. Returns concept_key + core_logic + tags.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string",  "description": "Natural-language description of the blueprint you are looking for." },
-                    "limit": { "type": "integer", "description": "Max results to return. Default 3.", "default": 3 }
-                },
-                "required": ["query"]
+                "required": ["action"]
             }
         }),
         // ── Local Brain Gateway — Pre-flight Prompt Compressor ────────────────────
@@ -1235,74 +1414,28 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                 },
                 "required": ["robot_payload"]
             }
-        }),        // ── Phase 27: Structured Data Engine ─────────────────────────────────
-        json!({
-            "name": "cortex_os_data_schema",
-            "description": "Scan a CSV, TSV, Parquet, or Excel file and return its column names and data types without loading the full data. Always call this first to understand the schema before writing a SQL query with cortex_os_data_query.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "Absolute path to the data file. Supported formats: .csv, .tsv, .parquet, .xlsx, .xls, .xlsm, .ods."
-                    }
-                },
-                "required": ["file_path"]
-            }
         }),
+        // ── Consolidated Data Router (Phase 73.1) ───────────────────────────
         json!({
-            "name": "cortex_os_data_query",
-            "description": "Execute a SQL query over a local CSV, TSV, Parquet, or Excel file using the embedded Polars SQL engine. The result is returned as a Markdown table (capped at 100 rows to protect the context window). Call cortex_os_data_schema first to learn the column names and types.",
+            "name": "cortex_data_manager",
+            "description": "Router tool for local data operations. Use operation enum to inspect schema, execute SQL query, or transform/export datasets through one schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file_path": {
+                    "operation": {
                         "type": "string",
-                        "description": "Absolute path to the data file. Supported: .csv, .tsv, .parquet, .xlsx, .xls, .xlsm, .ods."
+                        "enum": ["schema", "query", "transform"],
+                        "description": "schema: inspect columns/types. query: run SQL and return table preview. transform: write SQL output to disk."
                     },
-                    "table_name": {
-                        "type": "string",
-                        "description": "Alias used to refer to the file in the SQL query, e.g. 'sales'. Use this name in the FROM clause."
-                    },
-                    "sql_query": {
-                        "type": "string",
-                        "description": "Standard SQL SELECT statement. Example: 'SELECT region, SUM(revenue) FROM sales GROUP BY region ORDER BY 2 DESC'. Only SELECT queries are supported."
-                    }
+                    "file_path": { "type": "string", "description": "Input data file path for operation='schema' or operation='query'." },
+                    "source_file": { "type": "string", "description": "Input data file path for operation='transform'. Alias: file_path." },
+                    "table_name": { "type": "string", "description": "Table alias used in SQL for operation='query' or operation='transform'." },
+                    "sql_query": { "type": "string", "description": "SQL query for operation='query' or operation='transform'." },
+                    "output_file": { "type": "string", "description": "Output file path for operation='transform'. Alias: output_path." },
+                    "output_path": { "type": "string", "description": "Alias of output_file for operation='transform'." },
+                    "output_format": { "type": "string", "enum": ["csv", "parquet"], "description": "Output format for operation='transform'." }
                 },
-                "required": ["file_path", "table_name", "sql_query"]
-            }
-        }),
-        // ── Phase 30: Data Janitor V2 — Transform & Export ────────────────────
-        json!({
-            "name": "cortex_os_data_transform",
-            "description": "Transform a large dataset (CSV, Parquet, Excel) using a SQL query and save the output to a new file. Use this to filter rows, clean data, create new columns, or aggregate metrics without loading the data into your context window. Writes the full result directly to disk — no row cap.",
-            "is_mutation": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "source_file": {
-                        "type": "string",
-                        "description": "Absolute path to the input dataset. Supported: .csv, .tsv, .parquet, .xlsx, .xls, .xlsm, .ods."
-                    },
-                    "table_name": {
-                        "type": "string",
-                        "description": "Alias for the source data used in the SQL FROM clause, e.g. 'sales'."
-                    },
-                    "sql_query": {
-                        "type": "string",
-                        "description": "SQL SELECT transformation to execute. Examples: 'SELECT * FROM sales WHERE revenue > 1000', 'SELECT region, SUM(revenue) AS total FROM sales GROUP BY region'."
-                    },
-                    "output_file": {
-                        "type": "string",
-                        "description": "Absolute path for the output file. Parent directories are created automatically."
-                    },
-                    "output_format": {
-                        "type": "string",
-                        "enum": ["csv", "parquet"],
-                        "description": "Output format. Prefer 'parquet' for large datasets (smaller, typed, faster to re-query). Use 'csv' for human-readable output or downstream compatibility."
-                    }
-                },
-                "required": ["source_file", "table_name", "sql_query", "output_file", "output_format"]
+                "required": ["operation"]
             }
         }),
         // ── Phase 31: Legacy Whisperer — Bulk Model Scaffolding ───────────────
@@ -1394,29 +1527,5 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
                 "required": ["command"]
             }
         }),
-        // ── Chronos Rollback (Phase 53) ────────────────────────────────────
-        json!({
-            "name": "cortex_chronos_rollback",
-            "description": "Restore symbols to their pre-edit state using an auto-snapshot tag. Before every cortex_act_edit_ast call, a snapshot is saved under namespace 'auto' with a tag like 'auto-pre-edit-<timestamp>'. Pass that tag here to revert all symbols touched in that editing session.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "tag": {
-                        "type": "string",
-                        "description": "The snapshot tag to restore from (e.g. 'auto-pre-edit-1234567890'). Use cortex_chronos(action=list_checkpoints, namespace=auto) to enumerate available tags."
-                    },
-                    "namespace": {
-                        "type": "string",
-                        "description": "Checkpoint namespace (default: 'auto', where auto-snapshots are stored).",
-                        "default": "auto"
-                    },
-                    "dry_run": {
-                        "type": "boolean",
-                        "description": "If true, list what would be restored without writing any files.",
-                        "default": false
-                    }
-                },
-                "required": ["tag"]
-            }
-        }),    ]
+    ]
 }
