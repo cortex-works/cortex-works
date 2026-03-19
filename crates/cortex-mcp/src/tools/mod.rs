@@ -78,10 +78,9 @@ fn responder_handler(
 /// Tools are partitioned:
 /// * **act**      — tools including cortex_prompt_compressor + cortex_respond
 ///                  (these two get their handlers overridden to in-process shims).
-/// * **mesh**     — 3 tools; `cortex_mesh_remote_tool_call` and
-///                  `cortex_act_batch_execute` are intercepted in `dispatch`
-///                  before reaching `execute_tool`, so their registry entries
-///                  are schema-only.
+/// * **mesh**     — 1 tool: `cortex_mesh_coordinator`; the `remote_call` action
+///                  is intercepted in `dispatch` before the registry.
+///                  `cortex_act_batch_execute` is also intercepted in `dispatch`.
 /// * **scout**    — registered here since `cortex_scout` is an external crate.
 fn build_registry() -> (HashMap<String, CortexTool>, Vec<String>) {
     let mut map: HashMap<String, CortexTool> = HashMap::new();
@@ -249,7 +248,11 @@ fn make_rpc(id: Value, result: Result<String, String>) -> Value {
 /// only (no duplication).
 pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
     let (registry, order) = get_registry();
-    const HIDDEN_AST_TOOLS: &[&str] = &["cortex_chronos"];
+    const HIDDEN_AST_TOOLS: &[&str] = &[
+        "cortex_chronos",
+        "cortex_manage_ast_languages",
+        "cortex_symbol_analyzer",
+    ];
 
     // AST tools first — from ServerState; de-duplicate against registry.
     let ast_resp = ast_state.tool_list(Value::Null);
@@ -288,9 +291,7 @@ pub fn all_schemas(ast_state: &ServerState) -> Vec<Value> {
 /// Mutation tools eligible for Mirror Mesh broadcast.
 const MIRROR_TOOLS: &[&str] = &[
     "cortex_act_edit_ast",
-    "cortex_act_edit_data_graph",
-    "cortex_act_edit_markup",
-    "cortex_act_sql_surgery",
+    "cortex_structured_editor",
     "cortex_fs_manage",
 ];
 
@@ -304,6 +305,10 @@ fn extract_mirror_path(name: &str, args: &Value) -> Option<String> {
     }
     // Primary single-path key used by most tools.
     if let Some(f) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        return Some(f.to_string());
+    }
+    // "file_path" used by cortex_structured_editor action=scaffold.
+    if let Some(f) = args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         return Some(f.to_string());
     }
     // "paths" array used by cortex_fs_manage (use first element).
@@ -828,6 +833,93 @@ Please fix these in your next step."
     }
 }
 
+/// Route `cortex_lsp_manager` calls — LSP hover/goto_def are forwarded to cortex-act,
+/// while install_parser needs ast_state and is forwarded to cortex-ast.
+fn dispatch_lsp_manager(ast_state: &mut ServerState, args: &Value) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "'action' is required. Must be one of: hover, goto_def, install_parser".to_string()
+        })?;
+
+    let roots = ast_state.workspace_roots().to_vec();
+    let names = ast_state.workspace_root_names().to_vec();
+    match action {
+        "hover" => {
+            if args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'hover' requires 'file_path', 'line', and 'col'.".to_string());
+            }
+            cortex_act::act::dispatch::execute_single("cortex_lsp_hover", args, &roots, &names)
+        }
+        "goto_def" => {
+            if args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'goto_def' requires 'file_path', 'line', and 'col'.".to_string());
+            }
+            cortex_act::act::dispatch::execute_single("cortex_lsp_goto_def", args, &roots, &names)
+        }
+        "install_parser" => {
+            let lang = args
+                .get("language")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "Error: Action 'install_parser' requires 'language' (go/php/cpp/c_sharp/java/ruby/dart).".to_string()
+                })?;
+            let mapped = serde_json::json!({ "language": lang });
+            ast_execute(ast_state, "cortex_manage_ast_languages", &mapped)
+        }
+        _ => Err(format!(
+            "Unsupported lsp_manager action '{action}'. Must be one of: hover, goto_def, install_parser."
+        )),
+    }
+}
+
+/// Route `cortex_code_investigator` calls — exact/semantic search go to cortex-act,
+/// analyze_symbol needs ast_state and is forwarded to cortex-ast.
+fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "'action' is required. Must be one of: analyze_symbol, search_exact, search_semantic".to_string()
+        })?;
+
+    let roots = ast_state.workspace_roots().to_vec();
+    let names = ast_state.workspace_root_names().to_vec();
+    match action {
+        "analyze_symbol" => {
+            let symbol = args.get("symbol_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                .ok_or_else(|| "Error: Action 'analyze_symbol' requires 'symbol_name'.".to_string())?;
+            let mut mapped = serde_json::Map::new();
+            mapped.insert("symbol_name".to_string(), serde_json::json!(symbol));
+            for key in ["file_path", "read_source"] {
+                if let Some(v) = args.get(key) {
+                    mapped.insert(key.to_string(), v.clone());
+                }
+            }
+            ast_execute(ast_state, "cortex_symbol_analyzer", &serde_json::Value::Object(mapped))
+        }
+        "search_exact" => {
+            if args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'search_exact' requires 'query'.".to_string());
+            }
+            cortex_act::act::dispatch::execute_single("cortex_search_exact", args, &roots, &names)
+        }
+        "search_semantic" => {
+            if args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'search_semantic' requires 'query'.".to_string());
+            }
+            cortex_act::act::dispatch::execute_single("cortex_semantic_code_search", args, &roots, &names)
+        }
+        _ => Err(format!(
+            "Unsupported code_investigator action '{action}'. Must be one of: analyze_symbol, search_exact, search_semantic."
+        )),
+    }
+}
+
 /// **not** routable here to prevent infinite recursion.
 ///
 /// Resolution order:
@@ -839,7 +931,16 @@ pub fn execute_tool(
     args: &Value,
 ) -> Result<String, String> {
     // ── cortex_mesh_remote_tool_call (also reachable from inside batch) ───
-    if name == "cortex_mesh_remote_tool_call" {
+    // ── cortex_lsp_manager / cortex_code_investigator — need ast_state ──
+    if name == "cortex_lsp_manager" {
+        return dispatch_lsp_manager(ast_state, args);
+    }
+    if name == "cortex_code_investigator" {
+        return dispatch_code_investigator(ast_state, args);
+    }
+    // ── cortex_mesh_coordinator remote_call (also reachable from batch) ─
+    if name == "cortex_mesh_coordinator" {
+        if let Some("remote_call") = args.get("action").and_then(|v| v.as_str()) {
         let target = args["target_project_path"]
             .as_str()
             .filter(|t| !t.is_empty())
@@ -857,6 +958,7 @@ pub fn execute_tool(
         }
         return execute_tool(ast_state, tool_name, &enriched)
             .map_err(|e| format!("[remote:{target}] {e}"));
+        }
     }
 
     let (registry, _) = get_registry();
@@ -1020,7 +1122,8 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
     }
 
     // ── cortex_mesh_remote_tool_call ──────────────────────────────────────
-    if name == "cortex_mesh_remote_tool_call" {
+    // ── cortex_mesh_coordinator remote_call ──────────────────────────────
+    if name == "cortex_mesh_coordinator" && args.get("action").and_then(|v| v.as_str()) == Some("remote_call") {
         let id2 = id.clone();
         let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
         let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });

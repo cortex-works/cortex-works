@@ -651,15 +651,118 @@ fn os_interact_handler(
             }
             ("cortex_act_capture_sequence", Value::Object(out))
         }
+        "list_windows" => {
+            return cortex_act::act::dispatch::execute_single(
+                "cortex_os_list_windows",
+                &serde_json::json!({}),
+                workspace_roots,
+                workspace_names,
+            );
+        }
+        "window_screenshot" => {
+            let mut out = serde_json::Map::new();
+            if let Some(v) = args.get("window_id") {
+                out.insert("window_id".to_string(), v.clone());
+            }
+            if let Some(v) = args.get("monitor_index") {
+                out.insert("monitor_index".to_string(), v.clone());
+            }
+            if out.get("window_id").is_none() {
+                return Err("Error: Action 'window_screenshot' requires 'window_id'. Call action='list_windows' first to obtain window IDs.".to_string());
+            }
+            return cortex_act::act::dispatch::execute_single(
+                "cortex_os_take_screenshot",
+                &Value::Object(out),
+                workspace_roots,
+                workspace_names,
+            );
+        }
         _ => {
             return Err(format!(
-                "Unsupported os interaction action '{action}'. Expected one of: click, press, type, screenshot, capture_sequence."
+                "Unsupported os interaction action '{action}'. Expected one of: click, press, type, screenshot, capture_sequence, list_windows, window_screenshot."
             ))
         }
     };
 
     cortex_act::act::dispatch::execute_single(mapped.0, &mapped.1, workspace_roots, workspace_names)
 }
+
+fn structured_editor_handler(
+    _name: &str,
+    args: &Value,
+    workspace_roots: &[std::path::PathBuf],
+    workspace_names: &[String],
+) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "'action' is required and must be one of: data_graph, markup, sql, scaffold".to_string()
+        })?;
+
+    match action {
+        "data_graph" => {
+            if args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'data_graph' requires 'file' and 'edits'.".to_string());
+            }
+            if args.get("edits").is_none() {
+                return Err("Error: Action 'data_graph' requires 'file' and 'edits'.".to_string());
+            }
+            let mapped = serde_json::json!({ "file": args["file"], "edits": args["edits"] });
+            cortex_act::act::dispatch::execute_single(
+                "cortex_act_edit_data_graph", &mapped, workspace_roots, workspace_names,
+            )
+        }
+        "markup" => {
+            if args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'markup' requires 'file' and 'edits'.".to_string());
+            }
+            if args.get("edits").is_none() {
+                return Err("Error: Action 'markup' requires 'file' and 'edits'.".to_string());
+            }
+            let mapped = serde_json::json!({ "file": args["file"], "edits": args["edits"] });
+            cortex_act::act::dispatch::execute_single(
+                "cortex_act_edit_markup", &mapped, workspace_roots, workspace_names,
+            )
+        }
+        "sql" => {
+            if args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+                return Err("Error: Action 'sql' requires 'file' and 'edits'.".to_string());
+            }
+            if args.get("edits").is_none() {
+                return Err("Error: Action 'sql' requires 'file' and 'edits'.".to_string());
+            }
+            let mapped = serde_json::json!({ "file": args["file"], "edits": args["edits"] });
+            cortex_act::act::dispatch::execute_single(
+                "cortex_act_sql_surgery", &mapped, workspace_roots, workspace_names,
+            )
+        }
+        "scaffold" => {
+            let file_path = args
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.")?;
+            let language = args
+                .get("language")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or("Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.")?;
+            let models = args
+                .get("models")
+                .ok_or("Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.")?;
+            let mapped = serde_json::json!({ "file_path": file_path, "language": language, "models": models });
+            cortex_act::act::dispatch::execute_single(
+                "cortex_act_bulk_scaffold", &mapped, workspace_roots, workspace_names,
+            )
+        }
+        _ => Err(format!(
+            "Unsupported structured_editor action '{action}'. Must be one of: data_graph, markup, sql, scaffold."
+        )),
+    }
+}
+
 
 /// Router for consolidated data schema/query/transform tools.
 fn data_manager_handler(
@@ -872,20 +975,13 @@ pub fn register_tools() -> Vec<CortexTool> {
     const MUTATION_TOOLS: &[&str] = &[
         "cortex_act_edit_ast",
         "cortex_act_auto_fix",
-        "cortex_act_edit_data_graph",
-        "cortex_act_edit_markup",
-        "cortex_act_sql_surgery",
+        "cortex_structured_editor",
         "cortex_fs_manage",
         "cortex_act_shell_exec",
         "cortex_job_manager",
         // Consolidated computer-use router
         "cortex_os_interact",
-        // Phase 22: OS Avatar
         "cortex_os_mouse_macro",
-        "cortex_os_take_screenshot",
-        // Phase 27: Structured Data Engine (read-only queries, not mutations)
-        // Phase 31: Legacy Whisperer
-        "cortex_act_bulk_scaffold",
         // Consolidated git router
         "cortex_git_manager",
         // Consolidated data and checkpoint routers
@@ -905,6 +1001,7 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "cortex_act_auto_fix" => ToolHandler::Sync(act_auto_fix_handler),
                     "cortex_git_manager" => ToolHandler::Sync(git_manager_handler),
                     "cortex_os_interact" => ToolHandler::Sync(os_interact_handler),
+                    "cortex_structured_editor" => ToolHandler::Sync(structured_editor_handler),
                     "cortex_data_manager" => ToolHandler::Sync(data_manager_handler),
                     "cortex_checkpoint_manager" => ToolHandler::Sync(checkpoint_manager_handler),
                     _ => ToolHandler::Sync(act_handler),
@@ -989,79 +1086,54 @@ fn act_schemas() -> Vec<Value> {
             }
         }),
         // ── Data Graph Editor ─────────────────────────────────────────────
+        // ── Structured Editor (Phase 74) ──────────────────────────────────
         json!({
-            "name": "cortex_act_edit_data_graph",
-            "description": "Structural JSON and YAML edits via JSONPath-like targets. Preserves surrounding formatting/comments when possible. Use this for config mutations; for TOML rewrites use cortex_fs_manage(write).",
+            "name": "cortex_structured_editor",
+            "description": "Router for structured file mutations. Use 'action' to select the sub-editor. \
+action='data_graph': edit JSON/YAML via JSONPath targets — requires 'file' (path) and 'edits' (array of {target, action, value}). \
+action='markup': edit Markdown/HTML/XML by section or node — requires 'file' and 'edits' (array of {target, action, code}). \
+action='sql': edit SQL DDL statements by type:name — requires 'file' and 'edits' (array of {target, action, code}). \
+action='scaffold': bulk-generate data models — requires 'file_path', 'language' (rust/typescript/dart/python), and 'models' (array).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the data file." },
+                    "action": {
+                        "type": "string",
+                        "enum": ["data_graph", "markup", "sql", "scaffold"],
+                        "description": "data_graph: edit JSON/YAML. markup: edit Markdown/HTML/XML. sql: edit SQL DDL. scaffold: generate data models."
+                    },
+                    "file": { "type": "string", "description": "Source file path for action='data_graph', 'markup', or 'sql'." },
                     "edits": {
                         "type": "array",
+                        "description": "Edit operations for action='data_graph', 'markup', or 'sql'.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "target": { "type": "string", "description": "JSONPath-like target (e.g. '$.key[0].nested')." },
-                                "action": { "type": "string", "enum": ["set", "delete", "replace"] },
-                                "value":  { "type": "string", "description": "New value (required for set/replace)." }
+                                "target": { "type": "string", "description": "JSONPath target (data_graph), Type:Value selector (markup), or Type:Name (sql)." },
+                                "action": { "type": "string", "description": "Operation: set/delete/replace (data_graph), replace/delete/insert_before/insert_after (markup/sql)." },
+                                "value":  { "type": "string", "description": "New value for data_graph set/replace." },
+                                "code":   { "type": "string", "description": "Replacement content for markup/sql replace or insert." }
                             },
                             "required": ["target", "action"]
                         }
-                    }
-                },
-                "required": ["file", "edits"]
-            }
-        }),
-        // ── Markup Editor ─────────────────────────────────────────────────
-        json!({
-            "name": "cortex_act_edit_markup",
-            "description": "Structural Markdown, HTML, and XML edits by section or node target. Best when you know the heading/tag/id you need and want to avoid brittle text replacement.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the markup file." },
-                    "edits": {
+                    },
+                    "file_path": { "type": "string", "description": "Target source file for action='scaffold'." },
+                    "language":  { "type": "string", "enum": ["rust", "typescript", "dart", "python"], "description": "Language for action='scaffold'." },
+                    "models": {
                         "type": "array",
+                        "description": "Model definitions for action='scaffold'.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "target": { "type": "string", "description": "Type:Value target (e.g. 'heading:Setup', 'table:0', 'tag:div', 'id:app')." },
-                                "action": {
-                                    "type": "string",
-                                    "enum": ["replace", "delete", "insert_before", "insert_after"],
-                                    "description": "replace: swap entire node/section. delete: remove node/section. insert_before: inject before target without touching it. insert_after: inject after heading line, preserving section body."
-                                },
-                                "code": { "type": "string", "description": "Content to insert or replacement content (required for replace/insert_before/insert_after)." }
+                                "name":   { "type": "string" },
+                                "type":   { "type": "string", "enum": ["struct", "class", "interface"] },
+                                "fields": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "type": { "type": "string" } }, "required": ["name", "type"] } }
                             },
-                            "required": ["target", "action"]
+                            "required": ["name", "fields"]
                         }
                     }
                 },
-                "required": ["file", "edits"]
-            }
-        }),
-        // ── SQL Surgery ───────────────────────────────────────────────────
-        json!({
-            "name": "cortex_act_sql_surgery",
-            "description": "Edit SQL DDL statements such as CREATE TABLE or CREATE INDEX by statement type and object name. Useful for large schema files where line-based editing is risky.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file": { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the SQL file." },
-                    "edits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "target": { "type": "string", "description": "Type:Name (e.g. 'create_table:users')." },
-                                "action": { "type": "string", "enum": ["replace", "delete"] },
-                                "code":   { "type": "string", "description": "Full replacement statement (required for replace)." }
-                            },
-                            "required": ["target", "action"]
-                        }
-                    }
-                },
-                "required": ["file", "edits"]
+                "required": ["action"]
             }
         }),
         // ── Synchronous Shell Exec + optional diagnostics ──────────────
@@ -1108,35 +1180,34 @@ fn act_schemas() -> Vec<Value> {
             }
         }),
         // ── Semantic Code Search ───────────────────────────────────────
+        // ── Code Investigator Router (Phase 74) ──────────────────────────
         json!({
-            "name": "cortex_semantic_code_search",
-            "description": "Concept-based code search over the local semantic index. Use this when you know the intent but not exact filenames or symbol names. If the index is missing or stale, prefer cortex_search_exact or cortex_code_explorer.",
+            "name": "cortex_code_investigator",
+            "description": "Router for code search and symbol analysis. Use 'action' to select the operation. \
+action='analyze_symbol': deep symbol analysis (usages, implementations, blast radius) — requires 'symbol_name'; optional 'read_source' (bool), 'file_path'. \
+action='search_exact': ripgrep-style regex search — requires 'query' (regex pattern); optional 'project_path', 'file_extension', 'include_pattern', 'max_results'. \
+action='search_semantic': concept-based vector search — requires 'query' (natural language); optional 'project_path', 'limit', 'extract_code', 'min_similarity'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query":        { "type": "string",  "description": "Natural-language description of the code you are looking for (e.g. 'authentication middleware', 'database connection pool')." },
-                    "project_path": { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to the workspace root. Omit to search across all indexed projects." },
-                    "limit":        { "type": "integer", "description": "Max number of symbols to return. Default 5.", "default": 5 },
-                    "extract_code":   { "type": "boolean", "description": "When true, reads each matched source file and injects the exact code body using tree-sitter — one-shot RAG that eliminates a follow-up cortex_code_explorer call. Default false.", "default": false },
-                    "min_similarity": { "type": "number",  "description": "Minimum cosine similarity threshold [0.0–1.0]. Results below this score are filtered out. Default 0.0.", "default": 0.0 }
+                    "action": {
+                        "type": "string",
+                        "enum": ["analyze_symbol", "search_exact", "search_semantic"],
+                        "description": "analyze_symbol: symbol deep-dive (requires symbol_name). search_exact: regex file search (requires query). search_semantic: vector concept search (requires query)."
+                    },
+                    "symbol_name":     { "type": "string",  "description": "Symbol name for action='analyze_symbol' (required)." },
+                    "read_source":     { "type": "boolean", "description": "Include symbol source code in analysis output for action='analyze_symbol'." },
+                    "file_path":       { "type": "string",  "description": "Narrow symbol search to this file for action='analyze_symbol'." },
+                    "query":           { "type": "string",  "description": "Regex pattern for 'search_exact' or natural-language description for 'search_semantic' (required for both)." },
+                    "project_path":    { "type": "string",  "description": "Workspace root to scope search for 'search_exact' or 'search_semantic'." },
+                    "file_extension":  { "type": "string",  "description": "Extension filter (e.g. 'rs') for action='search_exact'." },
+                    "include_pattern": { "type": "string",  "description": "Glob path filter for action='search_exact'." },
+                    "max_results":     { "type": "integer", "description": "Max lines returned for action='search_exact'. Default 50.", "default": 50 },
+                    "limit":           { "type": "integer", "description": "Max symbols returned for action='search_semantic'. Default 5.", "default": 5 },
+                    "extract_code":    { "type": "boolean", "description": "Inject exact code bodies for matched symbols in action='search_semantic'. Default false.", "default": false },
+                    "min_similarity":  { "type": "number",  "description": "Cosine similarity threshold [0.0–1.0] for action='search_semantic'. Default 0.0.", "default": 0.0 }
                 },
-                "required": ["query"]
-            }
-        }),
-        // ── Exact / Ripgrep-style Search ──────────────────────────────
-        json!({
-            "name": "cortex_search_exact",
-            "description": "Regex search over source files (ripgrep-style, ignore-aware). Returns file paths and 1-based line numbers.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "regex_pattern":   { "type": "string",  "description": "Regex pattern to search for (Rust `regex` crate syntax, e.g. 'fn handle_auth' or 'TODO|FIXME')." },
-                    "project_path":    { "type": "string",  "description": "Workspace-prefixed path (e.g. [FolderName]) or absolute path to the workspace root to search. Omit to use the primary workspace root." },
-                    "file_extension":  { "type": "string",  "description": "Optional extension filter, e.g. 'rs', 'ts', '.py'. Omit to search all files." },
-                    "include_pattern": { "type": "string",  "description": "Glob pattern to restrict which file paths are searched (e.g. 'crates/cortex-act/**' or '*/src/*.rs'). Matched against the full path string." },
-                    "max_results":     { "type": "integer", "description": "Max matched lines to return (default 50, hard cap 500). Increase when searching large codebases.", "default": 50 }
-                },
-                "required": ["regex_pattern"]
+                "required": ["action"]
             }
         }),
         // ── Self-Evolution: Learn Rule ─────────────────────────────────────
@@ -1185,31 +1256,24 @@ fn act_schemas() -> Vec<Value> {
             }
         }),
         // ── LSP Hover ─────────────────────────────────────────────────────
+        // ── LSP & Parser Manager Router (Phase 74) ────────────────────────
         json!({
-            "name": "cortex_lsp_hover",
-            "description": "LSP hover: get inferred type, doc-comment, or signature at a file position. Requires rust-analyzer / pyright / tsserver / gopls in PATH.",
+            "name": "cortex_lsp_manager",
+            "description": "Router for LSP queries and parser installation. Use 'action' to select the operation. \
+action='hover': LSP hover (type/doc/signature) — requires 'file_path' and 'line' and 'col' (all 0-based). \
+action='goto_def': LSP go-to-definition — requires 'file_path', 'line', and 'col'. \
+action='install_parser': install a Wasm Tree-sitter grammar — requires 'language' (go/php/cpp/c_sharp/java/ruby/dart). \
+LSP actions require rust-analyzer/pyright/tsserver/gopls in PATH.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file":      { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
-                    "line":      { "type": "integer", "description": "0-based line number (LSP convention)." },
-                    "character": { "type": "integer", "description": "0-based column / character offset (LSP convention)." }
+                    "action":    { "type": "string", "enum": ["hover", "goto_def", "install_parser"], "description": "hover: LSP hover (requires file_path+line+col). goto_def: LSP definition location (requires file_path+line+col). install_parser: install Tree-sitter grammar (requires language)." },
+                    "file_path": { "type": "string",  "description": "Workspace-prefixed path to source file for action='hover' or 'goto_def'. Alias: file." },
+                    "line":      { "type": "integer", "description": "0-based line number for action='hover' or 'goto_def'." },
+                    "col":       { "type": "integer", "description": "0-based column offset for action='hover' or 'goto_def'. Alias: character." },
+                    "language":  { "type": "string",  "description": "Grammar to install for action='install_parser'. Options: go, php, cpp, c_sharp, java, ruby, dart." }
                 },
-                "required": ["file", "line", "character"]
-            }
-        }),
-        // ── LSP Go-To-Definition ──────────────────────────────────────────
-        json!({
-            "name": "cortex_lsp_goto_def",
-            "description": "LSP go-to-definition: returns file:line:col of the symbol at the given position. Same LSP server requirements as cortex_lsp_hover.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file":      { "type": "string", "description": "Workspace-prefixed path (e.g. [FolderName]/path/to/file) or absolute path to the source file." },
-                    "line":      { "type": "integer", "description": "0-based line number." },
-                    "character": { "type": "integer", "description": "0-based column / character offset." }
-                },
-                "required": ["file", "line", "character"]
+                "required": ["action"]
             }
         }),
         // ── TDD Test Runner ────────────────────────────────────
@@ -1283,14 +1347,21 @@ fn act_schemas() -> Vec<Value> {
         // ── Consolidated OS/UI Interaction Router (Phase 73) ───────────────────
         json!({
             "name": "cortex_os_interact",
-            "description": "Router tool for local UI automation. Use action enum to route to click, key press, text typing, screenshot capture, or capture sequence flows without exposing five separate tools.",
+                "description": "Router for local UI automation and window management — replaces six separate tools. \
+    action='click': mouse click (requires x, y; optional button). \
+    action='press': key press (requires key_code or key; optional modifiers array). \
+    action='type': type text (requires text; optional press_enter). \
+    action='screenshot': capture monitor (optional monitor_index). \
+    action='capture_sequence': timed storyboard (optional duration_secs, interval_ms, monitor_index). \
+    action='list_windows': list all open windows with title/app/position/size/window_id — no extra params needed. \
+    action='window_screenshot': capture a specific window at 720p JPEG — requires window_id (from list_windows); optional monitor_index fallback.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["click", "press", "type", "screenshot", "capture_sequence"],
-                        "description": "click: mouse click. press: special key with optional modifiers. type: type text. screenshot: single capture. capture_sequence: storyboard capture over time."
+                            "enum": ["click", "press", "type", "screenshot", "capture_sequence", "list_windows", "window_screenshot"],
+                            "description": "click: mouse click (x+y required). press: key press (key_code required). type: type text (text required). screenshot: monitor capture. capture_sequence: timed storyboard. list_windows: enumerate all open windows (no params). window_screenshot: capture specific window by window_id."
                     },
                     "x": { "type": "number", "description": "Logical X coordinate for action='click'." },
                     "y": { "type": "number", "description": "Logical Y coordinate for action='click'." },
@@ -1335,40 +1406,17 @@ fn act_schemas() -> Vec<Value> {
                     "interval_ms": {
                         "type": "integer",
                         "description": "Frame interval in ms for action='capture_sequence'."
-                    }
+                        },
+                        "window_id": {
+                            "type": "integer",
+                            "description": "Window ID for action='window_screenshot'. Obtain from action='list_windows' first."
+                        }
                 },
                 "required": ["action"]
             }
         }),
         // ── Phase 22: OS Avatar ─────────────────────────────────────────────────────────────
-        json!({
-            "name": "cortex_os_list_windows",
-            "description": "List all currently open desktop windows with title, app name, position (x/y), size (width/height), minimised state, and a window_id. \
-Use window_id with cortex_os_take_screenshot to capture a specific window.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        }),
-        json!({
-            "name": "cortex_os_take_screenshot",
-            "description": "Capture a monitor or a specific window at 720p JPEG quality. Lower token cost than cortex_act_take_screenshot. \
-Call cortex_os_list_windows first to get window_ids.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "monitor_index": {
-                        "type": "integer",
-                        "description": "Zero-based monitor index (default 0). Ignored when window_id is set.",
-                        "default": 0
-                    },
-                    "window_id": {
-                        "type": "integer",
-                        "description": "Capture this window by its window_id from cortex_os_list_windows. Takes priority over monitor_index."
-                    }
-                }
-            }
-        }),
+        // ── Phase 22: OS Avatar ─────────────────────────────────────────────────────────────
         json!({
             "name": "cortex_os_mouse_macro",
             "description": "Execute an ordered sequence of OS-level mouse and keyboard actions (move, click, scroll, type, press, delay) in one call. \
@@ -1439,61 +1487,6 @@ Always call cortex_os_take_screenshot first to confirm current UI state.",
             }
         }),
         // ── Phase 31: Legacy Whisperer — Bulk Model Scaffolding ───────────────
-        json!({
-            "name": "cortex_act_bulk_scaffold",
-            "description": "Bulk-generate syntax-perfect data models (structs, classes, interfaces) \
-                            from a JSON definition and inject them into a target source file. \
-                            Appends to existing files; refuses to overwrite already-defined types. \
-                            Supported languages: rust, typescript, dart, python.",
-            "is_mutation": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "Absolute path to the target source file. Created (with parent dirs) if it does not exist; appended to if it does."
-                    },
-                    "language": {
-                        "type": "string",
-                        "enum": ["rust", "typescript", "dart", "python"],
-                        "description": "Target programming language for the generated code."
-                    },
-                    "models": {
-                        "type": "array",
-                        "description": "List of model definitions to scaffold.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": {
-                                    "type": "string",
-                                    "description": "PascalCase type name, e.g. 'UserProfile'."
-                                },
-                                "type": {
-                                    "type": "string",
-                                    "enum": ["struct", "class", "interface"],
-                                    "description": "Model kind. Rust always emits a struct. TypeScript uses interface for struct/interface, class for class."
-                                },
-                                "fields": {
-                                    "type": "array",
-                                    "description": "Ordered list of fields for this model.",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "name": { "type": "string", "description": "snake_case field name." },
-                                            "type": { "type": "string", "description": "Field type, e.g. 'string', 'int', 'bool', 'float', or a custom type name." },
-                                            "description": { "type": "string", "description": "Optional doc-comment for the field." }
-                                        },
-                                        "required": ["name", "type"]
-                                    }
-                                }
-                            },
-                            "required": ["name", "fields"]
-                        }
-                    }
-                },
-                "required": ["file_path", "language", "models"]
-            }
-        }),
         // ── Consolidated Git Router (Phase 73) ────────────────────────────────
         json!({
             "name": "cortex_git_manager",

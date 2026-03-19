@@ -1,8 +1,8 @@
 # Cortex-Works Tool Catalog
 
-> **Total exposed tools: 49** (as of Phase 73.1 — verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
+> **Total exposed tools: 38** (as of Phase 74 — verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
 >
-> Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action.
+> Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action. Phase 74 reduced from 49 → 38 by collapsing 5 clusters into mega-routers with per-action param docs.
 
 
 ---
@@ -17,8 +17,7 @@
 | `cortex_learn_rule` | Save a project constraint or best-practice to the agent_rules DB. Injected at every session start via `cortex://rules/active`. |
 | `cortex_get_rules` | Load and merge project rules from 3 YAML tiers (global → team → project). Unlocks the mutation gate. |
 | `cortex_checkpoint_manager` | **[Router]** Checkpoint and Chronos flows. Actions: `save` (persist vector blueprint), `search` (semantic lookup), `chronos_snapshot` (capture symbol to timeline), `chronos_rollback` (restore symbols from a tag). |
-| `cortex_semantic_code_search` | Concept-based code search over the local semantic index. Use when you know the intent but not exact filenames or symbol names. |
-| `cortex_search_exact` | Regex search over source files (ripgrep-style, ignore-aware). Returns file paths and 1-based line numbers. |
+| `cortex_code_investigator` | **[Router]** Code search and symbol analysis. Actions: `analyze_symbol` (deep symbol dive — requires `symbol_name`; optional `read_source`, `file_path`), `search_exact` (ripgrep regex — requires `query`; optional `project_path`, `file_extension`, `include_pattern`, `max_results`), `search_semantic` (vector concept search — requires `query`; optional `project_path`, `limit`, `extract_code`, `min_similarity`). |
 | `cortex_prompt_compressor` | Compress verbose or non-English prompts to dense Robot Language via the local LLM. Output: `[FILE]/[ACT]/[LOGIC]/[CONTEXT]`. |
 
 ---
@@ -28,16 +27,10 @@
 | Tool | Description |
 |------|-------------|
 | `cortex_code_explorer` | Map an unfamiliar repo, inspect workspace topology, deep-slice relevant files, or emit a signatures-only skeleton. Start with `workspace_topology`; use `deep_slice` for bodies. Supports `target_dirs` arrays for multi-root analysis. |
-| `cortex_symbol_analyzer` | Exact symbol analysis: read source, find usages, implementations, blast radius, and propagation checklist. |
 | `cortex_act_edit_ast` | Edit Rust, TypeScript, or Python by symbol name instead of line number. Replaces or deletes whole symbols (functions, structs, classes, methods). |
 | `cortex_act_auto_fix` | Edit an AST symbol and automatically attempt to fix any linter/compiler errors up to 3 times before returning. |
-| `cortex_act_edit_data_graph` | Structural JSON and YAML edits via JSONPath-like targets. For TOML rewrites use `cortex_fs_manage(write)`. |
-| `cortex_act_edit_markup` | Structural Markdown, HTML, and XML edits by section or node target. |
-| `cortex_act_sql_surgery` | Edit SQL DDL statements (CREATE TABLE, CREATE INDEX) by statement type and object name. |
-| `cortex_act_bulk_scaffold` | Bulk-generate data models (structs, classes, interfaces) from a JSON definition into a target source file. Languages: `rust`, `typescript`, `dart`, `python`. |
-| `cortex_lsp_hover` | LSP hover: get inferred type, doc-comment, or signature at a file position. |
-| `cortex_lsp_goto_def` | LSP go-to-definition: returns `file:line:col` of the symbol at the given position. |
-| `cortex_manage_ast_languages` | Install Wasm Tree-sitter grammar parsers for extra languages. Core (always active): `rust`, `ts`, `python`. Available: `go`, `php`, `cpp`, `c_sharp`, `java`, `ruby`, `dart`. |
+| `cortex_structured_editor` | **[Router]** Structured file edits. Actions: `data_graph` (JSON/YAML edits — requires `file` + `edits`), `markup` (Markdown/HTML/XML edits — requires `file` + `edits`), `sql` (SQL DDL edits — requires `file` + `edits`), `scaffold` (bulk-generate data models — requires `file_path` + `language` + `models`). |
+| `cortex_lsp_manager` | **[Router]** LSP queries and parser installation. Actions: `hover` (type/doc/signature — requires `file_path` + `line` + `col`), `goto_def` (jump-to-definition — requires `file_path` + `line` + `col`), `install_parser` (install Tree-sitter Wasm grammar — requires `language`: `go`/`php`/`cpp`/`c_sharp`/`java`/`ruby`/`dart`). |
 
 ---
 
@@ -76,9 +69,7 @@
 
 | Tool | Description |
 |------|-------------|
-| `cortex_os_interact` | **[Router]** Local UI automation. Actions: `click`, `press`, `type`, `screenshot`, `capture_sequence`. |
-| `cortex_os_list_windows` | List all open desktop windows with title, app name, position, size, minimised state, and `window_id`. |
-| `cortex_os_take_screenshot` | Capture a monitor or specific window at 720p JPEG. Call `cortex_os_list_windows` first to get `window_ids`. |
+| `cortex_os_interact` | **[Router]** Local UI automation and window management. Actions: `click` (requires `x`+`y`), `press` (requires `key_code`), `type` (requires `text`), `screenshot` (optional `monitor_index`), `capture_sequence` (optional `duration_secs`/`interval_ms`), `list_windows` (enumerate all open windows — no extra params), `window_screenshot` (capture specific window — requires `window_id` from `list_windows`). |
 | `cortex_os_mouse_macro` | Execute an ordered sequence of OS-level mouse and keyboard actions in one call. |
 | `cortex_os_notify` | Trigger a native desktop notification. Urgency: `low` / `normal` / `critical`. |
 
@@ -88,9 +79,7 @@
 
 | Tool | Description |
 |------|-------------|
-| `cortex_mesh_manage_map` | Discover, register, or refresh the multi-repo project map. Actions: `discover`, `track`, `refresh`. |
-| `cortex_mesh_cross_read_interface` | Read public API signatures from a file in another project without opening it in the IDE. |
-| `cortex_mesh_remote_tool_call` | Execute any Cortex tool against a different project by injecting its `repoPath`. |
+| `cortex_mesh_coordinator` | **[Router]** Cross-project mesh operations. Actions: `manage_map` (discover/track/refresh multi-repo project map — requires `map_action`; optional `base_dir`/`max_depth`/`path`), `read_interface` (read public API signatures from a file in another project — requires `target_project_path` + `file_path`), `remote_call` (execute any Cortex tool against a remote project — requires `target_project_path` + `tool_name`; optional `arguments`). |
 
 ---
 
@@ -124,11 +113,15 @@
 | Router Tool | Enum Field | Sub-Actions |
 |-------------|-----------|-------------|
 | `cortex_memory_manager` | `action` | `store`, `retrieve`, `search`, `semantic_search`, `delete`, `list` |
+| `cortex_code_investigator` | `action` | `analyze_symbol`, `search_exact`, `search_semantic` |
 | `cortex_checkpoint_manager` | `action` | `save`, `search`, `chronos_snapshot`, `chronos_rollback` |
+| `cortex_structured_editor` | `action` | `data_graph`, `markup`, `sql`, `scaffold` |
+| `cortex_lsp_manager` | `action` | `hover`, `goto_def`, `install_parser` |
 | `cortex_git_manager` | `command` | `status`, `checkout`, `commit`, `push` |
 | `cortex_workspace_manager` | `action` | `create`, `list`, `remove`, `archive` |
 | `cortex_data_manager` | `operation` | `schema`, `query`, `transform` |
-| `cortex_os_interact` | `action` | `click`, `press`, `type`, `screenshot`, `capture_sequence` |
+| `cortex_os_interact` | `action` | `click`, `press`, `type`, `screenshot`, `capture_sequence`, `list_windows`, `window_screenshot` |
+| `cortex_mesh_coordinator` | `action` | `manage_map`, `read_interface`, `remote_call` |
 | `cortex_fleet_executor` | `mode` | `single`, `batch`, `broadcast`, `pipeline` |
 | `cortex_fleet_link_manager` | `action` | `link`, `unlink`, `wormhole` |
 | `cortex_job_manager` | `action` | `start`, `poll`, `kill`, `list`, `logs` |
