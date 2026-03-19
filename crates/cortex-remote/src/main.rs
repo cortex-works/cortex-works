@@ -156,14 +156,13 @@ fn inject_into_container(container: &str, url: &str) -> anyhow::Result<()> {
     let mut exec_cmd = std::process::Command::new("docker");
     exec_cmd.arg("exec").arg("-d");
 
-    // Forward the auth token into the container so it can authenticate with
-    // the Fleet Commander.  Only set -e when the variable actually exists on
-    // the host; never inject an empty / missing token.
-    if let Ok(token) = std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
-        if !token.is_empty() {
+    // Forward the canonical PSK into the container so it can authenticate with
+    // the Fleet Commander. Only set -e when the variable exists and is non-empty.
+    if let Ok(token) = std::env::var("CORTEX_FLEET_SECRET") {
+        if !token.trim().is_empty() {
             exec_cmd
                 .arg("-e")
-                .arg(format!("CORTEX_REMOTE_AUTH_TOKEN={token}"));
+                .arg(format!("CORTEX_FLEET_SECRET={token}"));
         }
     }
 

@@ -1131,7 +1131,7 @@ fn default_llm_config_json() -> serde_json::Value {
             "primary": {
                 "base_url": "https://api.openai.com/v1",
                 "model": "gpt-4o-mini",
-                "api_key_env": "OPENAI_API_KEY"
+                "api_key_env": ""
             },
             "local": {
                 "base_url": "http://127.0.0.1:8080/v1",

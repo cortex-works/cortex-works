@@ -1,7 +1,7 @@
 use std::path::Path;
 
 // ---------------------------------------------------------------------------
-// ShadowConfig — file-based config loader (cortex-scout.json) with env-var fallback
+// ShadowConfig — file-based config loader (cortex-scout.json)
 // ---------------------------------------------------------------------------
 
 /// Deep-research sub-config (mirrors the `deep_research` key in cortex-scout.json).
@@ -28,90 +28,57 @@ pub struct ShadowDeepResearchConfig {
 }
 
 impl ShadowDeepResearchConfig {
-    /// API key: JSON field → `OPENAI_API_KEY` env var → `None`.
-    ///
-    /// When `llm_api_key` is explicitly set to `""` in the config file, returns `Some("")`.
-    /// This signals "no key required" (Ollama / LM Studio) — synthesis proceeds without auth.
-    /// Returns `None` only when the field is absent from config AND `OPENAI_API_KEY` is unset.
-    pub fn resolve_api_key(&self) -> Option<String> {
-        // If the field is present in JSON (even as empty string), use it as-is.
-        // An explicit empty string means "no key required" (local endpoint).
-        if let Some(k) = &self.llm_api_key {
-            return Some(k.trim().to_string());
-        }
-        // Field absent from JSON — fall back to OPENAI_API_KEY env var.
-        std::env::var("OPENAI_API_KEY").ok().filter(|v| !v.trim().is_empty())
+    /// API key comes strictly from `deep_research.llm_api_key` in `cortex-scout.json`.
+    /// Empty string is valid for key-less local endpoints.
+    pub fn resolve_api_key(&self) -> Result<String, String> {
+        self.llm_api_key
+            .as_ref()
+            .map(|k| k.trim().to_string())
+            .ok_or_else(|| {
+                "Missing deep_research.llm_api_key in cortex-scout.json (synced from Leader inference settings)".to_string()
+            })
     }
 
-    /// LLM base URL: JSON field → `OPENAI_BASE_URL` env var → `https://api.openai.com/v1`.
-    pub fn resolve_base_url(&self) -> String {
-        if let Some(u) = &self.llm_base_url {
-            if !u.trim().is_empty() {
-                return u.clone();
-            }
-        }
-        std::env::var("OPENAI_BASE_URL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+    /// LLM base URL comes strictly from `deep_research.llm_base_url` in `cortex-scout.json`.
+    pub fn resolve_base_url(&self) -> Result<String, String> {
+        self.llm_base_url
+            .as_ref()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| {
+                "Missing deep_research.llm_base_url in cortex-scout.json (synced from Leader inference settings)".to_string()
+            })
     }
 
-    /// Model name: JSON field → `DEEP_RESEARCH_LLM_MODEL` env var → `gpt-4o-mini`.
-    pub fn resolve_model(&self) -> String {
-        if let Some(m) = &self.llm_model {
-            if !m.trim().is_empty() {
-                return m.clone();
-            }
-        }
-        std::env::var("DEEP_RESEARCH_LLM_MODEL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "gpt-4o-mini".to_string())
+    /// Model comes strictly from `deep_research.llm_model` in `cortex-scout.json`.
+    pub fn resolve_model(&self) -> Result<String, String> {
+        self.llm_model
+            .as_ref()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| {
+                "Missing deep_research.llm_model in cortex-scout.json (synced from Leader inference settings)".to_string()
+            })
     }
 
-    /// Max synthesis sources: JSON field → `DEEP_RESEARCH_SYNTHESIS_MAX_SOURCES` env → 8.
+    /// Max synthesis sources: JSON field → default 8.
     pub fn resolve_max_sources(&self) -> usize {
-        if let Some(n) = self.synthesis_max_sources {
-            return n;
-        }
-        std::env::var("DEEP_RESEARCH_SYNTHESIS_MAX_SOURCES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(8)
+        self.synthesis_max_sources.unwrap_or(8)
     }
 
-    /// Max chars per source: JSON field → `DEEP_RESEARCH_SYNTHESIS_MAX_CHARS_PER_SOURCE` → 2500.
+    /// Max chars per source: JSON field → default 2500.
     pub fn resolve_max_chars_per_source(&self) -> usize {
-        if let Some(n) = self.synthesis_max_chars_per_source {
-            return n;
-        }
-        std::env::var("DEEP_RESEARCH_SYNTHESIS_MAX_CHARS_PER_SOURCE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2500)
+        self.synthesis_max_chars_per_source.unwrap_or(2500)
     }
 
-    /// Whether LLM synthesis is enabled: JSON `synthesis_enabled` field → `DEEP_RESEARCH_SYNTHESIS`
-    /// env var (set to "0" to disable) → `true`.
+    /// Whether LLM synthesis is enabled: JSON field → default true.
     pub fn resolve_synthesis_enabled(&self) -> bool {
-        if let Some(b) = self.synthesis_enabled {
-            return b;
-        }
-        // Legacy env var: "0" means disabled
-        std::env::var("DEEP_RESEARCH_SYNTHESIS")
-            .map(|v| v.trim() != "0")
-            .unwrap_or(true)
+        self.synthesis_enabled.unwrap_or(true)
     }
 
-    /// Max output tokens: JSON field → `DEEP_RESEARCH_SYNTHESIS_MAX_TOKENS` env var → 1024.
+    /// Max output tokens: JSON field → default 1024.
     pub fn resolve_max_tokens(&self) -> u32 {
-        if let Some(n) = self.synthesis_max_tokens {
-            return n;
-        }
-        std::env::var("DEEP_RESEARCH_SYNTHESIS_MAX_TOKENS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1024)
+        self.synthesis_max_tokens.unwrap_or(1024)
     }
 }
 
@@ -119,6 +86,7 @@ impl ShadowDeepResearchConfig {
 #[derive(serde::Deserialize, Default, Clone, Debug)]
 pub struct ShadowConfig {
     pub deep_research: ShadowDeepResearchConfig,
+    pub agent_rules: Option<String>,
 }
 
 /// Load `cortex-scout.json` from standard locations.
@@ -126,9 +94,10 @@ pub struct ShadowConfig {
 /// Search order (first found wins):
 /// 1. `./cortex-scout.json`  (process cwd — inside the mcp-server dir during `cargo run`)
 /// 2. `../cortex-scout.json` (one level up — repo root when running from `mcp-server/`)
-/// 3. `CORTEX_SCOUT_CONFIG` env var path
+/// 3. `~/.cortex/cortex-scout.json` (global per-user cache)
+/// 4. `CORTEX_SCOUT_CONFIG` env var path
 ///
-/// Missing file → `ShadowConfig::default()` (silent, all env-var fallbacks apply).
+/// Missing file → `ShadowConfig::default()`.
 /// Parse error → log a warning, return `ShadowConfig::default()`.
 pub fn load_shadow_config() -> ShadowConfig {
     let candidates: Vec<std::path::PathBuf> = {
@@ -136,6 +105,9 @@ pub fn load_shadow_config() -> ShadowConfig {
             std::path::PathBuf::from("cortex-scout.json"),
             std::path::PathBuf::from("../cortex-scout.json"),
         ];
+        if let Some(home) = dirs::home_dir() {
+            v.push(home.join(".cortex").join("cortex-scout.json"));
+        }
         if let Ok(env_path) = std::env::var("CORTEX_SCOUT_CONFIG") {
             v.insert(0, std::path::PathBuf::from(env_path));
         }
@@ -144,30 +116,25 @@ pub fn load_shadow_config() -> ShadowConfig {
 
     for path in &candidates {
         match std::fs::read_to_string(path) {
-            Ok(contents) => {
-                match serde_json::from_str::<ShadowConfig>(&contents) {
-                    Ok(cfg) => {
-                        tracing::info!(
-                            "cortex-scout.json loaded from {}",
-                            path.display()
-                        );
-                        return cfg;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "cortex-scout.json parse error at {}: {} — using defaults",
-                            path.display(),
-                            e
-                        );
-                        return ShadowConfig::default();
-                    }
+            Ok(contents) => match serde_json::from_str::<ShadowConfig>(&contents) {
+                Ok(cfg) => {
+                    tracing::info!("cortex-scout.json loaded from {}", path.display());
+                    return cfg;
                 }
-            }
+                Err(e) => {
+                    tracing::warn!(
+                        "cortex-scout.json parse error at {}: {} — using defaults",
+                        path.display(),
+                        e
+                    );
+                    return ShadowConfig::default();
+                }
+            },
             Err(_) => continue, // file not found at this path — try next
         }
     }
 
-    // No config file found anywhere — silently use defaults (all env-var fallbacks will apply).
+    // No config file found anywhere — silently use defaults.
     ShadowConfig::default()
 }
 

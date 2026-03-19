@@ -19,8 +19,8 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("  DEEP_RESEARCH_USE_PROXY=1 (optional, route scraping through proxy)");
         eprintln!("  DEEP_RESEARCH_DEPTH=2 (optional)");
         eprintln!("  DEEP_RESEARCH_MAX_SOURCES=10 (optional)");
-        eprintln!("  OPENAI_API_KEY=... (optional, enables real LLM synthesis)");
-        eprintln!("  DEEP_RESEARCH_LLM_MODEL=gpt-4o-mini (optional)");
+        eprintln!("  Configure deep_research.llm_* fields in ~/.cortex/cortex-scout.json");
+        eprintln!("  (these are synchronized from Leader inference settings)");
         std::process::exit(2);
     }
 

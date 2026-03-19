@@ -203,11 +203,8 @@ then optionally follows links from those pages for deeper coverage. \
 Results are logged to research_history for later recall. \
 Use proxy: true to avoid IP rate-limiting during large research runs.\
 \n\
-🧠 LLM Synthesis: Automatically enabled when OPENAI_API_KEY is set. \
-For fully LOCAL / offline synthesis set OPENAI_BASE_URL to an OpenAI-compatible endpoint \
-(e.g. Ollama: http://localhost:11434/v1  |  LM Studio: http://localhost:1234/v1) \
-and set OPENAI_API_KEY=local (any non-empty value). \
-Set DEEP_RESEARCH_LLM_MODEL to choose the model (default: gpt-4o-mini). \
+🧠 LLM Synthesis: Uses centralized inference settings and agent rules cached in cortex-scout.json. \
+If that config is missing or incomplete, the tool fails fast with a clear error. \
 \
 On/Off: set DEEP_RESEARCH_ENABLED=0 to hide this tool from the catalog at runtime. \
 Strip from binary entirely: cargo build --no-default-features.",

@@ -60,7 +60,7 @@ base64  = "0.22"
 enigo   = "0.2"
 
 # Structured Data Engine (Phase 27)
-polars = { version = "0.46", default-features = false, features = [
+polars = { version = "0.53", default-features = false, features = [
     "lazy", "sql", "csv", "parquet",
     "dtype-full", "fmt",
 ] }

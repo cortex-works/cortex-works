@@ -228,13 +228,13 @@ fn scan_file(file_path: &str) -> Result<LazyFrame> {
     match ext.as_str() {
         "csv" | "tsv" => {
             let sep = if ext == "tsv" { b'\t' } else { b',' };
-            LazyCsvReader::new(file_path)
+            LazyCsvReader::new(PlRefPath::new(file_path))
                 .with_has_header(true)
                 .with_separator(sep)
                 .finish()
                 .map_err(|e| anyhow::anyhow!("CSV scan failed: {e}"))
         }
-        "parquet" => LazyFrame::scan_parquet(file_path, Default::default())
+        "parquet" => LazyFrame::scan_parquet(PlRefPath::new(file_path), Default::default())
             .map_err(|e| anyhow::anyhow!("Parquet scan failed: {e}")),
         "xlsx" | "xls" | "xlsm" | "ods" => {
             let df = read_excel_to_df(file_path)?;
@@ -292,7 +292,8 @@ fn read_excel_to_df(file_path: &str) -> Result<DataFrame> {
         .map(|(name, vals)| Column::new(name.as_str().into(), vals))
         .collect();
 
-    DataFrame::new(series).map_err(|e| anyhow::anyhow!("DataFrame construction failed: {e}"))
+    DataFrame::new_infer_height(series)
+        .map_err(|e| anyhow::anyhow!("DataFrame construction failed: {e}"))
 }
 
 // ── Markdown formatter ─────────────────────────────────────────────────────────

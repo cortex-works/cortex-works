@@ -270,21 +270,23 @@ async fn llm_synthesize_report_openai(
 ) -> Result<Option<String>> {
     let dr_cfg = &state.shadow_config.deep_research;
 
-    // Guard: synthesis can be disabled via config or legacy env var.
+    // Guard: synthesis can be disabled via config.
     if !dr_cfg.resolve_synthesis_enabled() {
         return Ok(None);
     }
 
-    // API key: cortex-scout.json → OPENAI_API_KEY env var → skip synthesis.
-    // Empty string is valid for key-less local endpoints (Ollama / LM Studio).
-    let api_key = match dr_cfg.resolve_api_key() {
-        Some(k) => k,
-        None => return Ok(None), // no key configured anywhere — skip synthesis
-    };
+    // Inference settings are sourced from the central cache in cortex-scout.json.
+    // Empty API key is valid for key-less local endpoints.
+    let api_key = dr_cfg
+        .resolve_api_key()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    // LLM endpoint + model: cortex-scout.json → env vars → hardcoded defaults.
-    let base_url = dr_cfg.resolve_base_url();
-    let model = dr_cfg.resolve_model();
+    let base_url = dr_cfg
+        .resolve_base_url()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let model = dr_cfg
+        .resolve_model()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let max_sources = dr_cfg.resolve_max_sources();
     let max_chars_per_source = dr_cfg.resolve_max_chars_per_source();
@@ -316,14 +318,18 @@ async fn llm_synthesize_report_openai(
     }
 
     let base_system_prompt = "You are a data-synthesis core operating for an AI agent. Your goal is maximum information density. Extract concrete facts, metrics, architectures, and code/tool names. STRICT RULE: NO introductions, NO conclusions, NO conversational filler. Use strict Markdown formats (bullet points, tables, code blocks).";
-    let system_prompt = state
+    let agent_rules = state
         .shadow_config
         .agent_rules
         .as_deref()
         .map(str::trim)
         .filter(|rules| !rules.is_empty())
-        .map(|rules| format!("{base_system_prompt}\n\nGlobal Agent Rules:\n{rules}"))
-        .unwrap_or_else(|| base_system_prompt.to_string());
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Missing agent_rules in cortex-scout.json (synchronized bootstrap payload is required)"
+            )
+        })?;
+    let system_prompt = format!("{base_system_prompt}\n\nGlobal Agent Rules:\n{agent_rules}");
     let user_prompt = format!(
         "Synthesize a dense technical fact-sheet from these sources based on the query: {}.\nIgnore marketing fluff. Output only: key facts, metrics, architecture names, tool names, code references, known limitations.\n\nSources:\n{}",
         query, packed_sources
@@ -674,25 +680,15 @@ pub async fn deep_research(
         match llm_synthesize_report_openai(&state, &query, &all_findings).await {
             Ok(Some(report)) => (Some(report), Some("openai_chat_completions".to_string())),
             Ok(None) => {
-                if state
-                    .shadow_config
-                    .deep_research
-                    .resolve_api_key()
-                    .is_none()
-                {
-                    warnings.push("synthesis_disabled_no_api_key".to_string());
-                }
                 (
                     synthesize_technical_report(&query, &all_findings),
                     Some("heuristic_v1".to_string()),
                 )
             }
             Err(e) => {
-                warnings.push(format!("synthesis_failed:{}", e));
-                (
-                    synthesize_technical_report(&query, &all_findings),
-                    Some("heuristic_v1_fallback".to_string()),
-                )
+                return Err(anyhow::anyhow!(
+                    "deep research synthesis failed; validate central inference settings in cortex-scout.json: {e}"
+                ));
             }
         };
 
@@ -709,8 +705,20 @@ pub async fn deep_research(
 
     let (synthesis_model, synthesis_endpoint) = if llm_succeeded {
         (
-            Some(state.shadow_config.deep_research.resolve_model()),
-            Some(state.shadow_config.deep_research.resolve_base_url()),
+            Some(
+                state
+                    .shadow_config
+                    .deep_research
+                    .resolve_model()
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+            ),
+            Some(
+                state
+                    .shadow_config
+                    .deep_research
+                    .resolve_base_url()
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+            ),
         )
     } else {
         (None, None)

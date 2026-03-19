@@ -11,10 +11,7 @@
 //! ## Auth
 //!
 //! Set `CORTEX_FLEET_SECRET` to the same pre-shared key as the hub.
-//! `CORTEX_REMOTE_AUTH_TOKEN` is retained as a legacy fallback so existing
-//! deployments keep working while migrating to the new variable name.
-//! If neither variable is set the connection proceeds without a credential;
-//! the hub will either accept it (insecure mode) or reject it with 401.
+//! Startup fails fast when the variable is missing or empty.
 //!
 //! ## Message framing
 //!
@@ -44,35 +41,14 @@ const TELEMETRY_INTERVAL: Duration = Duration::from_secs(15);
 // ── Token resolution ──────────────────────────────────────────────────────────
 
 /// Returns the bearer token for outbound authentication.
-///
-/// Priority:
-///   1. `CORTEX_FLEET_SECRET`       — new unified PSK variable
-///   2. `CORTEX_REMOTE_AUTH_TOKEN`  — legacy fallback
-///
-/// Returns an empty string when neither is set; the hub will either accept
-/// the connection (insecure mode) or reject it with 401 + reconnect.
-fn auth_token() -> String {
-    // New canonical variable.
-    if let Ok(s) = std::env::var("CORTEX_FLEET_SECRET") {
-        if !s.trim().is_empty() {
-            return s.trim().to_string();
-        }
+fn auth_token() -> Result<String> {
+    let token = std::env::var("CORTEX_FLEET_SECRET")
+        .map_err(|_| anyhow::anyhow!("CORTEX_FLEET_SECRET is required for reverse-tunnel mode"))?;
+    let token = token.trim();
+    if token.is_empty() {
+        anyhow::bail!("CORTEX_FLEET_SECRET is set but empty; provide a non-empty PSK");
     }
-    // Legacy fallback.
-    if let Ok(s) = std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
-        if !s.trim().is_empty() {
-            tracing::warn!(
-                "CORTEX_REMOTE_AUTH_TOKEN is set but CORTEX_FLEET_SECRET is not; \
-                 consider migrating to CORTEX_FLEET_SECRET for Phase 33 Zero-Trust auth."
-            );
-            return s.trim().to_string();
-        }
-    }
-    tracing::warn!(
-        "Neither CORTEX_FLEET_SECRET nor CORTEX_REMOTE_AUTH_TOKEN is set; \
-         the Fleet Commander may reject the connection (401) if it has a PSK configured."
-    );
-    String::new()
+    Ok(token.to_string())
 }
 
 // ── Single-session logic ──────────────────────────────────────────────────────
@@ -372,7 +348,7 @@ async fn request_fleet_config(
 /// This function only returns if the process is killed; it is designed to be
 /// the sole task running when the agent is started with `--connect`.
 pub async fn run(url: &str) -> anyhow::Result<()> {
-    let token = auth_token();
+    let token = auth_token()?;
 
     loop {
         tracing::info!(url, "dialing Fleet Commander (reverse WS tunnel)");

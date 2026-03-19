@@ -8,11 +8,10 @@
 //!
 //! 1. **Project-local** — `.cortex_llm_config.json` in `std::env::current_dir()`
 //! 2. **Global home**   — `~/.cortex/llm_config.json`
-//! 3. **Env-var legacy** — `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `DEEP_RESEARCH_LLM_MODEL`
-//! 4. **Hardcoded defaults** — `https://api.openai.com/v1`, `gpt-4o-mini`, no key
+//! 3. **Static defaults** — `https://api.openai.com/v1`, `gpt-4o-mini`, no key
 //!
-//! The first file that exists and parses successfully wins.  Neither file is
-//! required — if neither exists the env-var / hardcoded fallbacks are used.
+//! The first file that exists and parses successfully wins. If neither file
+//! exists, static defaults are used.
 //!
 //! ## File format (same schema for both locations)
 //!
@@ -26,7 +25,7 @@
 //!     "primary": {
 //!       "base_url": "https://api.openai.com/v1",
 //!       "model":    "gpt-4o-mini",
-//!       "api_key_env": "OPENAI_API_KEY"
+//!       "api_key_env": "IGNORED_IN_PHASE72"
 //!     },
 //!     "local": {
 //!       "base_url": "http://127.0.0.1:8081/v1",
@@ -37,9 +36,8 @@
 //! }
 //! ```
 //!
-//! `api_key_env` is the **name** of the environment variable that holds the
-//! API key — raw secrets are never written into the JSON file.  Set it to
-//! `""` for key-less local endpoints (Ollama / LM Studio).
+//! `api_key_env` is ignored in Phase 72. Credentials are expected from the
+//! centralized inference cache (`cortex-scout.json`).
 
 use std::collections::HashMap;
 
@@ -125,8 +123,8 @@ pub struct ResolvedProfile {
 
 /// Load `~/.cortex/llm_config.json` and return the resolved active profile.
 ///
-/// Missing file, parse errors, and missing active-profile entries all fall
-/// through to the legacy env-var chain so existing setups are never broken.
+/// Missing file, parse errors, and missing active-profile entries fall through
+/// to static defaults.
 pub fn load_config() -> ResolvedProfile {
     load_profile(None)
 }
@@ -146,16 +144,15 @@ pub fn load_profile(profile_name: Option<&str>) -> ResolvedProfile {
         }
 
         if name == "local" {
-            return legacy_local_resolved();
+            return static_local_resolved();
         }
     }
 
     if profile_name == Some("local") {
-        return legacy_local_resolved();
+        return static_local_resolved();
     }
 
-    // All fallback paths: read legacy env vars.
-    legacy_resolved()
+    static_resolved()
 }
 
 /// Load proxy middleware settings from the same cascade config.
@@ -206,37 +203,34 @@ fn parse_config_file(path: &std::path::Path) -> Option<LlmConfig> {
     }
 }
 
-/// Resolve a profile struct to concrete values, reading `api_key_env` from the
-/// environment and falling back to legacy env vars for any missing fields.
+/// Resolve a profile struct to concrete values with static defaults.
 fn resolve_profile(p: &LlmProfile) -> ResolvedProfile {
     let base_url = p
         .base_url
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.to_string())
-        .unwrap_or_else(legacy_base_url);
+        .unwrap_or_else(static_base_url);
 
     let model = p
         .model
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.to_string())
-        .unwrap_or_else(legacy_model);
+        .unwrap_or_else(static_model);
 
-    // `api_key_env` is the **name** of the env var.  An explicit empty string
-    // means "key-less endpoint" → Some("").  Absent field → try legacy var.
+    // `api_key_env` is ignored in Phase 72. Keep key-less semantics when
+    // explicitly empty for compatibility.
     let api_key = match &p.api_key_env {
         Some(env_name) => {
             if env_name.trim().is_empty() {
                 // Explicit key-less endpoint.
                 Some(String::new())
             } else {
-                std::env::var(env_name.trim())
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
+                None
             }
         }
-        None => legacy_api_key(),
+        None => None,
     };
 
     ResolvedProfile {
@@ -246,46 +240,31 @@ fn resolve_profile(p: &LlmProfile) -> ResolvedProfile {
     }
 }
 
-/// Build a `ResolvedProfile` entirely from legacy env vars and hardcoded defaults.
-fn legacy_resolved() -> ResolvedProfile {
+/// Build a `ResolvedProfile` from static defaults.
+fn static_resolved() -> ResolvedProfile {
     ResolvedProfile {
-        base_url: legacy_base_url(),
-        model: legacy_model(),
-        api_key: legacy_api_key(),
+        base_url: static_base_url(),
+        model: static_model(),
+        api_key: None,
     }
 }
 
-fn legacy_local_resolved() -> ResolvedProfile {
+fn static_local_resolved() -> ResolvedProfile {
     ResolvedProfile {
-        base_url: legacy_local_base_url(),
-        model: legacy_model(),
-        api_key: legacy_api_key(),
+        base_url: static_local_base_url(),
+        model: static_model(),
+        api_key: None,
     }
 }
 
-fn legacy_base_url() -> String {
-    std::env::var("OPENAI_BASE_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+fn static_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
 }
 
-fn legacy_local_base_url() -> String {
-    std::env::var("CORTEX_LOCAL_BASE_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:8081/v1".to_string())
+fn static_local_base_url() -> String {
+    "http://127.0.0.1:8081/v1".to_string()
 }
 
-fn legacy_model() -> String {
-    std::env::var("DEEP_RESEARCH_LLM_MODEL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "gpt-4o-mini".to_string())
-}
-
-fn legacy_api_key() -> Option<String> {
-    std::env::var("OPENAI_API_KEY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+fn static_model() -> String {
+    "gpt-4o-mini".to_string()
 }

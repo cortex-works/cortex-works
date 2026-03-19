@@ -13,9 +13,8 @@
 //! ## Authentication
 //!
 //! All routes **except `/health`** require an `Authorization: Bearer <token>`
-//! header.  The expected token is read from `CORTEX_REMOTE_AUTH_TOKEN`; if the
-//! variable is unset a cryptographically random token is generated on startup
-//! and printed to stdout.
+//! header. The expected token is read from `CORTEX_FLEET_SECRET`.
+//! Startup fails fast when this variable is missing or empty.
 //!
 //! ## JSON-RPC methods handled
 //!
@@ -49,39 +48,22 @@ use crate::tools;
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
-/// Resolves the auth token: reads `CORTEX_REMOTE_AUTH_TOKEN` or generates one.
-fn resolve_auth_token() -> String {
-    match std::env::var("CORTEX_REMOTE_AUTH_TOKEN") {
-        Ok(t) if !t.is_empty() => {
-            tracing::info!("Using auth token from CORTEX_REMOTE_AUTH_TOKEN env var");
-            t
-        }
-        _ => {
-            // Two random v4 UUIDs concatenated → 64 hex chars of OS CSPRNG entropy.
-            let token = format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            );
-            println!();
-            println!("╔══════════════════════════════════════════════════════════════════╗");
-            println!("║   cortex-remote: CORTEX_REMOTE_AUTH_TOKEN is not set             ║");
-            println!("║   Auto-generated one-time token (copy before restarting):        ║");
-            println!("║                                                                  ║");
-            println!("║   {token}   ║");
-            println!("║                                                                  ║");
-            println!("║   To persist: export CORTEX_REMOTE_AUTH_TOKEN=<token above>      ║");
-            println!("╚══════════════════════════════════════════════════════════════════╝");
-            println!();
-            token
-        }
+/// Resolves the auth token from `CORTEX_FLEET_SECRET`.
+fn resolve_auth_token() -> Result<String> {
+    let token = std::env::var("CORTEX_FLEET_SECRET")
+        .map_err(|_| anyhow::anyhow!("CORTEX_FLEET_SECRET is required for passive server mode"))?;
+    let token = token.trim();
+    if token.is_empty() {
+        anyhow::bail!("CORTEX_FLEET_SECRET is set but empty; provide a non-empty PSK");
     }
+    tracing::info!("Using auth token from CORTEX_FLEET_SECRET env var");
+    Ok(token.to_string())
 }
 
 /// Builds and runs the Axum SSE server (passive listen mode).
 /// `addr` should be a `"host:port"` string, e.g. `"0.0.0.0:47475"`.
 pub async fn run_passive_server(addr: &str) -> Result<()> {
-    let auth_token = resolve_auth_token();
+    let auth_token = resolve_auth_token()?;
 
     // Capture the token for the middleware closure.
     let token_cap = auth_token.clone();

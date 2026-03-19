@@ -23,7 +23,7 @@
 //!     "primary": {
 //!       "base_url":    "https://api.openai.com/v1",
 //!       "model":       "gpt-4o-mini",
-//!       "api_key_env": "OPENAI_API_KEY"
+//!       "api_key_env": "IGNORED_IN_PHASE72"
 //!     },
 //!     "local": {
 //!       "base_url":    "http://127.0.0.1:8080/v1",
@@ -33,11 +33,8 @@
 //!   }
 //! }
 //! ```
-//! Set `api_key_env` to the **name** of an env var holding the key.
-//! Empty string = key-less endpoint (LM Studio or other OpenAI-compatible endpoint).\n//!
-//! Graceful fallback: if the file does not exist, the legacy
-//! `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `DEEP_RESEARCH_LLM_MODEL`
-//! env vars are used so existing setups are never broken.
+//! `api_key_env` is ignored in Phase 72. Credentials are expected from
+//! centralized inference settings.
 
 // All symbols here are infrastructure for caller use — suppress Rust's
 // dead-code lints for items not yet wired into the hot path.
@@ -83,7 +80,7 @@ pub fn load_profile(profile_name: Option<&str>) -> ResolvedProfile {
             }
         }
     }
-    legacy_resolved()
+    static_resolved()
 }
 
 fn read_file() -> Option<LlmConfig> {
@@ -104,32 +101,25 @@ fn read_file() -> Option<LlmConfig> {
 
 fn resolve_profile(p: &LlmProfile) -> ResolvedProfile {
     let base_url = p.base_url.as_deref().filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string()).unwrap_or_else(|| legacy_base_url());
+        .map(|s| s.to_string()).unwrap_or_else(static_base_url);
     let model = p.model.as_deref().filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string()).unwrap_or_else(legacy_model);
+        .map(|s| s.to_string()).unwrap_or_else(static_model);
     let api_key = match &p.api_key_env {
-        Some(env_name) if !env_name.trim().is_empty() =>
-            std::env::var(env_name.trim()).ok().filter(|v| !v.trim().is_empty()),
+        Some(env_name) if !env_name.trim().is_empty() => None,
         Some(_) => Some(String::new()),
-        None => legacy_api_key(),
+        None => None,
     };
     ResolvedProfile { base_url, model, api_key }
 }
 
-fn legacy_resolved() -> ResolvedProfile {
-    ResolvedProfile { base_url: legacy_base_url(), model: legacy_model(), api_key: legacy_api_key() }
+fn static_resolved() -> ResolvedProfile {
+    ResolvedProfile { base_url: static_base_url(), model: static_model(), api_key: None }
 }
 
-fn legacy_base_url() -> String {
-    std::env::var("OPENAI_BASE_URL").ok().filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+fn static_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
 }
 
-fn legacy_model() -> String {
-    std::env::var("DEEP_RESEARCH_LLM_MODEL").ok().filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "gpt-4o-mini".to_string())
-}
-
-fn legacy_api_key() -> Option<String> {
-    std::env::var("OPENAI_API_KEY").ok().filter(|v| !v.trim().is_empty())
+fn static_model() -> String {
+    "gpt-4o-mini".to_string()
 }

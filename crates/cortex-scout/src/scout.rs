@@ -212,7 +212,7 @@ pub fn tools() -> Vec<Value> {
         // ── 7. cortex_scout_deep_research ────────────────────────────────────
         json!({
             "name": "cortex_scout_deep_research",
-            "description": "Multi-hop search+scrape+summarize pipeline (depth 1-3). LLM synthesis enabled when OPENAI_API_KEY is set (set =local for Ollama/LM Studio).",
+            "description": "Multi-hop search+scrape+summarize pipeline (depth 1-3). LLM synthesis uses centralized inference settings cached in cortex-scout.json.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
