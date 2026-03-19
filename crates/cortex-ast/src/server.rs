@@ -92,6 +92,40 @@ fn extract_path_from_uri(uri: &str) -> Option<PathBuf> {
     }
 }
 
+fn target_hint_from_params(params: &serde_json::Value) -> Option<&str> {
+    params
+        .get("target_dir")
+        .or_else(|| params.get("path"))
+        .or_else(|| params.get("target"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn find_project_root_from_hint(hint: &str) -> Option<PathBuf> {
+    let hint_path = PathBuf::from(hint);
+    let abs = if hint_path.is_absolute() {
+        hint_path
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(hint_path)
+    };
+
+    let mut current = abs;
+    while let Some(parent) = current.parent() {
+        if parent.join(".git").exists()
+            || parent.join("Cargo.toml").exists()
+            || parent.join("package.json").exists()
+        {
+            return Some(parent.to_path_buf());
+        }
+        current = parent.to_path_buf();
+    }
+
+    None
+}
+
 impl ServerState {
     #[allow(dead_code)]
     pub(crate) fn primary_root(&self) -> Option<&PathBuf> {
@@ -170,14 +204,35 @@ impl ServerState {
             return Ok(pb);
         }
 
-        // ── Step 2: Cached root (from MCP `initialize` or prior successful call)
+        // ── Step 2: Absolute path hint outside cached workspace roots ────────
+        // Allow per-call operation on external sandboxes without hijacking the
+        // session's primary workspace root. This keeps checkpoint storage and
+        // other repo-scoped data aligned with the hinted project.
+        if let Some(hint) = target_hint_from_params(params) {
+            let hint_path = PathBuf::from(hint);
+            let has_viable_cached_root = self
+                .workspace_roots
+                .iter()
+                .any(|root| !is_dead_root(root) && hint_path.starts_with(root));
+            if hint_path.is_absolute()
+                && !has_viable_cached_root
+            {
+                if let Some(found) = find_project_root_from_hint(hint) {
+                    return Ok(found);
+                }
+            }
+        }
+
+        // ── Step 3: Cached root (from MCP `initialize` or prior successful call)
         // This covers: --root CLI flag, CORTEXAST_ROOT, any IDE env var captured
         // at startup, and the MCP initialize protocol root (authoritative).
         if let Some(root) = self.workspace_roots.first() {
-            return Ok(root.clone());
+            if !is_dead_root(root) {
+                return Ok(root.clone());
+            }
         }
 
-        // ── Step 3: Cross-IDE environment variable cascade ────────────────────
+        // ── Step 4: Cross-IDE environment variable cascade ────────────────────
         // Reached only when self.repo_root wasn't set at startup (e.g. the IDE
         // didn't export env vars into the MCP subprocess, AND no initialize was
         // received yet). Belt-and-suspenders: check the vars directly here too.
@@ -213,46 +268,23 @@ impl ServerState {
             return Ok(pb);
         }
 
-        // ── Step 4: Find-up heuristic on the tool's path hint ─────────────────
+        // ── Step 5: Find-up heuristic on the tool's path hint ─────────────────
         // Walk the hint's ancestor chain looking for a project root marker
         // (.git, Cargo.toml, package.json). This recovers cleanly even when the
         // hint is relative, as long as we can anchor it to an absolute base.
-        let target_hint = params
-            .get("target_dir")
-            .or_else(|| params.get("path"))
-            .or_else(|| params.get("target"))
-            .and_then(|v| v.as_str());
-
-        if let Some(hint) = target_hint {
-            let hint_path = PathBuf::from(hint);
-            let abs = if hint_path.is_absolute() {
-                hint_path
-            } else {
-                std::env::current_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-                    .join(hint_path)
-            };
-            let mut current = abs;
-            while let Some(parent) = current.parent() {
-                if parent.join(".git").exists()
-                    || parent.join("Cargo.toml").exists()
-                    || parent.join("package.json").exists()
-                {
-                    let found = parent.to_path_buf();
-                    self.workspace_roots = vec![found.clone()];
-                    self.workspace_root_names =
-                        vec![crate::workspace::default_workspace_alias(&found)];
-                    crate::workspace::set_workspace_root_aliases(
-                        &self.workspace_roots,
-                        &self.workspace_root_names,
-                    );
-                    return Ok(found);
-                }
-                current = parent.to_path_buf();
+        if let Some(hint) = target_hint_from_params(params) {
+            if let Some(found) = find_project_root_from_hint(hint) {
+                self.workspace_roots = vec![found.clone()];
+                self.workspace_root_names = vec![crate::workspace::default_workspace_alias(&found)];
+                crate::workspace::set_workspace_root_aliases(
+                    &self.workspace_roots,
+                    &self.workspace_root_names,
+                );
+                return Ok(found);
             }
         }
 
-        // ── Step 5: CRITICAL safeguard — last resort is cwd ──────────────────
+        // ── Step 6: CRITICAL safeguard — last resort is cwd ──────────────────
         let fallback = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         if is_dead_root(&fallback) {
             return Err(format!(

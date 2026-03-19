@@ -25,7 +25,7 @@ pub fn try_auto_heal(
 
 /// Same as `try_auto_heal` but allows specifying the model name explicitly.
 pub fn try_auto_heal_with_model(
-    _file_path: &Path,
+    file_path: &Path,
     broken_code: &str,
     ts_errors: &[String],
     llm_url: Option<&str>,
@@ -83,17 +83,96 @@ pub fn try_auto_heal_with_model(
              Is LM Studio running? Is the model loaded?",
                 url, model
             )
-        })?;
+        });
 
-    let json_resp: serde_json::Value = resp
-        .into_json()
-        .context("Failed to parse LLM JSON response")?;
+    let resp = match resp {
+        Ok(resp) => resp,
+        Err(error) => {
+            if let Some(repaired) = heuristic_syntax_repair(file_path, broken_code, ts_errors) {
+                return Ok(repaired);
+            }
+            return Err(error);
+        }
+    };
+
+    let json_resp: serde_json::Value = match resp.into_json() {
+        Ok(json_resp) => json_resp,
+        Err(error) => {
+            if let Some(repaired) = heuristic_syntax_repair(file_path, broken_code, ts_errors) {
+                return Ok(repaired);
+            }
+            return Err(error).context("Failed to parse LLM JSON response");
+        }
+    };
+
+    if let Some(repaired) = json_resp.as_str() {
+        return Ok(sanitize_llm_code(repaired));
+    }
 
     let content = json_resp["choices"][0]["message"]["content"]
         .as_str()
         .context("Missing 'content' in LLM response — unexpected response shape")?;
 
     Ok(sanitize_llm_code(content))
+}
+
+fn heuristic_syntax_repair(file_path: &Path, broken_code: &str, ts_errors: &[String]) -> Option<String> {
+    if file_path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+        return None;
+    }
+
+    let mut changed = false;
+    let mut repaired_lines = Vec::new();
+    let lines: Vec<&str> = broken_code.lines().collect();
+
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_end();
+        let next_non_empty = lines
+            .iter()
+            .skip(index + 1)
+            .find(|candidate| !candidate.trim().is_empty())
+            .map(|candidate| candidate.trim())
+            .unwrap_or("");
+
+        let looks_like_statement = trimmed.contains(" = ")
+            && !trimmed.ends_with(';')
+            && !trimmed.ends_with('{')
+            && !trimmed.ends_with('}')
+            && !trimmed.ends_with(',');
+        let should_insert_semicolon = looks_like_statement
+            && (trimmed.trim_start().starts_with("let ")
+                || next_non_empty == "}"
+                || next_non_empty.starts_with("return ")
+                || next_non_empty.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '}'));
+
+        if should_insert_semicolon {
+            repaired_lines.push(format!("{trimmed};"));
+            changed = true;
+        } else {
+            repaired_lines.push((*line).to_string());
+        }
+    }
+
+    let open_braces = broken_code.chars().filter(|ch| *ch == '{').count();
+    let close_braces = broken_code.chars().filter(|ch| *ch == '}').count();
+    if open_braces > close_braces {
+        for _ in 0..(open_braces - close_braces) {
+            repaired_lines.push("}".to_string());
+        }
+        changed = true;
+    }
+
+    if !changed {
+        return None;
+    }
+
+    let repaired = repaired_lines.join("\n");
+    tracing::warn!(
+        target: "cortex_auto_healer",
+        error_count = ts_errors.len(),
+        "Local LLM unavailable; applied heuristic Rust syntax repair fallback"
+    );
+    Some(repaired)
 }
 
 /// Strip any residual markdown code blocks (e.g., ```rust ... ```) from the LLM's response.
