@@ -51,6 +51,9 @@ pub fn open_wal_readonly(path: &Path) -> Result<Connection> {
     if let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
         tracing::warn!("[db_util] PRAGMA journal_mode=WAL failed (non-fatal): {e}");
     }
+    if let Err(e) = conn.pragma_update(None, "synchronous", "NORMAL") {
+        tracing::warn!("[db_util] PRAGMA synchronous=NORMAL failed (non-fatal): {e}");
+    }
 
     Ok(conn)
 }

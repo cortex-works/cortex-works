@@ -344,17 +344,54 @@ struct FleetState {
 
 /// Resolve the server-side PSK from `CORTEX_FLEET_SECRET`.
 fn resolve_fleet_secret() -> Result<String> {
-    let secret = std::env::var("CORTEX_FLEET_SECRET")
-        .map_err(|_| anyhow::anyhow!("CORTEX_FLEET_SECRET is required for Fleet startup"))?;
-    let secret = secret.trim();
-    if secret.is_empty() {
-        anyhow::bail!("CORTEX_FLEET_SECRET is set but empty; provide a non-empty PSK");
+    if let Ok(secret) = std::env::var("CORTEX_FLEET_SECRET") {
+        let secret = secret.trim();
+        if secret.is_empty() {
+            anyhow::bail!("CORTEX_FLEET_SECRET is set but empty; provide a non-empty PSK");
+        }
+        tracing::info!(
+            target: "cortex_fleet",
+            "Fleet PSK loaded from CORTEX_FLEET_SECRET — Zero-Trust mode active"
+        );
+        return Ok(secret.to_string());
     }
+
+    let secret_path = dirs::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("Could not resolve home directory for fleet secret"))?
+        .join(".cortex")
+        .join("fleet_secret");
+
+    if let Ok(raw) = std::fs::read_to_string(&secret_path) {
+        let secret = raw.trim();
+        if !secret.is_empty() {
+            tracing::warn!(
+                target: "cortex_fleet",
+                path = %secret_path.display(),
+                "CORTEX_FLEET_SECRET not set; using persisted ~/.cortex/fleet_secret"
+            );
+            return Ok(secret.to_string());
+        }
+    }
+
+    if let Some(parent) = secret_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let generated = uuid::Uuid::new_v4().simple().to_string();
+    std::fs::write(&secret_path, format!("{generated}\n"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600));
+    }
+
     tracing::info!(
         target: "cortex_fleet",
-        "Fleet PSK loaded from CORTEX_FLEET_SECRET — Zero-Trust mode active"
+        path = %secret_path.display(),
+        "CORTEX_FLEET_SECRET not set; generated ~/.cortex/fleet_secret for Fleet startup"
     );
-    Ok(secret.to_string())
+    Ok(generated)
 }
 
 fn artifacts_root() -> Result<std::path::PathBuf> {

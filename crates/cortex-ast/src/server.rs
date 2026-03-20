@@ -1582,7 +1582,14 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                     "heavy_artifacts": heavy_artifacts
                 });
 
-                match ureq::post("http://127.0.0.1:14333/api/remember").send_json(payload) {
+                let remember_base = std::env::var("CORTEX_SYNC_BASE_URL")
+                    .ok()
+                    .map(|v| v.trim().trim_end_matches('/').to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "http://127.0.0.1:47474".to_string());
+                let remember_url = format!("{remember_base}/api/remember");
+
+                match ureq::post(&remember_url).send_json(payload) {
                     Ok(_) => ok(
                         "Memory successfully vectorized and committed to the global ledger."
                             .to_string(),
@@ -1591,7 +1598,7 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                     // has already completed its task; failing here would cause
                     // confusing error noise. Return a warning so the agent knows
                     // memory was not persisted, but the task outcome is unaffected.
-                    Err(_) => ok("[WARNING] CortexSync background daemon is offline. \
+                    Err(_) => ok("[WARNING] CortexSync background daemon is offline or unreachable at /api/remember. \
                          Memory could not be saved to the vector ledger, \
                          but your task is complete."
                         .to_string()),

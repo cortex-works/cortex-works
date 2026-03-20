@@ -227,9 +227,12 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
                     // Phase 34: initialize the distributed cron scheduler so
                     // that schedule_task registrations can be dispatched.
                     fleet::init_scheduler();
-                    if let Err(e) = fleet::run_fleet_server().await {
-                        tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
-                    }
+                    tokio::spawn(async {
+                        if let Err(e) = fleet::run_fleet_server().await {
+                            tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
+                        }
+                    });
+                    std::future::pending::<()>().await;
                 });
         })
         .expect("failed to spawn cortex-fleet thread");

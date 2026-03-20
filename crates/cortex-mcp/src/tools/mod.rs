@@ -21,6 +21,7 @@ pub mod swarm;
 
 mod compressor;
 mod db_rules;
+mod llm;
 mod responder;
 
 use std::collections::HashMap;
@@ -846,18 +847,40 @@ fn dispatch_lsp_manager(ast_state: &mut ServerState, args: &Value) -> Result<Str
 
     let roots = ast_state.workspace_roots().to_vec();
     let names = ast_state.workspace_root_names().to_vec();
+    let file = args
+        .get("file")
+        .or_else(|| args.get("file_path"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let character = args.get("character").or_else(|| args.get("col")).cloned();
     match action {
         "hover" => {
-            if args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+            let file = file.ok_or_else(|| {
+                "Error: Action 'hover' requires 'file_path', 'line', and 'col'.".to_string()
+            })?;
+            let mut remapped = args.clone();
+            remapped["file"] = Value::String(file.to_string());
+            if let Some(character) = character.clone() {
+                remapped["character"] = character;
+            }
+            if remapped.get("character").is_none() {
                 return Err("Error: Action 'hover' requires 'file_path', 'line', and 'col'.".to_string());
             }
-            cortex_act::act::dispatch::execute_single("cortex_lsp_hover", args, &roots, &names)
+            cortex_act::act::dispatch::execute_single("cortex_lsp_hover", &remapped, &roots, &names)
         }
         "goto_def" => {
-            if args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+            let file = file.ok_or_else(|| {
+                "Error: Action 'goto_def' requires 'file_path', 'line', and 'col'.".to_string()
+            })?;
+            let mut remapped = args.clone();
+            remapped["file"] = Value::String(file.to_string());
+            if let Some(character) = character {
+                remapped["character"] = character;
+            }
+            if remapped.get("character").is_none() {
                 return Err("Error: Action 'goto_def' requires 'file_path', 'line', and 'col'.".to_string());
             }
-            cortex_act::act::dispatch::execute_single("cortex_lsp_goto_def", args, &roots, &names)
+            cortex_act::act::dispatch::execute_single("cortex_lsp_goto_def", &remapped, &roots, &names)
         }
         "install_parser" => {
             let lang = args
