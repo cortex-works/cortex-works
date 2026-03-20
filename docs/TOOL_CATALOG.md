@@ -1,6 +1,6 @@
 # Cortex-Works Tool Catalog
 
-> **Total exposed tools: 38** (as of Phase 74 — verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
+> **Total exposed tools: 39** (as of Phase 79 — verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
 >
 > Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action. Phase 74 reduced from 49 → 38 by collapsing 5 clusters into mega-routers with per-action param docs.
 
@@ -87,6 +87,7 @@
 
 | Tool | Description |
 |------|-------------|
+| `cortex_fleet_wakeup` | Zero-knowledge remote bootstrap. Uses Fleet Vault profile data (IP/user/auth/secret) stored in SQLite to start `cortex-remote` over SSH without exposing credentials in LLM prompts. |
 | `cortex_fleet_network_map` | Real-time topology and telemetry of the entire Cortex Fleet. Run before fleet broadcasts or wormhole transfers. |
 | `cortex_fleet_list_nodes` | List all connected remote nodes (hostname, OS, CPU arch). Use before `cortex_fleet_executor`. |
 | `cortex_fleet_executor` | **[Router]** Core fleet execution. Modes: `single`, `batch`, `broadcast`, `pipeline`. |
@@ -95,6 +96,8 @@
 | `cortex_fleet_schedule_task` | Schedule a recurring cron task on a remote fleet node. Standard 5-field Unix cron syntax. Returns `job_id`. |
 | `cortex_fleet_list_schedules` | List all active scheduled cron jobs (id, expression, target node, tool, args). |
 | `cortex_fleet_cancel_schedule` | Cancel a scheduled cron job by `job_id`. Use `cortex_fleet_list_schedules` to find the id. |
+
+Zero-Knowledge policy: for node bootstrap/deploy, use `cortex_fleet_wakeup` instead of issuing raw `ssh`/`sshpass` commands with plaintext credentials in prompts.
 
 ---
 

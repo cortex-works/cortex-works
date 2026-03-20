@@ -805,11 +805,41 @@ fn maybe_log_invalid_bearer_warning() {
     }
 }
 
+fn sync_fleet_profile_state(
+    hostname: &str,
+    is_online: bool,
+    specs: Option<serde_json::Value>,
+) {
+    if let Err(error) = cortex_sync::db_util::set_fleet_profile_online_state(hostname, is_online, specs)
+    {
+        tracing::warn!(
+            target: "cortex_fleet",
+            hostname,
+            is_online,
+            error = %error,
+            "failed to sync Fleet Vault profile state"
+        );
+    }
+}
+
 // ── Per-node socket driver ────────────────────────────────────────────────────
 
 /// Registers the node, drives its WebSocket, then deregisters on disconnect.
 async fn handle_node(socket: WebSocket, hostname: String, os: String, arch: String) {
     let (tx, rx) = mpsc::channel::<String>(64);
+
+    let initial_specs = serde_json::json!({
+        "hostname": hostname.clone(),
+        "os": os.clone(),
+        "arch": arch.clone(),
+        "status": "online",
+        "connected_at_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64,
+    });
+    sync_fleet_profile_state(&hostname, true, Some(initial_specs));
 
     NODE_REGISTRY.insert(
         hostname.clone(),
@@ -836,6 +866,20 @@ async fn handle_node(socket: WebSocket, hostname: String, os: String, arch: Stri
     // Remove the registry entry only if it still belongs to this connection.
     // A rapid reconnect may have already overwritten it with a new entry.
     NODE_REGISTRY.remove(&hostname);
+
+    sync_fleet_profile_state(
+        &hostname,
+        false,
+        Some(serde_json::json!({
+            "hostname": hostname.clone(),
+            "status": "offline",
+            "disconnected_at_ms": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64,
+        })),
+    );
 
     tracing::info!(
         hostname,
@@ -952,6 +996,20 @@ async fn handle_node_rpc_request(
                     if let Some(mut node) = NODE_REGISTRY.get_mut(hostname) {
                         node.last_seen = Instant::now();
                         node.telemetry = telemetry;
+
+                        let specs = serde_json::json!({
+                            "hostname": node.hostname.clone(),
+                            "os": node.os.clone(),
+                            "arch": node.arch.clone(),
+                            "status": "online",
+                            "last_seen_ms": std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis()
+                                .min(u128::from(u64::MAX)) as u64,
+                            "telemetry": node.telemetry.clone(),
+                        });
+                        sync_fleet_profile_state(hostname, true, Some(specs));
                     }
                 }
                 Err(error) => {
@@ -1372,6 +1430,22 @@ pub fn spawn_health_watchdog() {
 
             for hostname in stale {
                 if NODE_REGISTRY.remove(&hostname).is_some() {
+                    sync_fleet_profile_state(
+                        &hostname,
+                        false,
+                        Some(serde_json::json!({
+                            "hostname": hostname.clone(),
+                            "status": "offline",
+                            "reason": "watchdog_timeout",
+                            "timeout_secs": NODE_TIMEOUT.as_secs(),
+                            "evicted_at_ms": std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis()
+                                .min(u128::from(u64::MAX)) as u64,
+                        })),
+                    );
+
                     tracing::warn!(
                         target: "cortex_fleet",
                         hostname = %hostname,

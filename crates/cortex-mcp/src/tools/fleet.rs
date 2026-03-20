@@ -6,6 +6,7 @@
 //! | `cortex_fleet_list_nodes`     | Lists all currently connected remote nodes.            |
 //! | `cortex_fleet_execute`        | Executes a tool on a specific remote node.             |
 //! | `cortex_fleet_batch_execute`  | Runs operations across multiple nodes in one round-trip.|
+//! | `cortex_fleet_wakeup`         | Zero-knowledge remote bootstrap using Fleet Vault profile. |
 //!
 //! # Synchronous/async bridge
 //!
@@ -20,6 +21,7 @@
 //!    `drive_socket` task completes the channel with the response frame.
 
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -101,6 +103,7 @@ pub fn fleet_handler(
 ) -> Result<String, String> {
     match name {
         "cortex_fleet_list_nodes" => list_nodes(),
+        "cortex_fleet_wakeup" => fleet_wakeup(args),
         "cortex_fleet_executor" => fleet_executor(args),
         "cortex_fleet_link_manager" => fleet_link_manager(args),
         "cortex_fleet_execute" => fleet_execute(args),
@@ -119,6 +122,188 @@ pub fn fleet_handler(
         "cortex_fleet_run_pipeline" => run_pipeline(args),
         _ => Err(format!("unknown fleet tool: {name}")),
     }
+}
+
+fn normalize_os_type(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}
+
+fn default_remote_binary_path(os_type: &str, workspace_path: &str) -> String {
+    let ws = workspace_path.trim();
+    if ws.is_empty() {
+        return if os_type == "windows" {
+            "C:\\Users\\Public\\cortex-remote.exe".to_string()
+        } else {
+            "~/cortex-remote".to_string()
+        };
+    }
+
+    if os_type == "windows" {
+        if ws.to_ascii_lowercase().ends_with(".exe") {
+            ws.to_string()
+        } else {
+            format!(
+                "{}\\target\\release\\cortex-remote.exe",
+                ws.trim_end_matches(['\\', '/'])
+            )
+        }
+    } else if ws.ends_with("/cortex-remote") {
+        ws.to_string()
+    } else {
+        format!("{}/target/release/cortex-remote", ws.trim_end_matches('/'))
+    }
+}
+
+fn fleet_register_url() -> String {
+    if let Ok(url) = std::env::var("CORTEX_FLEET_REGISTER_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .ok()
+        .and_then(|socket| {
+            let _ = socket.connect("8.8.8.8:80");
+            socket.local_addr().ok().map(|addr| addr.ip().to_string())
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    format!("ws://{}:{}/node/register", ip, fleet::FLEET_PORT)
+}
+
+fn wakeup_shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+fn wakeup_powershell_single_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn build_remote_start_command(
+    os_type: &str,
+    remote_binary: &str,
+    register_url: &str,
+    fleet_secret: &str,
+) -> String {
+    if os_type == "windows" {
+        let secret_ps = wakeup_powershell_single_quote(fleet_secret);
+        let exe_ps = wakeup_powershell_single_quote(remote_binary);
+        let ws_ps = wakeup_powershell_single_quote(register_url);
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); $exe='{exe_ps}'; if (!(Test-Path $exe)) {{ throw 'cortex-remote binary not found' }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+        );
+    }
+
+    format!(
+        "mkdir -p ~/.cortex && CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        wakeup_shell_single_quote(fleet_secret),
+        wakeup_shell_single_quote(remote_binary),
+        wakeup_shell_single_quote(register_url),
+    )
+}
+
+fn execute_ssh_wakeup(
+    username: &str,
+    ip_address: &str,
+    auth_method: &str,
+    auth_secret: &str,
+    remote_command: &str,
+) -> Result<(bool, String, String), String> {
+    let destination = format!("{}@{}", username, ip_address);
+    let mut cmd = if auth_method.eq_ignore_ascii_case("password") {
+        let mut c = Command::new("sshpass");
+        c.arg("-p").arg(auth_secret);
+        c.arg("ssh");
+        c
+    } else {
+        Command::new("ssh")
+    };
+
+    if auth_method.eq_ignore_ascii_case("password") {
+        if Command::new("sshpass").arg("-V").output().is_err() {
+            return Err(
+                "auth_method=password requires 'sshpass' on the hub host; install sshpass first"
+                    .to_string(),
+            );
+        }
+    } else if auth_method.eq_ignore_ascii_case("ssh_key") {
+        cmd.arg("-i").arg(auth_secret);
+    }
+
+    cmd.arg("-o")
+        .arg("StrictHostKeyChecking=no")
+        .arg("-o")
+        .arg("ConnectTimeout=15")
+        .arg(destination)
+        .arg(remote_command);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to launch ssh command: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Ok((output.status.success(), stdout, stderr))
+}
+
+fn fleet_wakeup(args: &Value) -> Result<String, String> {
+    let node_name = args["node_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("'node_name' is required")?
+        .trim();
+
+    let profile = cortex_sync::db_util::get_fleet_profile_by_name(node_name)
+        .map_err(|e| format!("failed to query Fleet Vault: {e}"))?
+        .ok_or_else(|| format!("fleet profile '{}' not found", node_name))?;
+
+    let os_type = normalize_os_type(&profile.os_type);
+    let register_url = fleet_register_url();
+    let remote_binary = default_remote_binary_path(&os_type, &profile.default_workspace_path);
+
+    let fleet_secret = std::env::var("CORTEX_FLEET_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            dirs::home_dir()
+                .and_then(|home| std::fs::read_to_string(home.join(".cortex/fleet_secret")).ok())
+                .map(|s| s.trim().to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .ok_or("Fleet secret missing. Set CORTEX_FLEET_SECRET or ~/.cortex/fleet_secret")?;
+
+    let remote_command =
+        build_remote_start_command(&os_type, &remote_binary, &register_url, &fleet_secret);
+
+    let (ok, stdout, stderr) = execute_ssh_wakeup(
+        &profile.username,
+        &profile.ip_address,
+        &profile.auth_method,
+        &profile.auth_secret,
+        &remote_command,
+    )?;
+
+    if !ok {
+        return Err(format!(
+            "wakeup SSH command failed for node='{}' ({}@{}). stderr='{}' stdout='{}'",
+            profile.node_name, profile.username, profile.ip_address, stderr, stdout
+        ));
+    }
+
+    serde_json::to_string_pretty(&json!({
+        "status": "started",
+        "node_name": profile.node_name,
+        "ip_address": profile.ip_address,
+        "os_type": profile.os_type,
+        "register_url": register_url,
+        "auth_method": profile.auth_method,
+        "note": "Zero-knowledge wakeup completed. Credential material remained inside Fleet Vault.",
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
+    .map_err(|e| e.to_string())
 }
 
 fn fleet_link_manager(args: &Value) -> Result<String, String> {
@@ -1548,6 +1733,27 @@ wormhole transfers, or linking new mirrors.",
             handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
             is_mutation: false,
+        },
+        // ── cortex_fleet_wakeup ─────────────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_wakeup".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_wakeup",
+                "description": "Zero-knowledge remote bootstrap using Fleet Vault profiles. Looks up node credentials and OS metadata from the secure fleet_profiles database and starts cortex-remote on the target host over SSH without exposing raw passwords/keys in the prompt.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node_name": {
+                            "type": "string",
+                            "description": "Fleet profile name to wake (for example: windows-test, ubuntu-ci, mac-mini)."
+                        }
+                    },
+                    "required": ["node_name"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
         },
         // ── cortex_fleet_executor (Phase 73 consolidation) ───────────────
         CortexTool {
