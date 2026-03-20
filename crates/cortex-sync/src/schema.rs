@@ -299,6 +299,18 @@ fn cached_os_user() -> &'static str {
     OS_USER.get_or_init(|| whoami::username())
 }
 
+/// Truncates `s` to at most `max_chars` Unicode scalar values.
+/// If truncated, appends a single '…' character (so the result is `max_chars + 1` chars long).
+pub fn truncate_str(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────

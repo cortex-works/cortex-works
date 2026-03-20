@@ -362,7 +362,7 @@ mod tests {
             "content": "hello"
         });
 
-        let result = run(&args).expect("write should succeed with legacy path");
+        let result = run(&args, &[]).expect("write should succeed with legacy path");
         assert!(result.contains("Written"));
         assert_eq!(
             std::fs::read_to_string(&file_path).expect("read file"),
@@ -385,7 +385,7 @@ mod tests {
             ]
         });
 
-        let result = run(&args).expect("rename should succeed");
+        let result = run(&args, &[]).expect("rename should succeed");
         assert!(result.contains("Renamed"));
         assert!(!src.exists());
         assert!(dst.exists());
@@ -410,7 +410,7 @@ mod tests {
             ]
         });
 
-        let result = run(&args).expect("delete should not fail on partial errors");
+        let result = run(&args, &[]).expect("delete should not fail on partial errors");
         assert!(result.contains("Successfully deleted 2 paths."));
         assert!(result.contains("Failed to delete 1 path"));
         assert!(result.contains("Not Found"));

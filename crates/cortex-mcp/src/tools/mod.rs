@@ -903,10 +903,12 @@ fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Resu
             ast_execute(ast_state, "cortex_symbol_analyzer", &serde_json::Value::Object(mapped))
         }
         "search_exact" => {
-            if args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
-                return Err("Error: Action 'search_exact' requires 'query'.".to_string());
-            }
-            cortex_act::act::dispatch::execute_single("cortex_search_exact", args, &roots, &names)
+            let q = args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                .ok_or_else(|| "Error: Action 'search_exact' requires 'query' (regex pattern).".to_string())?;
+            // Remap: cortex_code_investigator exposes 'query' but cortex_search_exact expects 'regex_pattern'.
+            let mut mapped = args.as_object().cloned().unwrap_or_default();
+            mapped.entry("regex_pattern").or_insert_with(|| serde_json::json!(q));
+            cortex_act::act::dispatch::execute_single("cortex_search_exact", &serde_json::Value::Object(mapped), &roots, &names)
         }
         "search_semantic" => {
             if args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {

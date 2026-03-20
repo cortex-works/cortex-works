@@ -92,7 +92,7 @@ Notes:
 ## Current runtime behavior
 
 - The MCP tool catalog is built from source in `crates/cortex-mcp/src/tools/mod.rs` plus the AST server’s dynamic schemas.
-- The live catalog currently contains 37 tools: 6 AST, 21 ACT, 3 Mesh, and 7 Scout.
+- The live catalog currently contains **38 tools** (as of Phase 74): Code/AST (cortex_code_explorer, cortex_code_investigator, cortex_act_edit_ast, cortex_structured_editor, cortex_lsp_manager, cortex_test_runner, cortex_act_auto_fix), File/Action (cortex_fs_manage, cortex_act_shell_exec, cortex_act_batch_execute), Memory/Rules (cortex_remember, cortex_get_rules, cortex_learn_rule, cortex_memory_manager), DevOps (cortex_review_diff, cortex_checkpoint_manager, cortex_git_manager, cortex_job_manager), System (cortex_os_interact, cortex_os_mouse_macro, cortex_os_notify, cortex_respond, cortex_context_preflight, cortex_workspace_manager, cortex_data_manager, cortex_prompt_compressor, cortex_mcp_hot_reload), Mesh/Fleet (cortex_mesh_coordinator, cortex_fleet_network_map, cortex_fleet_list_nodes, cortex_fleet_executor, cortex_fleet_ota_update, cortex_fleet_link_manager, cortex_fleet_schedule_task, cortex_fleet_list_schedules, cortex_fleet_cancel_schedule), Swarm (cortex_swarm_delegate, cortex_swarm_map_reduce).
 - The old runtime mutation gate has been removed. `cortex_memory_retriever` and `cortex_get_rules` are still recommended preflight calls, but they are no longer required to unlock edits.
 
 ## Major user-facing features

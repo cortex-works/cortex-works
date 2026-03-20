@@ -1257,11 +1257,13 @@ pub async fn scrape_url_fallback(state: &Arc<AppState>, url: &str) -> Result<Scr
 /// - `github.com/{owner}/{repo}/blob/{ref}/{path}` → `raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}`
 ///   GitHub blob pages are React SPAs; the raw URL returns plain source text directly.
 fn rewrite_url_for_clean_content(url: &str) -> Option<String> {
-    // GitHub file blob viewer pages
-    if url.contains("github.com/")
-        && url.contains("/blob/")
-        && !url.contains("raw.githubusercontent.com")
-    {
+    // Skip already-raw URLs
+    if url.contains("raw.githubusercontent.com") {
+        return None;
+    }
+
+    // GitHub file blob viewer pages → raw.githubusercontent.com
+    if url.contains("github.com/") && url.contains("/blob/") {
         if let Some(blob_idx) = url.find("/blob/") {
             let prefix = &url[..blob_idx]; // "https://github.com/owner/repo"
             let after_blob = &url[blob_idx + "/blob".len()..]; // "/main/README.md"
@@ -1277,6 +1279,26 @@ fn rewrite_url_for_clean_content(url: &str) -> Option<String> {
             }
         }
     }
+
+    // GitHub repo root (exactly /<owner>/<repo>) → raw README
+    if url.contains("github.com/") {
+        if let Ok(parsed) = url::Url::parse(url) {
+            if parsed.host_str() == Some("github.com") {
+                let path = parsed.path().trim_end_matches('/');
+                let segments: Vec<&str> =
+                    path.split('/').filter(|s| !s.is_empty()).collect();
+                if segments.len() == 2 {
+                    let raw_url = format!(
+                        "https://raw.githubusercontent.com/{}/{}/HEAD/README.md",
+                        segments[0], segments[1]
+                    );
+                    info!("🔀 GitHub repo-root → raw README: {}", raw_url);
+                    return Some(raw_url);
+                }
+            }
+        }
+    }
+
     None
 }
 

@@ -74,7 +74,7 @@ fn semantic_search_finds_entry_by_meaning_not_keywords() {
         tracing::info!("[{}] intent  : {}", i + 1, r.intent);
         tracing::info!("     decision: {}", r.decision);
         tracing::info!("     tags    : {:?}", r.tags);
-        tracing::info!();
+        tracing::info!("---");
     }
 
     assert!(!results.is_empty(), "ANN search returned no results");
