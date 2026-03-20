@@ -477,34 +477,6 @@ impl ServerState {
                     // Kept as unlisted compat shim in tool_call dispatch below.
 
                     {
-                        "name": "cortex_remember",
-                        "description": "Save completed task outcome to permanent global memory (intent + decision ≤200 chars each). Call at the end of every task.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "intent": { "type": "string", "description": "User intent summary. Max 200 chars." },
-                                "decision": { "type": "string", "description": "Approach taken. Max 200 chars." },
-                                "files_touched": { "type": "array", "items": { "type": "string" }, "description": "File paths modified or created." },
-                                "tags": { "type": "array", "items": { "type": "string" }, "description": "Semantic labels (e.g. ['auth','refactor'])." },
-                                "heavy_artifacts": {
-                                    "type": "array",
-                                    "description": "Pointers to long-form files (research, qa_log, architecture). Write file first, then pass path here.",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "artifact_type": { "type": "string", "enum": ["research", "qa_log", "architecture", "other"] },
-                                            "file_path": { "type": "string" },
-                                            "description": { "type": "string", "description": "≤50 char summary." }
-                                        },
-                                        "required": ["artifact_type", "file_path", "description"]
-                                    }
-                                }
-                            },
-                            "required": ["intent", "decision"]
-                        }
-                    },
-
-                    {
                         "name": "cortex_manage_ast_languages",
                         "description": "Install Wasm Tree-sitter grammar parsers for extra languages. Core (always active): rust, ts, python. Available: go, php, cpp, c_sharp, java, ruby, dart.",
                         "inputSchema": {
@@ -1516,92 +1488,6 @@ Call cortex_chronos with action='list_checkpoints' first to see what exists.".to
                 match render_skeleton(&abs) {
                     Ok(s) => ok(s),
                     Err(e) => err(format!("skeleton failed: {e}")),
-                }
-            }
-
-            // ── cortex_remember ─────────────────────────────────────────────
-            // Commits a compressed memory entry to CortexSync via POST /api/remember.
-            // Must be called at the end of every task.
-            "cortex_remember" => {
-                let intent = args
-                    .get("intent")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let decision = args
-                    .get("decision")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                if intent.trim().is_empty() || decision.trim().is_empty() {
-                    return err(
-                        "cortex_remember: 'intent' and 'decision' are required and must be non-empty."
-                            .to_string(),
-                    );
-                }
-
-                let files_touched: Vec<String> = args
-                    .get("files_touched")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let tags: Vec<String> = args
-                    .get("tags")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let project_path = self
-                    .workspace_roots
-                    .first()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-
-                // Forward heavy_artifacts as-is (already a JSON array from the LLM).
-                let heavy_artifacts = args
-                    .get("heavy_artifacts")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Array(vec![]));
-
-                let payload = serde_json::json!({
-                    "intent": intent,
-                    "decision": decision,
-                    "project_path": project_path,
-                    "files_touched": files_touched,
-                    "tags": tags,
-                    "heavy_artifacts": heavy_artifacts
-                });
-
-                let remember_base = std::env::var("CORTEX_SYNC_BASE_URL")
-                    .ok()
-                    .map(|v| v.trim().trim_end_matches('/').to_string())
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| "http://127.0.0.1:47474".to_string());
-                let remember_url = format!("{remember_base}/api/remember");
-
-                match ureq::post(&remember_url).send_json(payload) {
-                    Ok(_) => ok(
-                        "Memory successfully vectorized and committed to the global ledger."
-                            .to_string(),
-                    ),
-                    // CortexSync is offline — do NOT fail the MCP call. The LLM
-                    // has already completed its task; failing here would cause
-                    // confusing error noise. Return a warning so the agent knows
-                    // memory was not persisted, but the task outcome is unaffected.
-                    Err(_) => ok("[WARNING] CortexSync background daemon is offline or unreachable at /api/remember. \
-                         Memory could not be saved to the vector ledger, \
-                         but your task is complete."
-                        .to_string()),
                 }
             }
 

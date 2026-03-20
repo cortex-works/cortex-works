@@ -3,12 +3,13 @@
 //! Provides a local-only `axum` HTTP server on port 47474 that serves:
 //! - `GET /`                    — Single-page timeline dashboard (HTML inlined at compile time)
 //! - `GET /api/memory`          — Last 200 JSONL entries as a JSON array (vector field stripped)
+//! - `POST /api/memory/timeline/query` — Filtered timeline query with pagination
 //! - `GET /api/memory/stream`   — SSE stream of newly written entries (zero-latency push)
 //! - `GET /api/events`          — Global SSE stream of reactive UI events for Studio/extensions
 //! - `POST /api/internal/events/fire` — Internal localhost bridge to publish a `SyncEvent`
 //! - `GET /api/status`          — JSON: `{paused, entry_count, journal_path}`
 //! - `POST /api/pause`          — Toggle the watcher pause flag; returns `{paused}`
-//! - `POST /api/remember`       — Append a new memory entry (called by the `cortex_remember` MCP tool)
+//! - `POST /api/remember`       — Append a new memory entry (legacy compatibility endpoint)
 //! - `POST /api/memory/manual`  — Save a manually written entry (`is_manual = true`)
 //! - `PUT /api/memory/:id`      — Edit `intent`, `decision`, or `tags` of an existing entry
 //! - `DELETE /api/memory/:id`   — Permanently remove an entry from the journal
@@ -349,6 +350,31 @@ struct MemorySearchQuery {
     limit: Option<u32>,
 }
 
+#[derive(Deserialize, Default)]
+struct TimelineQueryPayload {
+    #[serde(default)]
+    keyword: String,
+    #[serde(default)]
+    source_ides: Vec<String>,
+    #[serde(default)]
+    project_paths: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct TimelineQueryResponse {
+    items: Vec<serde_json::Value>,
+    total: usize,
+    limit: u32,
+    offset: u32,
+    has_more: bool,
+}
+
 #[derive(Deserialize)]
 struct SyncChatHistoryPayload {
     decision: String,
@@ -384,21 +410,7 @@ fn entry_to_frontend_json(entry: &MemoryEntry) -> serde_json::Value {
         .and_then(|n| n.to_str())
         .unwrap_or(&entry.project_path)
         .to_string();
-    let ide = match entry.source_ide {
-        SourceIde::Cursor => "cursor",
-        SourceIde::VSCode => "vscode",
-        SourceIde::Windsurf => "windsurf",
-        SourceIde::ClaudeCode => "claude",
-        SourceIde::Codex => "codex",
-        SourceIde::Droid => "droid",
-        SourceIde::Gemini => "gemini",
-        SourceIde::Antigravity => "antigravity",
-        SourceIde::ClaudeDesktop => "claudedesktop",
-        SourceIde::ChatGptWeb => "chatgpt",
-        SourceIde::GeminiWeb => "geminiweb",
-        SourceIde::Trae => "trae",
-        SourceIde::Unknown => "unknown",
-    };
+    let ide = source_ide_slug(&entry.source_ide);
     serde_json::json!({
         "id": entry.id,
         "session_id": entry.session_id,
@@ -414,6 +426,52 @@ fn entry_to_frontend_json(entry: &MemoryEntry) -> serde_json::Value {
         "agent_model": entry.agent_model,
         "is_manual": entry.is_manual
     })
+}
+
+fn source_ide_slug(source: &SourceIde) -> &'static str {
+    match source {
+        SourceIde::Cursor => "cursor",
+        SourceIde::VSCode => "vscode",
+        SourceIde::Windsurf => "windsurf",
+        SourceIde::ClaudeCode => "claude",
+        SourceIde::Codex => "codex",
+        SourceIde::Droid => "droid",
+        SourceIde::Gemini => "gemini",
+        SourceIde::Antigravity => "antigravity",
+        SourceIde::ClaudeDesktop => "claudedesktop",
+        SourceIde::ChatGptWeb => "chatgpt",
+        SourceIde::GeminiWeb => "geminiweb",
+        SourceIde::Trae => "trae",
+        SourceIde::Unknown => "unknown",
+    }
+}
+
+fn normalize_source_ide_filter(value: &str) -> String {
+    match value.trim().to_lowercase().as_str() {
+        "claude_code" | "claudecode" | "claude" => "claude".to_string(),
+        "vscode_copilot" | "vscode" => "vscode".to_string(),
+        "chatgpt" | "chat_gpt_web" | "chatgpt_web" => "chatgpt".to_string(),
+        "gemini_web" | "geminiweb" => "geminiweb".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_datetime_filter(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, String> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    if let Ok(ts_ms) = value.parse::<i64>() {
+        let dt = Utc
+            .timestamp_millis_opt(ts_ms)
+            .single()
+            .ok_or_else(|| format!("invalid timestamp millis: {value}"))?;
+        return Ok(Some(dt));
+    }
+
+    DateTime::parse_from_rfc3339(value)
+        .map(|dt| Some(dt.with_timezone(&Utc)))
+        .map_err(|_| format!("invalid RFC3339 datetime: {value}"))
 }
 
 // Handlers
@@ -483,6 +541,157 @@ async fn handle_memory_search(
             .map(|entry| entry_to_frontend_json(&entry))
             .collect::<Vec<_>>(),
     )
+    .into_response()
+}
+
+async fn handle_memory_timeline_query(
+    State(state): State<AppState>,
+    Json(payload): Json<TimelineQueryPayload>,
+) -> impl IntoResponse {
+    let _ = state;
+
+    const MAX_FETCH: u32 = 5000;
+    let limit = payload.limit.map(|value| value.clamp(1, 200)).unwrap_or(50);
+    let offset = payload.offset.unwrap_or(0);
+
+    let date_from = match parse_datetime_filter(payload.date_from.as_deref()) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": error })),
+            )
+                .into_response();
+        }
+    };
+    let date_to = match parse_datetime_filter(payload.date_to.as_deref()) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": error })),
+            )
+                .into_response();
+        }
+    };
+
+    if let (Some(from), Some(to)) = (date_from, date_to)
+        && from > to
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "date_from must be less than or equal to date_to"
+            })),
+        )
+            .into_response();
+    }
+
+    let total_entries = count_entries().await as u32;
+    if total_entries == 0 {
+        return Json(TimelineQueryResponse {
+            items: vec![],
+            total: 0,
+            limit,
+            offset,
+            has_more: false,
+        })
+        .into_response();
+    }
+
+    let requested_window = limit.saturating_add(offset).min(MAX_FETCH);
+    let fetch_limit = total_entries.min(MAX_FETCH).max(requested_window);
+    let rows = list_journal_memory_json(fetch_limit)
+        .await
+        .unwrap_or_default();
+
+    let keyword = payload.keyword.trim().to_lowercase();
+    let source_filters: std::collections::HashSet<String> = payload
+        .source_ides
+        .iter()
+        .map(|value| normalize_source_ide_filter(value))
+        .filter(|value| !value.is_empty())
+        .collect();
+    let project_filters: std::collections::HashSet<String> = payload
+        .project_paths
+        .iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    let tag_filters: std::collections::HashSet<String> = payload
+        .tags
+        .iter()
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .collect();
+
+    let mut filtered: Vec<MemoryEntry> = rows
+        .into_iter()
+        .filter_map(|line| serde_json::from_str::<MemoryEntry>(&line).ok())
+        .filter(|entry| {
+            if !keyword.is_empty() {
+                let intent = entry.intent.to_lowercase();
+                let decision = entry.decision.to_lowercase();
+                if !intent.contains(&keyword) && !decision.contains(&keyword) {
+                    return false;
+                }
+            }
+
+            if !source_filters.is_empty() {
+                let source = source_ide_slug(&entry.source_ide);
+                if !source_filters.contains(source) {
+                    return false;
+                }
+            }
+
+            if !project_filters.is_empty() && !project_filters.contains(&entry.project_path) {
+                return false;
+            }
+
+            if !tag_filters.is_empty() {
+                let has_match = entry
+                    .tags
+                    .iter()
+                    .any(|tag| tag_filters.contains(&tag.to_lowercase()));
+                if !has_match {
+                    return false;
+                }
+            }
+
+            if let Some(from) = date_from
+                && entry.timestamp < from
+            {
+                return false;
+            }
+
+            if let Some(to) = date_to
+                && entry.timestamp > to
+            {
+                return false;
+            }
+
+            true
+        })
+        .collect();
+
+    filtered.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+
+    let total = filtered.len();
+    let items = filtered
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .map(|entry| entry_to_frontend_json(&entry))
+        .collect::<Vec<_>>();
+
+    Json(TimelineQueryResponse {
+        has_more: (offset as usize + items.len()) < total,
+        items,
+        total,
+        limit,
+        offset,
+    })
     .into_response()
 }
 
@@ -680,7 +889,7 @@ async fn handle_pause(State(state): State<AppState>) -> Json<PauseResponse> {
     })
 }
 
-/// `POST /api/remember` — Persist a new memory entry from the `cortex_remember` MCP tool.
+/// `POST /api/remember` — Persist a new memory entry (legacy compatibility).
 ///
 /// Builds a `MemoryEntry`, optionally embeds the intent, writes to the journal, and
 /// returns `{"ok": true, "id": "<uuid>"}`.
@@ -2439,6 +2648,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(handle_dashboard))
         .route("/api/memory", get(handle_memory))
+        .route("/api/memory/timeline/query", post(handle_memory_timeline_query))
         .route("/api/memory/search", get(handle_memory_search))
         .route("/api/memory/stream", get(handle_memory_stream))
         .route("/api/events", get(handle_events))

@@ -37,7 +37,7 @@ pub mod storage_client;
 pub mod writer;
 
 use std::path::PathBuf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +69,97 @@ pub fn resolve_output_path() -> PathBuf {
     std::env::var("CORTEXSYNC_OUTPUT_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_output_path())
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn merge_auto_tags(event: &AdapterEvent) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut seen = HashSet::new();
+
+    let mut push_tag = |tag: &str| {
+        let normalized = tag.trim().to_lowercase();
+        if normalized.is_empty() {
+            return;
+        }
+        if seen.insert(normalized.clone()) {
+            tags.push(normalized);
+        }
+    };
+
+    for tag in &event.tags {
+        push_tag(tag);
+    }
+
+    let text = format!("{} {}", event.intent.to_lowercase(), event.decision.to_lowercase());
+    let files_joined = event.files_touched.join(" ").to_lowercase();
+
+    if contains_any(
+        &text,
+        &["bug", "fix", "error", "panic", "crash", "hotfix", "regression"],
+    ) {
+        push_tag("bugfix");
+    }
+
+    if contains_any(
+        &text,
+        &["refactor", "cleanup", "simplify", "restructure", "rewrite"],
+    ) {
+        push_tag("refactor");
+    }
+
+    if contains_any(
+        &text,
+        &[
+            "test",
+            "assert",
+            "unit test",
+            "integration test",
+            "cargo test",
+            "pytest",
+        ],
+    ) || contains_any(&files_joined, &["test", "spec"]) {
+        push_tag("test");
+    }
+
+    if contains_any(
+        &text,
+        &["api", "endpoint", "route", "handler", "grpc", "http"],
+    ) {
+        push_tag("api");
+    }
+
+    if contains_any(
+        &text,
+        &["ui", "ux", "component", "layout", "css", "style", "frontend"],
+    ) || contains_any(&files_joined, &[".tsx", ".jsx", ".css", ".html"]) {
+        push_tag("ui");
+    }
+
+    if contains_any(
+        &text,
+        &["docs", "documentation", "readme", "changelog", "comment"],
+    ) || contains_any(&files_joined, &["readme", "changelog", "/docs/"]) {
+        push_tag("docs");
+    }
+
+    if contains_any(
+        &text,
+        &["database", "sql", "schema", "migration", "index", "query"],
+    ) || contains_any(&files_joined, &[".sql", "migration", "schema"]) {
+        push_tag("db");
+    }
+
+    if contains_any(
+        &text,
+        &["performance", "optimize", "latency", "throughput", "benchmark"],
+    ) {
+        push_tag("perf");
+    }
+
+    tags
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -573,6 +664,7 @@ pub async fn start_daemon(
                 .session_id
                 .parse::<Uuid>()
                 .unwrap_or_else(|_| Uuid::new_v4());
+            let merged_tags = merge_auto_tags(&evt);
 
             let entry = schema::MemoryEntry::new_with_timestamp(
                 Utc::now(),
@@ -583,7 +675,7 @@ pub async fn start_daemon(
                 evt.decision,
                 vec![],
                 evt.files_touched,
-                evt.tags,
+                merged_tags,
                 vec![],
             );
 

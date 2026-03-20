@@ -2,7 +2,7 @@
 //!
 //! These two tools form an upsert-capable vector checkpoint layer that lets
 //! the agent persist and recall reusable logic blueprints without relying on
-//! the general-purpose episodic memory (`cortex_remember`).
+//! the general-purpose episodic memory stream.
 //!
 //! ## Tools
 //! | Tool                        | Purpose                                |

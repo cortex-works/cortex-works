@@ -102,7 +102,7 @@ export default function RulesEnginePage() {
     const [rulesEngineEnabled, setRulesEngineEnabled] = useState(persisted.rulesEngineEnabled ?? true);
     const [activeTab, setActiveTab] = useState<"super" | "ide" | "codebase" | "sync-default">("super");
     const [superGlobalEnabled, setSuperGlobalEnabled] = useState(persisted.superGlobalEnabled ?? true);
-    const [superGlobalContent, setSuperGlobalContent] = useState(persisted.superGlobalContent ?? "# SUPER GLOBAL RULES\n[FORMAT]: Robot-only.\n[FIRST]: memory_retriever -> cortex_get_rules -> code_explorer(map_overview).\n[ROUTE]: symbol=>act_edit_ast ; data=>act_edit_data_graph ; markup=>act_edit_markup ; env/docs=>patch_file.\n[SAFE]: blast_radius+chronos before destructive refactor.\n[VERIFY]: run_diagnostics after edits.\n[END]: cortex_remember.");
+    const [superGlobalContent, setSuperGlobalContent] = useState(persisted.superGlobalContent ?? "# SUPER GLOBAL RULES\n[FORMAT]: Robot-only.\n[FIRST]: memory_retriever -> cortex_get_rules -> code_explorer(map_overview).\n[ROUTE]: symbol=>act_edit_ast ; data=>act_edit_data_graph ; markup=>act_edit_markup ; env/docs=>patch_file.\n[SAFE]: blast_radius+chronos before destructive refactor.\n[VERIFY]: run_diagnostics after edits.\n[END]: summarize outcomes in final response.");
     const [superGlobalJson, setSuperGlobalJson] = useState("");
     const [superGlobalDual, setSuperGlobalDual] = useState(persisted.superGlobalDual ?? false);
 

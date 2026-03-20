@@ -1,6 +1,6 @@
 # Cortex-Works Tool Catalog
 
-> **Total exposed tools: 39** (verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
+> **Total exposed tools: 38** (verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
 >
 > Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action.
 
@@ -13,7 +13,6 @@
 |------|-------------|
 | `cortex_context_preflight` | **Always call at the start of a new task.** Retrieves long-term memory, architectural constraints, and recent context for the current workspace based on the user's task description. |
 | `cortex_memory_manager` | **[Router]** All long-term memory operations. Actions: `store`, `retrieve`, `search`, `semantic_search`, `delete`, `list`. Passing `project_path`/`tags`/`start_date`/`end_date`/`top_k` with `semantic_search` routes to the decision-memory retriever; otherwise runs vector semantic search. |
-| `cortex_remember` | Save completed task outcome to permanent global memory (intent + decision ≤ 200 chars each). Call at the end of every task. |
 | `cortex_learn_rule` | Save a project constraint or best-practice to the agent_rules DB. Injected at every session start via `cortex://rules/active`. |
 | `cortex_get_rules` | Load and merge project rules from 3 YAML tiers (global → team → project). Unlocks the mutation gate. |
 | `cortex_checkpoint_manager` | **[Router]** Checkpoint and Chronos flows. Actions: `save` (persist vector blueprint), `search` (semantic lookup), `chronos_snapshot` (capture symbol to timeline), `chronos_rollback` (restore symbols from a tag). |

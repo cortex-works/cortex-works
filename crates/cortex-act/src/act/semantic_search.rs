@@ -77,7 +77,7 @@ pub fn run(args: &Value, workspace_roots: &[std::path::PathBuf]) -> Result<Strin
              - Ensure `cortex-sync` is running so the background indexer can \
                build the `code_nodes` table.\n\
              - The indexer is triggered automatically when you save memory \
-               entries via `cortex_remember`.\n\
+                             entries through the sync API.\n\
              - Filter by `project_path` to scope the search to a single repo.",
             min_sim_note = if min_similarity > 0.0 {
                 format!(" (similarity >= {min_similarity:.2})")
