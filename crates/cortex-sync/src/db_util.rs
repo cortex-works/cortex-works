@@ -1,18 +1,161 @@
-use anyhow::{Context, Result};
+use aes_gcm::aead::rand_core::{OsRng, RngCore};
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use anyhow::{Context, Result, anyhow};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 
 use crate::schema::{FleetProfile, FleetProfileCreate, FleetProfileUpdate};
 
-fn fleet_vault_db_path() -> Result<PathBuf> {
+const AUTH_SECRET_ENC_PREFIX: &str = "enc:v1";
+const MASTER_KEY_LEN: usize = 32;
+const NONCE_LEN: usize = 12;
+
+fn cortex_dir() -> Result<PathBuf> {
     let home = dirs::home_dir().context("home directory not found")?;
-    let cortex_dir = home.join(".cortex");
-    std::fs::create_dir_all(&cortex_dir)
-        .with_context(|| format!("creating {}", cortex_dir.display()))?;
-    Ok(cortex_dir.join("fleet_vault.db"))
+    let dir = home.join(".cortex");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
+fn fleet_vault_db_path() -> Result<PathBuf> {
+    Ok(cortex_dir()?.join("fleet_vault.db"))
+}
+
+fn master_key_path() -> Result<PathBuf> {
+    Ok(cortex_dir()?.join("master.key"))
+}
+
+fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
+    let path = master_key_path()?;
+
+    if path.exists() {
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        if bytes.len() != MASTER_KEY_LEN {
+            return Err(anyhow!(
+                "invalid master key length in {} (expected {} bytes)",
+                path.display(),
+                MASTER_KEY_LEN
+            ));
+        }
+        let mut key = [0u8; MASTER_KEY_LEN];
+        key.copy_from_slice(&bytes);
+        return Ok(key);
+    }
+
+    let mut key = [0u8; MASTER_KEY_LEN];
+    OsRng.fill_bytes(&mut key);
+
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| format!("creating {}", path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = file
+            .metadata()
+            .with_context(|| format!("reading metadata for {}", path.display()))?
+            .permissions();
+        perms.set_mode(0o600);
+        file.set_permissions(perms)
+            .with_context(|| format!("setting 0600 on {}", path.display()))?;
+    }
+
+    file.write_all(&key)
+        .with_context(|| format!("writing {}", path.display()))?;
+    file.sync_all()
+        .with_context(|| format!("syncing {}", path.display()))?;
+
+    Ok(key)
+}
+
+fn encrypt_secret(plaintext: &str) -> Result<String> {
+    let key = ensure_master_key()?;
+    let cipher = Aes256Gcm::new_from_slice(&key).context("initializing AES-256-GCM cipher")?;
+
+    let mut nonce = [0u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce);
+    let nonce_ref = Nonce::from_slice(&nonce);
+
+    let ciphertext = cipher
+        .encrypt(nonce_ref, plaintext.as_bytes())
+        .map_err(|e| anyhow!("encrypting auth_secret failed: {e}"))?;
+
+    Ok(format!(
+        "{}:{}:{}",
+        AUTH_SECRET_ENC_PREFIX,
+        B64.encode(nonce),
+        B64.encode(ciphertext)
+    ))
+}
+
+pub fn decrypt_fleet_auth_secret(stored_value: &str) -> Result<String> {
+    if !stored_value.starts_with(&(AUTH_SECRET_ENC_PREFIX.to_string() + ":")) {
+        // Backward-compatible read for legacy plaintext rows.
+        return Ok(stored_value.to_string());
+    }
+
+    let mut parts = stored_value.splitn(4, ':');
+    let p0 = parts.next().unwrap_or_default();
+    let p1 = parts.next().unwrap_or_default();
+    let nonce_b64 = parts.next().unwrap_or_default();
+    let ct_b64 = parts.next().unwrap_or_default();
+
+    if p0 != "enc" || p1 != "v1" || nonce_b64.is_empty() || ct_b64.is_empty() {
+        return Err(anyhow!("invalid encrypted auth_secret format"));
+    }
+
+    let key = ensure_master_key()?;
+    let cipher = Aes256Gcm::new_from_slice(&key).context("initializing AES-256-GCM cipher")?;
+
+    let nonce = B64
+        .decode(nonce_b64)
+        .context("decoding auth_secret nonce")?;
+    if nonce.len() != NONCE_LEN {
+        return Err(anyhow!("invalid auth_secret nonce length"));
+    }
+
+    let ciphertext = B64
+        .decode(ct_b64)
+        .context("decoding auth_secret ciphertext")?;
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+        .map_err(|e| anyhow!("decrypting auth_secret failed: {e}"))?;
+
+    String::from_utf8(plaintext).context("decrypted auth_secret is not valid UTF-8")
+}
+
+fn migrate_plaintext_auth_secrets(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT id, auth_secret FROM fleet_profiles")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+
+    for row in rows {
+        let (id, auth_secret) = row?;
+        if auth_secret.starts_with(&(AUTH_SECRET_ENC_PREFIX.to_string() + ":")) {
+            continue;
+        }
+        let encrypted = encrypt_secret(&auth_secret)?;
+        conn.execute(
+            "UPDATE fleet_profiles SET auth_secret = ?1 WHERE id = ?2",
+            params![encrypted, id],
+        )
+        .with_context(|| format!("migrating plaintext auth_secret for fleet_profiles.id={id}"))?;
+    }
+
+    Ok(())
 }
 
 fn open_fleet_vault_db() -> Result<Connection> {
+    // Ensure master key exists before any DB write/read path touches secrets.
+    let _ = ensure_master_key()?;
+
     let path = fleet_vault_db_path()?;
     let conn = Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")
@@ -22,6 +165,7 @@ fn open_fleet_vault_db() -> Result<Connection> {
     conn.pragma_update(None, "busy_timeout", 5000)
         .context("setting busy_timeout for fleet_vault")?;
     ensure_fleet_profiles_table(&conn)?;
+    migrate_plaintext_auth_secrets(&conn)?;
     Ok(conn)
 }
 
@@ -75,6 +219,7 @@ fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FleetProfile> {
         os_type: row.get(3)?,
         username: row.get(4)?,
         auth_method: row.get(5)?,
+        // Kept encrypted at rest and on API retrieval paths.
         auth_secret: row.get(6)?,
         default_workspace_path: row.get(7)?,
         is_online: row.get::<_, i64>(8)? != 0,
@@ -143,6 +288,7 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
         .map(serde_json::to_string)
         .transpose()
         .context("serializing last_sync_specs")?;
+    let auth_secret_encrypted = encrypt_secret(&payload.auth_secret)?;
 
     conn.execute(
         "
@@ -158,7 +304,7 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
             payload.os_type,
             payload.username,
             payload.auth_method,
-            payload.auth_secret,
+            auth_secret_encrypted,
             payload.default_workspace_path,
             if payload.is_online { 1 } else { 0 },
             specs_json,
@@ -173,6 +319,11 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
 pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Option<FleetProfile>> {
     let Some(current) = get_fleet_profile(id)? else {
         return Ok(None);
+    };
+
+    let merged_auth_secret = match &payload.auth_secret {
+        Some(secret) => encrypt_secret(secret)?,
+        None => current.auth_secret.clone(),
     };
 
     let merged = FleetProfile {
@@ -194,10 +345,7 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             .auth_method
             .clone()
             .unwrap_or_else(|| current.auth_method.clone()),
-        auth_secret: payload
-            .auth_secret
-            .clone()
-            .unwrap_or_else(|| current.auth_secret.clone()),
+        auth_secret: merged_auth_secret,
         default_workspace_path: payload
             .default_workspace_path
             .clone()

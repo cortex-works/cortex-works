@@ -247,6 +247,16 @@ fn execute_ssh_wakeup(
     Ok((output.status.success(), stdout, stderr))
 }
 
+fn redact_sensitive(input: &str, secrets: &[String]) -> String {
+    let mut redacted = input.to_string();
+    for secret in secrets {
+        if !secret.is_empty() {
+            redacted = redacted.replace(secret, "[REDACTED]");
+        }
+    }
+    redacted
+}
+
 fn fleet_wakeup(args: &Value) -> Result<String, String> {
     let node_name = args["node_name"]
         .as_str()
@@ -277,18 +287,36 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
     let remote_command =
         build_remote_start_command(&os_type, &remote_binary, &register_url, &fleet_secret);
 
+    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+
     let (ok, stdout, stderr) = execute_ssh_wakeup(
         &profile.username,
         &profile.ip_address,
         &profile.auth_method,
-        &profile.auth_secret,
+        &auth_secret_plain,
         &remote_command,
     )?;
+
+    let master_key_path = dirs::home_dir()
+        .map(|home| home.join(".cortex/master.key").display().to_string())
+        .unwrap_or_else(|| "~/.cortex/master.key".to_string());
+    let secrets_to_redact = vec![
+        auth_secret_plain.clone(),
+        fleet_secret.clone(),
+        master_key_path,
+    ];
+    let redacted_stdout = redact_sensitive(&stdout, &secrets_to_redact);
+    let redacted_stderr = redact_sensitive(&stderr, &secrets_to_redact);
 
     if !ok {
         return Err(format!(
             "wakeup SSH command failed for node='{}' ({}@{}). stderr='{}' stdout='{}'",
-            profile.node_name, profile.username, profile.ip_address, stderr, stdout
+            profile.node_name,
+            profile.username,
+            profile.ip_address,
+            redacted_stderr,
+            redacted_stdout
         ));
     }
 
@@ -300,8 +328,8 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         "register_url": register_url,
         "auth_method": profile.auth_method,
         "note": "Zero-knowledge wakeup completed. Credential material remained inside Fleet Vault.",
-        "stdout": stdout,
-        "stderr": stderr,
+        "stdout": redacted_stdout,
+        "stderr": redacted_stderr,
     }))
     .map_err(|e| e.to_string())
 }
