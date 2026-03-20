@@ -66,7 +66,7 @@ use crate::memory::cortex_storage::{ListRulesRequest, cortex_storage_client::Cor
 /// cortex-remote's passive 47475).
 pub const FLEET_PORT: u16 = 47476;
 const BOOTSTRAP_RULE_SCOPE: &str = "bootstrap_payload";
-const INVALID_BEARER_LOG_COOLDOWN_SECS: u64 = 30;
+const INVALID_BEARER_LOG_COOLDOWN_SECS: u64 = 600;
 static LAST_INVALID_BEARER_LOG_TS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
