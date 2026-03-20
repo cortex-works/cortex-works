@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use sysinfo::System;
 use tokio_tungstenite::tungstenite::{
+    Error as WsError,
     Message,
     client::IntoClientRequest,
     http::{HeaderName, HeaderValue, header::AUTHORIZATION},
@@ -37,6 +38,45 @@ use crate::server;
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const TELEMETRY_INTERVAL: Duration = Duration::from_secs(15);
+const AUTH_REJECT_MAX_ATTEMPTS: u32 = 3;
+const ORPHAN_MAX_ATTEMPTS: u32 = 10;
+const MAX_IDLE_SECS: u64 = 3600;
+
+#[derive(Clone, Copy, Debug)]
+enum FailureKind {
+    AuthRejected,
+    HubUnreachable,
+    Other,
+}
+
+#[derive(Debug)]
+struct SessionFailure {
+    kind: FailureKind,
+    message: String,
+}
+
+impl SessionFailure {
+    fn auth(message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::AuthRejected,
+            message: message.into(),
+        }
+    }
+
+    fn orphan(message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::HubUnreachable,
+            message: message.into(),
+        }
+    }
+
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Other,
+            message: message.into(),
+        }
+    }
+}
 
 // ── Token resolution ──────────────────────────────────────────────────────────
 
@@ -74,16 +114,22 @@ fn auth_token() -> Result<String> {
 ///
 /// Returns `Ok(())` when the server closes the connection cleanly; returns
 /// `Err` on any I/O, protocol, or serialization failure.
-async fn connect_once(url: &str, token: &str) -> Result<()> {
+async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
     // Build the HTTP upgrade request with the Authorization header attached.
-    let mut req = url.into_client_request().context("invalid WebSocket URL")?;
+    let mut req = url
+        .into_client_request()
+        .map_err(|e| SessionFailure::other(format!("invalid WebSocket URL: {e}")))?;
 
     {
         let hdrs = req.headers_mut();
 
         if !token.is_empty() {
             let v = HeaderValue::from_str(&format!("Bearer {token}"))
-                .context("auth token contains characters not valid in an HTTP header")?;
+                .map_err(|e| {
+                    SessionFailure::other(format!(
+                        "auth token contains characters not valid in an HTTP header: {e}"
+                    ))
+                })?;
             hdrs.insert(AUTHORIZATION, v);
         }
 
@@ -106,7 +152,7 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
 
     let (mut ws_stream, _response) = tokio_tungstenite::connect_async(req)
         .await
-        .context("WebSocket handshake failed")?;
+        .map_err(classify_connect_error)?;
 
     tracing::info!(url, "reverse WS tunnel established");
 
@@ -117,23 +163,36 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
     let (mut sink, mut stream) = ws_stream.split();
     let mut telemetry_tick = tokio::time::interval(TELEMETRY_INTERVAL);
     let mut system = System::new_all();
+    let mut last_tool_call_at = std::time::Instant::now();
 
     loop {
         tokio::select! {
             _ = telemetry_tick.tick() => {
+                if last_tool_call_at.elapsed().as_secs() >= MAX_IDLE_SECS {
+                    tracing::info!(
+                        max_idle_secs = MAX_IDLE_SECS,
+                        "No tools/call activity for too long. Graceful idle shutdown."
+                    );
+                    std::process::exit(0);
+                }
+
                 let notification = telemetry_notification(&mut system);
                 let encoded = serde_json::to_string(&notification)
-                    .context("failed to serialize fleet telemetry notification")?;
+                    .map_err(|e| {
+                        SessionFailure::other(format!(
+                            "failed to serialize fleet telemetry notification: {e}"
+                        ))
+                    })?;
 
                 sink.send(Message::Text(encoded.into()))
                     .await
-                    .context("WS telemetry send error")?;
+                    .map_err(classify_connect_error)?;
             }
             msg_result = stream.next() => {
                 let Some(msg_result) = msg_result else {
-                    break;
+                    return Err(SessionFailure::orphan("hub stream closed unexpectedly"));
                 };
-                let msg = msg_result.context("WS receive error")?;
+                let msg = msg_result.map_err(classify_connect_error)?;
 
                 match msg {
                     // ── Incoming JSON-RPC request from the commander ──────────────
@@ -150,6 +209,10 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
                             }
                         };
 
+                        if server::is_tool_call_request(&payload) {
+                            last_tool_call_at = std::time::Instant::now();
+                        }
+
                         let response = server::dispatch(payload).await;
 
                         // Notifications (e.g. `notifications/initialized`) produce a
@@ -159,18 +222,22 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
                         }
 
                         let response_str = serde_json::to_string(&response)
-                            .context("failed to serialize JSON-RPC response")?;
+                            .map_err(|e| {
+                                SessionFailure::other(format!(
+                                    "failed to serialize JSON-RPC response: {e}"
+                                ))
+                            })?;
 
                         sink.send(Message::Text(response_str.into()))
                             .await
-                            .context("WS send error")?;
+                            .map_err(classify_connect_error)?;
                     }
 
                     // ── Keepalive: reply to Ping with Pong ────────────────────────
                     Message::Ping(data) => {
                         sink.send(Message::Pong(data))
                             .await
-                            .context("WS pong send failed")?;
+                            .map_err(classify_connect_error)?;
                     }
 
                     // ── Graceful close from server ────────────────────────────────
@@ -191,6 +258,69 @@ async fn connect_once(url: &str, token: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn classify_connect_error(err: WsError) -> SessionFailure {
+    match err {
+        WsError::Http(response) => {
+            let status = response.status();
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return SessionFailure::auth(format!(
+                    "hub rejected websocket handshake with HTTP {}",
+                    status
+                ));
+            }
+            SessionFailure::other(format!("websocket handshake failed with HTTP {status}"))
+        }
+        WsError::Io(ioe) => {
+            if is_unreachable_io(&ioe) {
+                SessionFailure::orphan(format!("hub unreachable: {ioe}"))
+            } else {
+                SessionFailure::other(format!("socket I/O error: {ioe}"))
+            }
+        }
+        other => {
+            let text = other.to_string();
+            if looks_unreachable_text(&text) {
+                SessionFailure::orphan(format!("hub unreachable: {text}"))
+            } else {
+                SessionFailure::other(format!("websocket error: {text}"))
+            }
+        }
+    }
+}
+
+fn is_unreachable_io(ioe: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        ioe.kind(),
+        ErrorKind::ConnectionRefused
+            | ErrorKind::TimedOut
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::NotConnected
+            | ErrorKind::AddrNotAvailable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+    )
+}
+
+fn looks_unreachable_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "connection refused",
+        "timed out",
+        "timeout",
+        "network unreachable",
+        "host unreachable",
+        "connection reset",
+        "broken pipe",
+        "eof",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn telemetry_notification(system: &mut System) -> serde_json::Value {
@@ -366,25 +496,72 @@ async fn request_fleet_config(
 /// the sole task running when the agent is started with `--connect`.
 pub async fn run(url: &str) -> anyhow::Result<()> {
     let token = auth_token()?;
+    let mut auth_reject_count: u32 = 0;
+    let mut orphan_count: u32 = 0;
 
     loop {
         tracing::info!(url, "dialing Fleet Commander (reverse WS tunnel)");
 
         match connect_once(url, &token).await {
             Ok(()) => {
+                auth_reject_count = 0;
+                orphan_count = 0;
                 tracing::warn!(
                     url,
                     delay_secs = RECONNECT_DELAY.as_secs(),
                     "WS session closed cleanly; will reconnect"
                 );
             }
-            Err(e) => {
-                tracing::warn!(
-                    url,
-                    error      = %e,
-                    delay_secs = RECONNECT_DELAY.as_secs(),
-                    "WS connection failed; will reconnect"
-                );
+            Err(failure) => {
+                match failure.kind {
+                    FailureKind::AuthRejected => {
+                        auth_reject_count = auth_reject_count.saturating_add(1);
+                        orphan_count = 0;
+                        tracing::warn!(
+                            url,
+                            attempt = auth_reject_count,
+                            max_attempts = AUTH_REJECT_MAX_ATTEMPTS,
+                            error = %failure.message,
+                            "WS auth rejected by hub"
+                        );
+                        if auth_reject_count >= AUTH_REJECT_MAX_ATTEMPTS {
+                            tracing::error!(
+                                url,
+                                "Fatal: Fleet Hub rejected connection. Invalid secret."
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                    FailureKind::HubUnreachable => {
+                        orphan_count = orphan_count.saturating_add(1);
+                        auth_reject_count = 0;
+                        tracing::warn!(
+                            url,
+                            attempt = orphan_count,
+                            max_attempts = ORPHAN_MAX_ATTEMPTS,
+                            error = %failure.message,
+                            delay_secs = RECONNECT_DELAY.as_secs(),
+                            "Hub unreachable; will retry"
+                        );
+                        if orphan_count >= ORPHAN_MAX_ATTEMPTS {
+                            tracing::info!(
+                                url,
+                                "Hub unreachable for too long. Assuming orphan state. Shutting down."
+                            );
+                            std::process::exit(0);
+                        }
+                    }
+                    FailureKind::Other => {
+                        auth_reject_count = 0;
+                        orphan_count = 0;
+                        tracing::warn!(
+                            url,
+                            error = %failure.message,
+                            delay_secs = RECONNECT_DELAY.as_secs(),
+                            "WS connection failed; will reconnect"
+                        );
+                    }
+                }
             }
         }
 

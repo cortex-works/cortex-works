@@ -202,6 +202,15 @@ pub(crate) async fn dispatch(req: Value) -> Value {
     }
 }
 
+/// Returns true when an inbound JSON-RPC payload is a tool execution request.
+/// Reverse-tunnel mode uses this to drive idle-suicide logic.
+pub(crate) fn is_tool_call_request(req: &Value) -> bool {
+    req.get("method")
+        .and_then(|m| m.as_str())
+        .map(|m| m == "tools/call")
+        .unwrap_or(false)
+}
+
 // ── MCP method implementations ────────────────────────────────────────────────
 
 fn initialize_result() -> Value {
