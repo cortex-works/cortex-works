@@ -45,9 +45,13 @@ use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::bootstrapper;
+use crate::db_util;
 use crate::events::{self, SyncEvent};
 use crate::rules_compiler;
-use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicEntry, TopicMessage};
+use crate::schema::{
+    FleetProfileCreate, FleetProfileUpdate, HeavyArtifact, MemoryEntry, SourceIde, TopicEntry,
+    TopicMessage,
+};
 use crate::settings_sync;
 use crate::storage_client::client as storage_client;
 use crate::storage_client::proto::{
@@ -551,6 +555,123 @@ async fn handle_status(State(state): State<AppState>) -> Json<StatusResponse> {
 /// `GET /api/health` — fast readiness probe for startup orchestrators.
 async fn handle_health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
+}
+
+fn validate_fleet_profile_payload(payload: &FleetProfileCreate) -> Result<(), String> {
+    if payload.node_name.trim().is_empty() {
+        return Err("node_name is required".to_string());
+    }
+    if payload.ip_address.trim().is_empty() {
+        return Err("ip_address is required".to_string());
+    }
+    if payload.username.trim().is_empty() {
+        return Err("username is required".to_string());
+    }
+    if payload.auth_method.trim().is_empty() {
+        return Err("auth_method is required".to_string());
+    }
+    if payload.auth_secret.trim().is_empty() {
+        return Err("auth_secret is required".to_string());
+    }
+    if payload.default_workspace_path.trim().is_empty() {
+        return Err("default_workspace_path is required".to_string());
+    }
+    Ok(())
+}
+
+/// `GET /api/fleet/profiles` — list all fleet machine profiles.
+async fn handle_list_fleet_profiles() -> impl IntoResponse {
+    match db_util::list_fleet_profiles() {
+        Ok(profiles) => (StatusCode::OK, Json(profiles)).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/fleet/profiles/:id` — fetch one fleet machine profile.
+async fn handle_get_fleet_profile(AxumPath(id): AxumPath<i64>) -> impl IntoResponse {
+    match db_util::get_fleet_profile(id) {
+        Ok(Some(profile)) => (StatusCode::OK, Json(profile)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("fleet profile id={} not found", id),
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/fleet/profiles` — create a fleet machine profile.
+async fn handle_create_fleet_profile(Json(payload): Json<FleetProfileCreate>) -> impl IntoResponse {
+    if let Err(error) = validate_fleet_profile_payload(&payload) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": error })),
+        )
+            .into_response();
+    }
+
+    match db_util::create_fleet_profile(&payload) {
+        Ok(profile) => (StatusCode::CREATED, Json(profile)).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `PUT /api/fleet/profiles/:id` — update selected fields on one profile.
+async fn handle_update_fleet_profile(
+    AxumPath(id): AxumPath<i64>,
+    Json(payload): Json<FleetProfileUpdate>,
+) -> impl IntoResponse {
+    match db_util::update_fleet_profile(id, &payload) {
+        Ok(Some(profile)) => (StatusCode::OK, Json(profile)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("fleet profile id={} not found", id),
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `DELETE /api/fleet/profiles/:id` — remove one profile.
+async fn handle_delete_fleet_profile(AxumPath(id): AxumPath<i64>) -> impl IntoResponse {
+    match db_util::delete_fleet_profile(id) {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("fleet profile id={} not found", id),
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /// `POST /api/pause` — Toggle the pause flag, return new state.
@@ -2311,6 +2432,13 @@ pub fn build_router(state: AppState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
+    if let Err(error) = db_util::init_fleet_profiles_schema() {
+        tracing::warn!(
+            target: "cortex_sync::api",
+            "failed to initialize fleet profile schema: {error}"
+        );
+    }
+
     Router::new()
         .route("/", get(handle_dashboard))
         .route("/api/memory", get(handle_memory))
@@ -2325,6 +2453,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/status", get(handle_status))
         .route("/api/pause", post(handle_pause))
         .route("/api/remember", post(handle_remember))
+        // ── Fleet Vault (Zero-Knowledge machine profiles) ───────────
+        .route("/api/fleet/profiles", get(handle_list_fleet_profiles))
+        .route("/api/fleet/profiles", post(handle_create_fleet_profile))
+        .route("/api/fleet/profiles/{id}", get(handle_get_fleet_profile))
+        .route("/api/fleet/profiles/{id}", put(handle_update_fleet_profile))
+        .route("/api/fleet/profiles/{id}", delete(handle_delete_fleet_profile))
         // ── Codebase Manager ────────────────────────────────────────        // Non-Codebase Chat Sync Engine
         .route("/api/sync/topic", post(handle_sync_topic))
         // Settings Layer

@@ -281,6 +281,54 @@ impl TopicEntry {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// FleetProfile — secure node profile metadata for Zero-Knowledge deploy flow
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetProfile {
+    pub id: i64,
+    pub node_name: String,
+    pub ip_address: String,
+    pub os_type: String,
+    pub username: String,
+    pub auth_method: String,
+    pub auth_secret: String,
+    pub default_workspace_path: String,
+    pub is_online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_specs: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetProfileCreate {
+    pub node_name: String,
+    pub ip_address: String,
+    pub os_type: String,
+    pub username: String,
+    pub auth_method: String,
+    pub auth_secret: String,
+    pub default_workspace_path: String,
+    #[serde(default)]
+    pub is_online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_specs: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FleetProfileUpdate {
+    pub node_name: Option<String>,
+    pub ip_address: Option<String>,
+    pub os_type: Option<String>,
+    pub username: Option<String>,
+    pub auth_method: Option<String>,
+    pub auth_secret: Option<String>,
+    pub default_workspace_path: Option<String>,
+    pub is_online: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_specs: Option<serde_json::Value>,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
