@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-const GC_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const GC_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
+pub const GC_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const GC_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 pub fn cortex_tmp_dir() -> PathBuf {
     dirs::home_dir()
@@ -12,7 +12,7 @@ pub fn cortex_tmp_dir() -> PathBuf {
         .join("tmp")
 }
 
-fn sweep_once(tmp_dir: &PathBuf) {
+pub fn sweep_once(tmp_dir: &PathBuf) {
     if fs::create_dir_all(tmp_dir).is_err() {
         return;
     }

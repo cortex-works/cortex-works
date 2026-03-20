@@ -30,6 +30,7 @@ pub mod platform;
 pub mod rag;
 pub mod rules_compiler;
 pub mod schema;
+pub mod garbage_collector;
 pub mod settings_sync;
 pub mod storage_client;
 pub mod writer;
@@ -601,6 +602,29 @@ pub async fn start_daemon(
                     }
                 }
                 Err(_) => tracing::info!("[cortex_sync] writer mutex poisoned"),
+            }
+        }
+    });
+
+    // ── Temp-file garbage collector ────────────────────────────────────────
+    // Sweeps ~/.cortex/tmp/ every 12 h, removing files older than 24 h.
+    // Must run in *both* embedded (Tauri) and headless modes.
+    let mut gc_shutdown_rx = shutdown_rx.clone();
+    tokio::spawn(async move {
+        let tmp_dir = garbage_collector::cortex_tmp_dir();
+        loop {
+            tokio::select! {
+                // Wait one GC interval, then sweep.
+                _ = tokio::time::sleep(garbage_collector::GC_INTERVAL) => {
+                    garbage_collector::sweep_once(&tmp_dir);
+                }
+                // Stop cleanly when the daemon shuts down.
+                changed = gc_shutdown_rx.changed() => {
+                    if changed.is_err() || *gc_shutdown_rx.borrow() {
+                        tracing::info!("[cortex_sync] GC stopped.");
+                        break;
+                    }
+                }
             }
         }
     });
