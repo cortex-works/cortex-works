@@ -32,6 +32,65 @@ use crate::fleet;
 /// How long each fleet operation waits for a node response before giving up.
 const EXECUTE_TIMEOUT: Duration = Duration::from_secs(60);
 
+// ── Fleet-leader HTTP fallback ────────────────────────────────────────────────
+//
+// When this cortex-mcp instance is not the fleet leader (port 47476 is held by
+// another process that started first), forward fleet queries and dispatches to
+// the leader's REST API so thin-client MCP instances can still see/use nodes.
+
+fn fleet_leader_url() -> String {
+    format!("http://localhost:{}", fleet::FLEET_PORT)
+}
+
+/// GET /fleet/network-map from the fleet leader. Returns None on any error.
+fn query_fleet_leader_network_map() -> Option<Value> {
+    let url = format!("{}/fleet/network-map", fleet_leader_url());
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().ok()?;
+    if resp.status().is_success() {
+        resp.json::<Value>().ok()
+    } else {
+        None
+    }
+}
+
+/// POST /fleet/execute to the fleet leader. Used when the target node is not
+/// in this process's local NODE_REGISTRY (thin-client mode).
+fn execute_via_fleet_leader(
+    target_node: &str,
+    tool_name: &str,
+    parameters: &Value,
+) -> Result<String, String> {
+    let url = format!("{}/fleet/execute", fleet_leader_url());
+    let body = json!({
+        "target_node": target_node,
+        "tool_name":   tool_name,
+        "parameters":  parameters,
+    });
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(65)) // slightly > EXECUTE_TIMEOUT
+        .build()
+        .map_err(|e| format!("HTTP client build failed: {e}"))?;
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .map_err(|e| format!("fleet leader HTTP request failed: {e}"))?;
+    let json: Value = resp
+        .json()
+        .map_err(|e| format!("fleet leader response parse error: {e}"))?;
+    if let Some(err) = json.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_string());
+    }
+    if let Some(result) = json.get("result") {
+        return Ok(result.as_str().unwrap_or(&result.to_string()).to_string());
+    }
+    Err("fleet leader returned unexpected response".to_string())
+}
+
 // ── Handler ───────────────────────────────────────────────────────────────────
 
 pub fn fleet_handler(
@@ -252,6 +311,15 @@ fn fleet_network_map() -> Result<String, String> {
         })
         .collect();
 
+    // ── HTTP fallback: delegate to fleet leader if we're a thin client ────
+    if nodes.is_empty() {
+        if let Some(map) = query_fleet_leader_network_map() {
+            if map.get("nodes").and_then(|n| n.as_array()).map_or(false, |a| !a.is_empty()) {
+                return serde_json::to_string_pretty(&map).map_err(|e| e.to_string());
+            }
+        }
+    }
+
     let active_mirrors: Vec<Value> = fleet::MIRROR_LINKS
         .iter()
         .map(|e| {
@@ -293,8 +361,32 @@ fn list_nodes() -> Result<String, String> {
         })
         .collect();
 
-    let count = nodes.len();
-    serde_json::to_string_pretty(&json!({ "count": count, "nodes": nodes }))
+    if !nodes.is_empty() {
+        let count = nodes.len();
+        return serde_json::to_string_pretty(&json!({ "count": count, "nodes": nodes }))
+            .map_err(|e| e.to_string());
+    }
+
+    // ── HTTP fallback: query fleet leader if we're a thin client ──────────
+    if let Some(map) = query_fleet_leader_network_map() {
+        if let Some(remote_nodes) = map.get("nodes").and_then(|n| n.as_array()) {
+            if !remote_nodes.is_empty() {
+                let simplified: Vec<Value> = remote_nodes
+                    .iter()
+                    .map(|n| json!({
+                        "hostname": n.get("hostname").and_then(|v| v.as_str()).unwrap_or("unknown"),
+                        "os":       n.get("os").and_then(|v| v.as_str()).unwrap_or("unknown"),
+                        "arch":     n.get("arch").and_then(|v| v.as_str()).unwrap_or("unknown"),
+                    }))
+                    .collect();
+                let count = simplified.len();
+                return serde_json::to_string_pretty(&json!({ "count": count, "nodes": simplified }))
+                    .map_err(|e| e.to_string());
+            }
+        }
+    }
+
+    serde_json::to_string_pretty(&json!({ "count": 0usize, "nodes": [] }))
         .map_err(|e| e.to_string())
 }
 
@@ -340,7 +432,18 @@ fn fleet_execute(args: &Value) -> Result<String, String> {
     let payload_str =
         serde_json::to_string(&payload).map_err(|e| format!("serialisation error: {e}"))?;
 
-    let rx = fleet::send_to_node(target, &request_id, &payload_str).map_err(|e| e)?;
+    let rx = match fleet::send_to_node(target, &request_id, &payload_str) {
+        Ok(rx) => rx,
+        Err(_) => {
+            // Node not in local registry — forward to the fleet leader via HTTP.
+            tracing::debug!(
+                target_node = target,
+                tool        = tool_name,
+                "cortex_fleet_execute: node not local, delegating to fleet leader"
+            );
+            return execute_via_fleet_leader(target, tool_name, &parameters);
+        }
+    };
 
     tracing::debug!(
         target_node = target,
