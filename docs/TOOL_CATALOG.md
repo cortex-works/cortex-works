@@ -1,6 +1,6 @@
 # Cortex-Works Tool Catalog
 
-> **Total exposed tools: 38** (verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
+> **Total exposed tools: 39** (verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
 >
 > Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action.
 
@@ -12,7 +12,8 @@
 | Tool | Description |
 |------|-------------|
 | `cortex_context_preflight` | **Always call at the start of a new task.** Retrieves long-term memory, architectural constraints, and recent context for the current workspace based on the user's task description. |
-| `cortex_memory_manager` | **[Router]** All long-term memory operations. Actions: `store`, `retrieve`, `search`, `semantic_search`, `delete`, `list`. Passing `project_path`/`tags`/`start_date`/`end_date`/`top_k` with `semantic_search` routes to the decision-memory retriever; otherwise runs vector semantic search. |
+| `cortex_memory_manager` | **[Router]** Memory CRUD operations. Actions: `store`, `retrieve`, `delete`, `list`. |
+| `cortex_memory_search` | Unified memory search tool. Parameters: `query` (optional), `tags` (optional), `use_vector_search` (default `false`). When `use_vector_search=true`, routes to vector-backed decision search with optional `project_path`, `start_date`, `end_date`, `top_k`. |
 | `cortex_learn_rule` | Save a project constraint or best-practice to the agent_rules DB. Injected at every session start via `cortex://rules/active`. |
 | `cortex_get_rules` | Load and merge project rules from 3 YAML tiers (global → team → project). Unlocks the mutation gate. |
 | `cortex_checkpoint_manager` | **[Router]** Checkpoint and Chronos flows. Actions: `save` (persist vector blueprint), `search` (semantic lookup), `chronos_snapshot` (capture symbol to timeline), `chronos_rollback` (restore symbols from a tag). |
@@ -37,7 +38,7 @@
 
 | Tool | Description |
 |------|-------------|
-| `cortex_fs_manage` | Write, patch, create, delete, rename, move, or copy files/directories. Use for physical filesystem changes, not structural code edits. |
+| `cortex_fs_manage` | Write, patch, create, delete, rename, move, or copy files/directories. Use for physical filesystem changes, not structural code edits. NOTE: Do not use this tool for minor structural edits to JSON, YAML, HTML, or SQL files. Use dedicated `cortex_act_edit_*` or `cortex_act_sql_surgery` tools instead to preserve formatting. |
 | `cortex_act_shell_exec` | Run a bounded shell command synchronously. Use `run_diagnostics=true` for `cargo`/`tsc`/`go` compiler checks. Not for long-running processes. |
 | `cortex_job_manager` | Start/poll/kill/list/logs background shell jobs. Actions: `start`, `poll`, `kill`, `list`, `logs`. |
 | `cortex_act_batch_execute` | Execute multiple Cortex tool calls in one round-trip. Runs sequentially with optional fail-fast. |
@@ -114,7 +115,7 @@ Zero-Knowledge policy: for node bootstrap/deploy, use `cortex_fleet_wakeup` inst
 
 | Router Tool | Enum Field | Sub-Actions |
 |-------------|-----------|-------------|
-| `cortex_memory_manager` | `action` | `store`, `retrieve`, `search`, `semantic_search`, `delete`, `list` |
+| `cortex_memory_manager` | `action` | `store`, `retrieve`, `delete`, `list` |
 | `cortex_code_investigator` | `action` | `analyze_symbol`, `search_exact`, `search_semantic` |
 | `cortex_checkpoint_manager` | `action` | `save`, `search`, `chronos_snapshot`, `chronos_rollback` |
 | `cortex_structured_editor` | `action` | `data_graph`, `markup`, `sql`, `scaffold` |

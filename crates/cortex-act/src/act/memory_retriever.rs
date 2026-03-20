@@ -1,4 +1,4 @@
-//! `cortex_memory_retriever` — semantic search over global memory.
+//! Backend for `cortex_memory_search` vector mode.
 //!
 //! On each call the text query is first embedded into a 512-dim vector using
 //! `cortex_db::embed::embed_query` (backed by `model2vec-rs` /

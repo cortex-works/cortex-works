@@ -20,7 +20,7 @@
 //! | `cortex_scout_deep_research` | deep_research (multi-hop)                        |
 //!
 //! *Discarded:* `research_history` / `memory_search` — replaced by
-//! `cortex_memory_retriever` from `cortex-act` + unified `cortex-db`.
+//! `cortex_memory_search` vector mode from `cortex-act` + unified `cortex-db`.
 
 use anyhow::Result;
 use serde_json::{Value, json};

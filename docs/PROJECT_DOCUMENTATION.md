@@ -67,7 +67,7 @@ Remote execution is handled separately by `crates/cortex-remote`. It is not part
 
 - `cortex-mcp` remains the single public MCP entrypoint.
 - `cortex-remote` can run in passive SSE mode or reverse-tunnel mode, letting fleet-managed nodes execute tools from inside private networks or container-only environments.
-- The old runtime mutation gate is no longer enforced. `cortex_memory_retriever` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
+- The old runtime mutation gate is no longer enforced. `cortex_memory_search` and `cortex_get_rules` are still useful preflight tools, but edits are not blocked behind them.
 - LLM provider settings are stored via `cortex-sync` and consumed by the chat extension plus MCP prompt-compression/response tools.
 - Installing `apps/cortex-chat-ext` removes the legacy `Hero.cortex-antigravity-bridge` extension from that IDE so chat capture stays single-source.
 - Short non-English prompts are no longer returned unchanged by the chat normalization fast path; unknown short prompts now fall through to the configured translation model.

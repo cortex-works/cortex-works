@@ -1,8 +1,7 @@
 //! Memory tools exposed to the AI agent via MCP.
 //!
-//! Phase 73 consolidates the prior single-purpose memory tools into the
-//! router-style `cortex_memory_manager`, while keeping the underlying
-//! execution logic intact.
+//! Memory tools expose context preflight, CRUD memory management, and a
+//! unified search interface.
 
 use std::path::PathBuf;
 
@@ -22,13 +21,14 @@ pub fn memory_handler(
     match name {
         "cortex_context_preflight" => context_preflight(args),
         "cortex_memory_manager" => memory_manager(args, workspace_roots),
+        "cortex_memory_search" => memory_search(args, workspace_roots),
         _ => Err(format!("Unknown memory tool: {name}")),
     }
 }
 
 // ── Tool implementations ──────────────────────────────────────────────────────
 
-fn memory_manager(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
+fn memory_manager(args: &Value, _workspace_roots: &[PathBuf]) -> Result<String, String> {
     let action = args["action"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -37,14 +37,88 @@ fn memory_manager(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, S
     match action {
         "store" => store(args),
         "retrieve" => retrieve(args),
-        "search" => search(args),
-        "semantic_search" => semantic_search_router(args, workspace_roots),
         "delete" => delete(args),
         "list" => list(),
         _ => Err(format!(
-            "Unsupported memory action '{action}'. Expected one of: store, retrieve, search, semantic_search, delete, list."
+            "Unsupported memory action '{action}'. Expected one of: store, retrieve, delete, list."
         )),
     }
+}
+
+fn memory_search(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let tags: Vec<String> = args
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let use_vector_search = args
+        .get("use_vector_search")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if use_vector_search {
+        if query.is_empty() {
+            return Err("'query' is required when use_vector_search=true".to_string());
+        }
+
+        let mut remapped = args.clone();
+        remapped["query"] = Value::String(query);
+        remapped["tags"] = serde_json::to_value(&tags).unwrap_or(Value::Array(vec![]));
+        return semantic_search_decisions(&remapped, workspace_roots);
+    }
+
+    if query.is_empty() && tags.len() == 1 {
+        let entries = memory::memory().search_by_tag(&tags[0])?;
+        return serde_json::to_string(&entries).map_err(|e| format!("Serialisation error: {e}"));
+    }
+
+    let query_lc = query.to_lowercase();
+    let tag_filters_lc: Vec<String> = tags.iter().map(|tag| tag.to_lowercase()).collect();
+
+    let entries = memory::memory().list_all()?;
+    let filtered: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| {
+            if !tag_filters_lc.is_empty() {
+                let entry_tags: Vec<String> = entry.tags.iter().map(|t| t.to_lowercase()).collect();
+                let has_tag = tag_filters_lc.iter().any(|needle| entry_tags.iter().any(|tag| tag == needle));
+                if !has_tag {
+                    return false;
+                }
+            }
+
+            if !query_lc.is_empty() {
+                let haystack = format!(
+                    "{} {} {}",
+                    entry.key.to_lowercase(),
+                    entry.value.to_lowercase(),
+                    entry.tags.join(" ").to_lowercase()
+                );
+                if !haystack.contains(&query_lc) {
+                    return false;
+                }
+            }
+
+            true
+        })
+        .collect();
+
+    serde_json::to_string(&filtered).map_err(|e| format!("Serialisation error: {e}"))
 }
 
 fn context_preflight(args: &Value) -> Result<String, String> {
@@ -137,77 +211,6 @@ fn retrieve(args: &Value) -> Result<String, String> {
     }
 }
 
-fn search(args: &Value) -> Result<String, String> {
-    let tag = args
-        .get("tag")
-        .or_else(|| args.get("query"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or("'tag' is required for action='search'")?;
-
-    let entries = memory::memory().search_by_tag(tag)?;
-
-    if entries.is_empty() {
-        return Ok(format!("No memory entries found with tag '{tag}'"));
-    }
-
-    serde_json::to_string(&entries)
-        .map_err(|e| format!("Serialisation error: {e}"))
-}
-
-fn semantic_search_basic(args: &Value) -> Result<String, String> {
-    let query = args["query"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("'query' is required for action='semantic_search'")?;
-
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
-        .unwrap_or(3)
-        .max(1);
-
-    let results = memory::memory().semantic_search(query, limit)?;
-
-    if results.is_empty() {
-        return Ok(format!("No semantic memory matches found for '{query}'"));
-    }
-
-    let rendered = results
-        .iter()
-        .enumerate()
-        .map(|(index, (key, value, distance))| {
-            format!(
-                "{}. key: {}\n   distance: {:.4}\n   value: {}",
-                index + 1,
-                key,
-                distance,
-                value
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-
-    Ok(rendered)
-}
-
-fn semantic_search_router(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
-    if uses_memory_retriever(args) {
-        semantic_search_decisions(args, workspace_roots)
-    } else {
-        semantic_search_basic(args)
-    }
-}
-
-fn uses_memory_retriever(args: &Value) -> bool {
-    args.get("project_path").and_then(|v| v.as_str()).is_some()
-        || args.get("start_date").and_then(|v| v.as_str()).is_some()
-        || args.get("end_date").and_then(|v| v.as_str()).is_some()
-        || args.get("top_k").and_then(|v| v.as_u64()).is_some()
-        || args.get("tags").and_then(|v| v.as_array()).is_some()
-}
-
 fn semantic_search_decisions(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
     let mut remapped = args.clone();
     if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
@@ -221,7 +224,7 @@ fn semantic_search_decisions(args: &Value, workspace_roots: &[PathBuf]) -> Resul
     }
 
     cortex_act::act::memory_retriever::run(&remapped)
-        .map_err(|e| format!("cortex_memory_manager semantic_search failed: {e}"))
+        .map_err(|e| format!("cortex_memory_search failed: {e}"))
 }
 
 fn delete(args: &Value) -> Result<String, String> {
@@ -301,14 +304,14 @@ pub fn register_tools() -> Vec<CortexTool> {
             name: "cortex_memory_manager".to_string(),
             schema: json!({
                 "name": "cortex_memory_manager",
-                "description": "Router tool for all long-term memory operations. Select an action from the enum and provide the corresponding parameters. Actions: store, retrieve, search, semantic_search, delete, list. For action='semantic_search', providing project_path, tags, start_date, end_date, or top_k routes to the existing decision-memory retriever; otherwise it runs vector semantic search over long-term memory entries.",
+                "description": "Router tool for memory CRUD operations. Select an action from the enum and provide the corresponding parameters. Actions: store, retrieve, delete, list.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["store", "retrieve", "search", "semantic_search", "delete", "list"],
-                            "description": "store: persist a memory entry. retrieve: fetch one entry by key. search: search by tag. semantic_search: vector search or decision retriever. delete: remove a key. list: list all entries."
+                            "enum": ["store", "retrieve", "delete", "list"],
+                            "description": "store: persist a memory entry. retrieve: fetch one entry by key. delete: remove a key. list: list all entries."
                         },
                         "key": {
                             "type": "string",
@@ -322,40 +325,10 @@ pub fn register_tools() -> Vec<CortexTool> {
                             "type": "string",
                             "description": "Backward-compatible alias for content when action='store'."
                         },
-                        "tag": {
-                            "type": "string",
-                            "description": "Tag to search when action='search'."
-                        },
-                        "query": {
-                            "type": "string",
-                            "description": "Query text for action='search' or action='semantic_search'."
-                        },
                         "tags": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "Classification tags for action='store', or retriever filters for action='semantic_search'."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Max results for vector semantic search. Default 3.",
-                            "default": 3
-                        },
-                        "project_path": {
-                            "type": "string",
-                            "description": "Workspace-prefixed or absolute project filter for action='semantic_search' decision retrieval mode."
-                        },
-                        "start_date": {
-                            "type": "string",
-                            "description": "ISO-8601 lower time bound for decision retrieval mode."
-                        },
-                        "end_date": {
-                            "type": "string",
-                            "description": "ISO-8601 upper time bound for decision retrieval mode."
-                        },
-                        "top_k": {
-                            "type": "integer",
-                            "description": "Max results for decision retrieval mode. Default 5.",
-                            "default": 5
+                            "description": "Classification tags for action='store'."
                         }
                     },
                     "required": ["action"]
@@ -363,6 +336,54 @@ pub fn register_tools() -> Vec<CortexTool> {
             }),
             handler:       ToolHandler::Sync(memory_handler),
             is_mutation:   true,
+            is_rules_reader: true,
+        },
+
+        // ── cortex_memory_search ───────────────────────────────────────
+        CortexTool {
+            name: "cortex_memory_search".to_string(),
+            schema: json!({
+                "name": "cortex_memory_search",
+                "description": "Unified memory search tool. Supports keyword/tag filtering and optional vector search routing.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Optional keyword query. Required when use_vector_search=true."
+                        },
+                        "tags": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional tag filters. At least one matching tag is required."
+                        },
+                        "use_vector_search": {
+                            "type": "boolean",
+                            "description": "When true, route to vector-backed decision search.",
+                            "default": false
+                        },
+                        "project_path": {
+                            "type": "string",
+                            "description": "Optional project path filter (vector mode)."
+                        },
+                        "start_date": {
+                            "type": "string",
+                            "description": "Optional ISO-8601 lower time bound (vector mode)."
+                        },
+                        "end_date": {
+                            "type": "string",
+                            "description": "Optional ISO-8601 upper time bound (vector mode)."
+                        },
+                        "top_k": {
+                            "type": "integer",
+                            "description": "Optional max results for vector mode. Default 5.",
+                            "default": 5
+                        }
+                    }
+                }
+            }),
+            handler:       ToolHandler::Sync(memory_handler),
+            is_mutation:   false,
             is_rules_reader: true,
         },
     ]

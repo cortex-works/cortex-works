@@ -27,6 +27,8 @@ export interface MemoryEntry {
   decision: string;
   /** Repository or project name. */
   codebase: string;
+  /** Absolute project path when provided by the backend. */
+  project_path?: string;
   /** Normalised IDE/agent source. */
   ide: IdeKey;
   /** ISO-8601 timestamp. */

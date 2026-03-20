@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import AddMemoryModal from "../components/AddMemoryModal";
 import FilterBar from "../components/FilterBar";
 import MemoryCard from "../components/MemoryCard";
@@ -61,25 +60,6 @@ function dayLabel(iso: string): string {
   return d.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
 }
 
-function filterEntries(entries: MemoryEntry[], f: FilterState): MemoryEntry[] {
-  return entries.filter((e) => {
-    if (f.codebase && e.codebase !== f.codebase) return false;
-    if (f.ide && e.ide !== f.ide) return false;
-    if (f.tags.size > 0 && ![...f.tags].every((t) => e.tags.includes(t)))
-      return false;
-    if (f.query) {
-      const q = f.query.toLowerCase();
-      if (
-        !e.intent.toLowerCase().includes(q) &&
-        !e.decision.toLowerCase().includes(q) &&
-        !e.tags.some((t) => t.includes(q))
-      )
-        return false;
-    }
-    return true;
-  });
-}
-
 /** Group entries by calendar day label (newest first). */
 function groupByDay(
   entries: MemoryEntry[]
@@ -104,9 +84,22 @@ const DEFAULT_FILTER: FilterState = {
   query: "",
 };
 
+type TimelineQueryResponse = {
+  items: MemoryEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+};
+
+const PAGE_SIZE = 100;
+
 export default function TimelinePage() {
   const [filter, setFilter]   = useState<FilterState>(DEFAULT_FILTER);
   const [entries, setEntries]  = useState<MemoryEntry[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading]  = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [viewMode, setViewMode] = useState<"cards" | "feed">("cards");
@@ -125,62 +118,52 @@ export default function TimelinePage() {
     localStorage.setItem("cortex-sync:humanEdited", JSON.stringify([...editedIds]));
   }, [editedIds]);
 
-  useEffect(() => {
-    // Load from both sources in parallel: JSONL file (get_memories) and
-    // SQLite mirror (get_memory_timeline).  Merge and deduplicate by
-    // session_id | id so the user sees a complete, non-duplicate feed.
-    const dedup = (all: MemoryEntry[]): MemoryEntry[] => {
-      const map = new Map<string, MemoryEntry>();
-      const oldestFirst = [...all].sort(
-        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-      );
-      for (const e of oldestFirst) map.set(e.session_id || e.id, e);
-      return [...map.values()].sort(
-        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-      );
-    };
+  const fetchTimeline = useCallback(async () => {
+    setLoading(true);
+    try {
+      const payload = {
+        keyword: filter.query,
+        source_ides: filter.ide ? [filter.ide] : [],
+        project_paths: filter.codebase ? [filter.codebase] : [],
+        tags: [...filter.tags],
+        limit: PAGE_SIZE,
+        offset,
+      };
 
-    Promise.allSettled([
-      invoke<MemoryEntry[]>("get_memories", { limit: 200, since: null }),
-      invoke<MemoryEntry[]>("get_memory_timeline", { limit: 200 }),
-    ]).then(([journalResult, dbResult]) => {
-      const journal = journalResult.status === "fulfilled" ? journalResult.value : [];
-      const db      = dbResult.status      === "fulfilled" ? dbResult.value      : [];
-      const merged  = dedup([...journal, ...db]);
-      if (merged.length > 0) setEntries(merged);
-    }).finally(() => setLoading(false));
+      const res = await fetch(`${API}/api/memory/timeline/query`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
 
-    // Live push via SSE — daemon broadcasts every write_entry() call.
-    const es = new EventSource("http://127.0.0.1:47474/api/memory/stream");
-    es.onmessage = (ev) => {
-      try {
-        const entry: MemoryEntry = JSON.parse(ev.data);
-        setEntries((prev) => {
-          const map = new Map<string, MemoryEntry>();
-          // Sort oldest first so newer entries overwrite older ones in the map
-          const oldestFirst = [...prev].sort(
-            (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-          );
-          for (const e of oldestFirst) {
-            const key = e.session_id || e.id;
-            map.set(key, e);
-          }
-          const newKey = entry.session_id || entry.id;
-          map.set(newKey, entry);
-          return [...map.values()].sort(
-            (a, b) =>
-              new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-          );
-        });
-      } catch {
-        // Malformed event — ignore.
+      if (!res.ok) {
+        throw new Error(await res.text().catch(() => res.statusText));
       }
+
+      const data: TimelineQueryResponse = await res.json();
+      setEntries(data.items ?? []);
+      setTotalCount(data.total ?? 0);
+      setHasMore(Boolean(data.has_more));
+    } finally {
+      setLoading(false);
+    }
+  }, [filter, offset]);
+
+  useEffect(() => {
+    fetchTimeline();
+  }, [fetchTimeline]);
+
+  useEffect(() => {
+    // Live push via SSE — refresh current page when new data arrives.
+    const es = new EventSource("http://127.0.0.1:47474/api/memory/stream");
+    es.onmessage = () => {
+      fetchTimeline();
     };
     es.onerror = () => {
-      // EventSource reconnects automatically; no user action needed.
+      // EventSource reconnects automatically.
     };
     return () => es.close();
-  }, []);
+  }, [fetchTimeline]);
 
   // ── CRUD handlers ───────────────────────────────────────────────────────
 
@@ -202,6 +185,7 @@ export default function TimelinePage() {
   }, []);
 
   function handleFilterChange(next: Partial<FilterState>) {
+    setOffset(0);
     setFilter((prev) => ({ ...prev, ...next }));
   }
 
@@ -216,17 +200,12 @@ export default function TimelinePage() {
   );
 
   // Sort newest first, then apply active filters.
-  const sorted = useMemo(
+  const filtered = useMemo(
     () =>
       [...entries].sort(
         (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
       ),
     [entries]
-  );
-
-  const filtered = useMemo(
-    () => filterEntries(sorted, filter),
-    [sorted, filter]
   );
 
   const grouped = useMemo(() => groupByDay(filtered), [filtered]);
@@ -302,7 +281,7 @@ export default function TimelinePage() {
       <FilterBar
         filter={filter}
         onFilterChange={handleFilterChange}
-        totalCount={sorted.length}
+        totalCount={totalCount}
         filteredCount={filtered.length}
         codebases={allCodebases}
         tags={allTags}
@@ -367,6 +346,28 @@ export default function TimelinePage() {
             </section>
           ))
         )}
+
+        <div className="mt-6 flex items-center justify-between border-t border-border pt-4">
+          <span className="text-[12px] text-zinc-500 font-mono">
+            Showing {entries.length === 0 ? 0 : offset + 1}-{offset + entries.length} of {totalCount}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+              disabled={offset === 0 || loading}
+              className="px-3 py-1.5 rounded-md border border-border text-[12px] text-zinc-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-surface-2"
+            >
+              Prev
+            </button>
+            <button
+              onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+              disabled={!hasMore || loading}
+              className="px-3 py-1.5 rounded-md border border-border text-[12px] text-zinc-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-surface-2"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

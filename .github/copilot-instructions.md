@@ -32,7 +32,7 @@ apps/
 | Short commands / builds | `cortex_act_shell_exec` — always `run_diagnostics=true` for Rust builds |
 | Long-running jobs | `cortex_job_manager` (actions: `start`, `poll`, `kill`) |
 | Batch independent ops | `cortex_act_batch_execute` |
-| Recall past decisions | `cortex_memory_retriever` |
+| Recall past decisions | `cortex_memory_search` |
 | Reload MCP worker | `cortex_mcp_hot_reload` |
 | Save before risky edits | `cortex_save_checkpoint` |
 
@@ -50,7 +50,7 @@ apps/
 ## Workflow
 
 ```
-1. cortex_memory_retriever        — recall context
+1. cortex_memory_search           — recall context
 2. cortex_code_explorer           — start with workspace_topology, then map specific roots
 3. cortex_save_checkpoint         — before any destructive/risky edit
 4. edit via correct tool above

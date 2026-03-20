@@ -1238,7 +1238,7 @@ action='search_semantic': concept-based vector search — requires 'query' (natu
         // ── File System God (write / patch / mkdir / delete / rename / move / copy) ──
         json!({
             "name": "cortex_fs_manage",
-            "description": "Write, patch, create, delete, rename, move, or copy files/directories. Use this for physical filesystem changes, not structural code edits.",
+            "description": "Write, patch, create, delete, rename, move, or copy files/directories. Use this for physical filesystem changes, not structural code edits. NOTE: Do not use this tool for minor structural edits to JSON, YAML, HTML, or SQL files. Use the dedicated cortex_act_edit_* or cortex_act_sql_surgery tools instead to preserve formatting.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

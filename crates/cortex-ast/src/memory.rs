@@ -202,7 +202,7 @@ impl MemoryStore {
         let pool = match cortex_db::LanceDb::open_default_sync() {
             Ok(p) => p,
             Err(e) => {
-                tracing::warn!("cortex_memory_retriever: cannot open LanceDB: {e}");
+                tracing::warn!("cortex_memory_search: cannot open LanceDB: {e}");
                 return Self {
                     entries: Vec::new(),
                     vectors: Vec::new(),
@@ -215,7 +215,7 @@ impl MemoryStore {
         let json_rows = match cortex_db::memory_store::load_all_json(&pool) {
             Ok(rows) => rows,
             Err(e) => {
-                tracing::warn!("cortex_memory_retriever: SQLite read failed: {e}");
+                tracing::warn!("cortex_memory_search: SQLite read failed: {e}");
                 return Self {
                     entries: Vec::new(),
                     vectors: Vec::new(),

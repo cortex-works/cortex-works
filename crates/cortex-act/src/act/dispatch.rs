@@ -369,19 +369,6 @@ pub fn execute_single(
             .map_err(|e| format!("cortex_act_shell_exec failed: {}", e))
         }
 
-        // ── Unknown ───────────────────────────────────────────────────────
-        "cortex_memory_retriever" => {
-            let mut remapped = args.clone();
-            if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
-                remapped["project_path"] = Value::String(crate::act::pathing::resolve_path_string(
-                    workspace_roots,
-                    project_path,
-                ));
-            }
-            crate::act::memory_retriever::run(&remapped)
-                .map_err(|e| format!("cortex_memory_retriever failed: {e}"))
-        }
-
         "cortex_semantic_code_search" => {
             let mut remapped = args.clone();
             if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
@@ -508,7 +495,7 @@ pub fn execute_single(
              cortex_job_manager, \
              cortex_act_edit_data_graph, cortex_act_edit_markup, cortex_act_sql_surgery, \
              cortex_act_shell_exec, cortex_act_batch_execute, \
-             cortex_memory_retriever, cortex_semantic_code_search, cortex_search_exact, \
+             cortex_semantic_code_search, cortex_search_exact, \
              cortex_learn_rule, cortex_mcp_hot_reload, \
              cortex_lsp_hover, cortex_lsp_goto_def, \
              cortex_save_checkpoint, cortex_search_checkpoint, \

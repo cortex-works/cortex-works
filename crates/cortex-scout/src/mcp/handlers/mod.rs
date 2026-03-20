@@ -6,7 +6,7 @@ pub mod fetch_then_extract;
 pub mod human_auth_session;
 pub mod non_robot_search;
 pub mod proxy_manager;
-// research_history removed — replaced by cortex_memory_retriever in cortex-act
+// research_history removed — replaced by cortex_memory_search vector mode in cortex-act
 pub mod scrape_batch;
 pub mod scrape_url;
 pub mod search_structured;

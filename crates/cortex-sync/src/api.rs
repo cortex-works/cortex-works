@@ -416,6 +416,7 @@ fn entry_to_frontend_json(entry: &MemoryEntry) -> serde_json::Value {
         "session_id": entry.session_id,
         "intent": entry.intent,
         "decision": entry.decision,
+        "project_path": entry.project_path,
         "codebase": codebase,
         "ide": ide,
         "timestamp": entry.timestamp.to_rfc3339(),
@@ -645,8 +646,16 @@ async fn handle_memory_timeline_query(
                 }
             }
 
-            if !project_filters.is_empty() && !project_filters.contains(&entry.project_path) {
-                return false;
+            if !project_filters.is_empty() {
+                let codebase = Path::new(&entry.project_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&entry.project_path);
+                let matches_project = project_filters.contains(&entry.project_path);
+                let matches_codebase = project_filters.contains(codebase);
+                if !matches_project && !matches_codebase {
+                    return false;
+                }
             }
 
             if !tag_filters.is_empty() {
