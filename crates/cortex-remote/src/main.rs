@@ -69,11 +69,17 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let default_filter: tracing_subscriber::EnvFilter = if cfg!(debug_assertions) {
+        "cortex_remote=info".into()
+    } else {
+        "cortex_remote=warn".into()
+    };
+
     // ── Tracing (stderr only — stdout is reserved for future stdio mode)
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "cortex_remote=info".into()),
+                .unwrap_or(default_filter),
         )
         .with_target(false)
         .with_writer(std::io::stderr)

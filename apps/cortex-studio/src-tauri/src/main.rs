@@ -23,7 +23,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use cortex_sync::schema::SourceIde;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -768,7 +768,15 @@ fn get_chronos_checkpoints(namespace: Option<String>) -> Result<Vec<ChronosCheck
         return Err(format!("Chronos DB not found at {}", db_path.display()));
     }
 
-    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open Chronos DB: {e}"))?;
+    let conn = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("Failed to open Chronos DB: {e}"))?;
+    if let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
+        eprintln!("[studio] Chronos PRAGMA journal_mode=WAL failed (non-fatal): {e}");
+    }
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
     let query_all = "
         SELECT id, namespace, tag, file_path, symbol_name, created_at
         FROM checkpoints

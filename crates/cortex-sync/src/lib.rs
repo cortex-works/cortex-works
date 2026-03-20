@@ -35,8 +35,11 @@ pub mod storage_client;
 pub mod writer;
 
 use std::path::PathBuf;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -501,8 +504,13 @@ pub async fn start_daemon(
     let writer_evt = writer;
     let sync_flag = sync_running;
     let mod_flags = module_flags;
+    let studio_settings = config::load_studio_settings();
+    let debounce_window = Duration::from_secs(studio_settings.debounce_seconds.clamp(1, 30));
     tokio::spawn(async move {
         let mut rx = adapter_rx;
+        let mut recent_fingerprints: HashMap<u64, Instant> = HashMap::new();
+        let mut last_prune_at = Instant::now();
+
         while let Some(evt) = rx.recv().await {
             // Honor the global pause / resume toggle from the tray.
             if !sync_flag.load(Ordering::Relaxed) {
@@ -528,6 +536,36 @@ pub async fn start_daemon(
             if !tracked.is_empty() && !tracked.contains(&evt.project_path) {
                 continue;
             }
+
+            // Debounce duplicate adapter payloads. Some IDEs emit multiple
+            // near-identical events for the same underlying file write.
+            let now = Instant::now();
+            if last_prune_at.elapsed() >= debounce_window.saturating_mul(4) {
+                recent_fingerprints.retain(|_, ts| now.duration_since(*ts) <= debounce_window);
+                last_prune_at = now;
+            }
+
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            format!("{:?}", evt.source).hash(&mut hasher);
+            evt.session_id.hash(&mut hasher);
+            evt.project_path.hash(&mut hasher);
+            evt.intent.hash(&mut hasher);
+            evt.decision.hash(&mut hasher);
+            for file in &evt.files_touched {
+                file.hash(&mut hasher);
+            }
+            let fingerprint = hasher.finish();
+
+            if let Some(last_seen) = recent_fingerprints.get(&fingerprint) {
+                if now.duration_since(*last_seen) < debounce_window {
+                    tracing::debug!(
+                        "[cortex_sync] dropped duplicate adapter event within {}s window",
+                        debounce_window.as_secs()
+                    );
+                    continue;
+                }
+            }
+            recent_fingerprints.insert(fingerprint, now);
 
             let entry_session_id = evt
                 .session_id

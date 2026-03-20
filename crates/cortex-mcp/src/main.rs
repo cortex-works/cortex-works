@@ -73,10 +73,16 @@ pub static GLOBAL_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| 
 });
 
 fn init_tracing() {
+    let default_filter = if cfg!(debug_assertions) {
+        "info,lance=warn,datafusion=warn"
+    } else {
+        "warn,lance=error,datafusion=error"
+    };
+
     let _ = fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,lance=warn,datafusion=warn")),
+                .unwrap_or_else(|_| EnvFilter::new(default_filter)),
         )
         .with_writer(std::io::stderr)
         .with_target(true)
