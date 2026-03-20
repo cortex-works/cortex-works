@@ -38,6 +38,7 @@
 //! every WebSocket upgrade request and fails startup when this variable is unset.
 
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -65,6 +66,8 @@ use crate::memory::cortex_storage::{ListRulesRequest, cortex_storage_client::Cor
 /// cortex-remote's passive 47475).
 pub const FLEET_PORT: u16 = 47476;
 const BOOTSTRAP_RULE_SCOPE: &str = "bootstrap_payload";
+const INVALID_BEARER_LOG_COOLDOWN_SECS: u64 = 30;
+static LAST_INVALID_BEARER_LOG_TS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
 struct InferenceSettingsPayload {
@@ -364,7 +367,7 @@ fn resolve_fleet_secret() -> Result<String> {
     if let Ok(raw) = std::fs::read_to_string(&secret_path) {
         let secret = raw.trim();
         if !secret.is_empty() {
-            tracing::warn!(
+            tracing::info!(
                 target: "cortex_fleet",
                 path = %secret_path.display(),
                 "CORTEX_FLEET_SECRET not set; using persisted ~/.cortex/fleet_secret"
@@ -770,10 +773,7 @@ async fn register_handler(
         .map(|t| constant_time_eq(t.as_bytes(), state.secret.as_bytes()))
         .unwrap_or(false);
     if !authed {
-        tracing::warn!(
-            target: "cortex_fleet",
-            "Fleet: rejected node connection — invalid or missing Bearer token"
-        );
+        maybe_log_invalid_bearer_warning();
         return (StatusCode::UNAUTHORIZED, "Unauthorized: valid Bearer token required").into_response();
     }
 
@@ -783,6 +783,26 @@ async fn register_handler(
     let arch = header_str(&headers, "x-node-arch").unwrap_or_else(|| "unknown".into());
 
     ws.on_upgrade(move |socket| handle_node(socket, hostname, os, arch))
+}
+
+fn maybe_log_invalid_bearer_warning() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let last = LAST_INVALID_BEARER_LOG_TS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= INVALID_BEARER_LOG_COOLDOWN_SECS {
+        LAST_INVALID_BEARER_LOG_TS.store(now, Ordering::Relaxed);
+        tracing::warn!(
+            target: "cortex_fleet",
+            "Fleet: rejected node connection — invalid or missing Bearer token"
+        );
+    } else {
+        tracing::debug!(
+            target: "cortex_fleet",
+            "Fleet: rejected node connection — invalid or missing Bearer token"
+        );
+    }
 }
 
 // ── Per-node socket driver ────────────────────────────────────────────────────

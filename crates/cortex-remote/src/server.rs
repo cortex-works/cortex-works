@@ -50,13 +50,30 @@ use crate::tools;
 
 /// Resolves the auth token from `CORTEX_FLEET_SECRET`.
 fn resolve_auth_token() -> Result<String> {
-    let token = std::env::var("CORTEX_FLEET_SECRET")
-        .map_err(|_| anyhow::anyhow!("CORTEX_FLEET_SECRET is required for passive server mode"))?;
+    if let Ok(token) = std::env::var("CORTEX_FLEET_SECRET") {
+        let token = token.trim();
+        if token.is_empty() {
+            anyhow::bail!("CORTEX_FLEET_SECRET is set but empty; provide a non-empty PSK");
+        }
+        tracing::info!("Using auth token from CORTEX_FLEET_SECRET env var");
+        return Ok(token.to_string());
+    }
+
+    let secret_path = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("Could not resolve home directory for fleet secret"))?
+        .join(".cortex")
+        .join("fleet_secret");
+    let token = std::fs::read_to_string(&secret_path)
+        .map_err(|_| anyhow::anyhow!("CORTEX_FLEET_SECRET is not set and ~/.cortex/fleet_secret was not found for passive server mode"))?;
     let token = token.trim();
     if token.is_empty() {
-        anyhow::bail!("CORTEX_FLEET_SECRET is set but empty; provide a non-empty PSK");
+        anyhow::bail!("~/.cortex/fleet_secret is empty; provide a non-empty PSK");
     }
-    tracing::info!("Using auth token from CORTEX_FLEET_SECRET env var");
+    tracing::info!(
+        path = %secret_path.display(),
+        "Using auth token from persisted ~/.cortex/fleet_secret"
+    );
     Ok(token.to_string())
 }
 
