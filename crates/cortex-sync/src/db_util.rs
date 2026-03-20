@@ -14,8 +14,18 @@ const MASTER_KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 
 fn cortex_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("home directory not found")?;
-    let dir = home.join(".cortex");
+    let dir = if let Ok(custom) = std::env::var("CORTEX_HOME") {
+        let trimmed = custom.trim();
+        if trimmed.is_empty() {
+            let home = dirs::home_dir().context("home directory not found")?;
+            home.join(".cortex")
+        } else {
+            PathBuf::from(trimmed)
+        }
+    } else {
+        let home = dirs::home_dir().context("home directory not found")?;
+        home.join(".cortex")
+    };
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
 }
@@ -475,4 +485,130 @@ pub fn set_fleet_profile_online_state(
     .context("updating fleet profile online state")?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    fn with_temp_cortex_home<F>(test: F)
+    where
+        F: FnOnce(&std::path::Path),
+    {
+        let _guard = env_lock().lock().expect("env lock poisoned");
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let old = std::env::var("CORTEX_HOME").ok();
+
+        // SAFETY: guarded by a global mutex; tests update env serially.
+        unsafe {
+            std::env::set_var("CORTEX_HOME", temp.path());
+        }
+
+        test(temp.path());
+
+        // SAFETY: guarded by a global mutex; tests update env serially.
+        unsafe {
+            if let Some(prev) = old {
+                std::env::set_var("CORTEX_HOME", prev);
+            } else {
+                std::env::remove_var("CORTEX_HOME");
+            }
+        }
+    }
+
+    #[test]
+    fn auth_secret_is_encrypted_at_rest() {
+        with_temp_cortex_home(|home| {
+            init_fleet_profiles_schema().expect("schema init");
+
+            let payload = FleetProfileCreate {
+                node_name: "node-a".to_string(),
+                ip_address: "10.0.0.2".to_string(),
+                os_type: "linux".to_string(),
+                username: "hero".to_string(),
+                auth_method: "password".to_string(),
+                auth_secret: "super-secret-pass".to_string(),
+                default_workspace_path: "/opt/cortex".to_string(),
+                remote_binary_path: None,
+                is_online: false,
+                last_sync_specs: None,
+            };
+
+            let profile = create_fleet_profile(&payload).expect("create profile");
+            assert!(profile.auth_secret.starts_with("enc:v1:"));
+
+            let db = home.join("fleet_vault.db");
+            let conn = Connection::open(db).expect("open db");
+            let stored: String = conn
+                .query_row(
+                    "SELECT auth_secret FROM fleet_profiles WHERE node_name = 'node-a'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("read auth_secret");
+
+            assert!(stored.starts_with("enc:v1:"));
+            assert!(!stored.contains("super-secret-pass"));
+
+            let decrypted = decrypt_fleet_auth_secret(&stored).expect("decrypt");
+            assert_eq!(decrypted, "super-secret-pass");
+
+            let key_path = home.join("master.key");
+            assert!(key_path.exists());
+            let key_bytes = std::fs::read(key_path).expect("read master.key");
+            assert_eq!(key_bytes.len(), MASTER_KEY_LEN);
+        });
+    }
+
+    #[test]
+    fn plaintext_rows_are_migrated_to_encrypted() {
+        with_temp_cortex_home(|home| {
+            init_fleet_profiles_schema().expect("schema init");
+            let db = home.join("fleet_vault.db");
+            let conn = Connection::open(&db).expect("open db");
+
+            conn.execute(
+                "INSERT INTO fleet_profiles (
+                    node_name, ip_address, os_type, username,
+                    auth_method, auth_secret, default_workspace_path,
+                    remote_binary_path, is_online, last_sync_specs
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL)",
+                params![
+                    "legacy-node",
+                    "10.0.0.3",
+                    "linux",
+                    "hero",
+                    "password",
+                    "legacy-plain-secret",
+                    "/tmp",
+                    Option::<String>::None,
+                ],
+            )
+            .expect("insert plaintext row");
+
+            // Triggers open_fleet_vault_db() migration path.
+            let profile = get_fleet_profile_by_name("legacy-node")
+                .expect("lookup profile")
+                .expect("profile missing");
+            assert!(profile.auth_secret.starts_with("enc:v1:"));
+            let decrypted = decrypt_fleet_auth_secret(&profile.auth_secret).expect("decrypt");
+            assert_eq!(decrypted, "legacy-plain-secret");
+
+            let conn2 = Connection::open(&db).expect("reopen db");
+            let stored: String = conn2
+                .query_row(
+                    "SELECT auth_secret FROM fleet_profiles WHERE node_name = 'legacy-node'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("read migrated secret");
+            assert!(stored.starts_with("enc:v1:"));
+        });
+    }
 }

@@ -244,12 +244,29 @@ fn execute_ssh_wakeup(
 }
 
 fn redact_sensitive(input: &str, secrets: &[String]) -> String {
-    let mut redacted = input.to_string();
+    let mut tokens: Vec<String> = Vec::new();
     for secret in secrets {
-        if !secret.is_empty() {
-            redacted = redacted.replace(secret, "[REDACTED]");
+        if secret.is_empty() {
+            continue;
+        }
+
+        tokens.push(secret.clone());
+        tokens.push(format!("'{}'", secret));
+        tokens.push(format!("\"{}\"", secret));
+        tokens.push(wakeup_shell_single_quote(secret));
+        tokens.push(wakeup_powershell_single_quote(secret));
+    }
+
+    tokens.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    tokens.dedup();
+
+    let mut redacted = input.to_string();
+    for token in tokens {
+        if !token.is_empty() {
+            redacted = redacted.replace(&token, "[REDACTED]");
         }
     }
+
     redacted
 }
 
@@ -337,6 +354,26 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         "stderr": redacted_stderr,
     }))
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_sensitive_covers_raw_and_quoted_variants() {
+        let secret = "tok3n'abc".to_string();
+        let input = format!(
+            "raw={s} shell={shell} ps={ps} dq=\"{s}\" sq='{s}'",
+            s = secret,
+            shell = wakeup_shell_single_quote("tok3n'abc"),
+            ps = wakeup_powershell_single_quote("tok3n'abc")
+        );
+
+        let out = redact_sensitive(&input, &["tok3n'abc".to_string()]);
+        assert!(!out.contains("tok3n'abc"));
+        assert!(out.contains("[REDACTED]"));
+    }
 }
 
 fn fleet_link_manager(args: &Value) -> Result<String, String> {
