@@ -8,6 +8,24 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Signal handling — graceful SIGTERM / SIGINT shutdown
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Set to `true` by the SIGTERM/SIGINT handler.  The Housekeeper loop polls
+/// this flag and initiates a clean shutdown when it fires.
+static SIGTERM_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+/// Async-signal-safe handler: just set the flag; all cleanup happens on
+/// the Housekeeper thread which owns the AppHandle and the DaemonGuard.
+///
+/// Declared `unsafe extern "C"` to match `libc::sighandler_t` exactly,
+/// suppressing the "direct cast of function item into an integer" warning.
+#[cfg(unix)]
+unsafe extern "C" fn on_term(_: libc::c_int) {
+    SIGTERM_RECEIVED.store(true, Ordering::SeqCst);
+}
 use tauri::{
     AppHandle, Manager,
     menu::{MenuBuilder, SubmenuBuilder},
@@ -149,28 +167,31 @@ fn http_health_ready() -> bool {
         && resp.contains("\"status\":\"ok\"")
 }
 
+/// Probe whether the cortex-db gRPC port is bound.  This is informational
+/// only — the daemon does not own that port (cortex-mcp does), so its
+/// readiness never hard-blocks daemon startup.
 fn grpc_ready() -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], 47477));
     TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
 }
 
+/// Wait until the cortex-sync HTTP health endpoint answers `{"status":"ok"}`.
+///
+/// The gRPC port (47477) is explicitly excluded: that port is owned by
+/// `cortex-mcp` / the IDE adapter, not by this daemon.  Requiring it here
+/// caused the daemon to hard-exit whenever no IDE window was open.
 fn wait_for_ready(max_wait: Duration, poll_every: Duration) -> Result<(), String> {
     let start = Instant::now();
 
     loop {
-        let last_http_ok = http_health_ready();
-        let last_grpc_ok = grpc_ready();
-
-        if last_http_ok && last_grpc_ok {
+        if http_health_ready() {
             return Ok(());
         }
 
         if start.elapsed() >= max_wait {
             return Err(format!(
-                "startup readiness timeout after {}s (api/health={}, grpc:47477={})",
-                max_wait.as_secs(),
-                last_http_ok,
-                last_grpc_ok
+                "cortex-sync HTTP startup timeout after {}s (api/health still unreachable)",
+                max_wait.as_secs()
             ));
         }
 
@@ -615,13 +636,44 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            // ── Housekeeper loop ───────────────────────────────────────────
-            // Every 8 s: (1) reap zombie processes whose PIDs are still alive
-            // after their tasks completed, (2) write heartbeat with health
-            // telemetry so coordinators can apply Smart Scheduling Hints.
+            // ── SIGTERM / SIGINT handler ───────────────────────────────
+            // The signal function is async-signal-safe (only writes an
+            // AtomicBool).  Actual cleanup runs on the Housekeeper thread.
+            #[cfg(unix)]
+            unsafe {
+                libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
+                libc::signal(libc::SIGINT, on_term as *const () as libc::sighandler_t);
+            }
+
+            // ── Housekeeper loop ───────────────────────────────────────
+            // Every 8 s:
+            //  (1) Check for SIGTERM/SIGINT and gracefully quit.
+            //  (2) Reap zombie processes whose PIDs are still alive.
+            //  (3) Write heartbeat with health telemetry so coordinators
+            //      can apply Smart Scheduling Hints.
             let hb_flag = heartbeat_flag.clone();
+            let hk_app = app.handle().clone();
             std::thread::spawn(move || {
                 loop {
+                    // ── Graceful signal shutdown ───────────────────────
+                    if SIGTERM_RECEIVED.load(Ordering::SeqCst) {
+                        tracing::info!("[housekeeper] signal received — graceful shutdown");
+                        write_sync_state(false);
+                        if let Some(s) = hk_app.try_state::<SyncRunning>() {
+                            s.0.store(false, Ordering::SeqCst);
+                        }
+                        if let Some(g) = hk_app.try_state::<DaemonGuard>() {
+                            if let Ok(mut i) = g.0.lock() {
+                                drop(i.take());
+                            }
+                        }
+                        if let Some(e) = hk_app.try_state::<Exiting>() {
+                            e.0.store(true, Ordering::SeqCst);
+                        }
+                        hk_app.exit(0);
+                        return;
+                    }
+
                     reap_zombies(&housekeeper_registry);
                     write_heartbeat(hb_flag.load(Ordering::Relaxed));
                     std::thread::sleep(Duration::from_secs(8));
@@ -679,32 +731,38 @@ fn main() {
                                 tracing::info!(
                                     "🚀 Cortex-Works is fully online and ready for connections!"
                                 );
+                                // Log gRPC port status as informational only.
+                                tracing::info!(
+                                    "[cortex_daemon] cortex-db gRPC :47477 = {}",
+                                    if grpc_ready() { "up" } else { "not yet bound (cortex-mcp not running)" }
+                                );
                             }
                             Ok(Err(err)) => {
-                                tracing::error!("[cortex_daemon] {err}");
+                                // Degraded mode: cortex-sync is unhealthy but keep the tray alive
+                                // so the user can see the error and quit cleanly rather than finding
+                                // a phantom system-tray with no app behind it.
+                                tracing::warn!("[cortex_daemon] degraded startup: {err}");
                                 run_flag.store(false, Ordering::SeqCst);
                                 write_sync_state(false);
-                                if let Ok(mut g) = storage.lock() {
-                                    drop(g.take());
+                                if let Some(tray) = app_handle.tray_by_id("main") {
+                                    let _ = tray.set_tooltip(Some(
+                                        "CortexDaemon ⚠ — sync unavailable (see logs)",
+                                    ));
                                 }
-                                if let Some(exiting) = app_handle.try_state::<Exiting>() {
-                                    exiting.0.store(true, Ordering::SeqCst);
-                                }
-                                app_handle.exit(1);
+                                let _ = refresh_tray_menu(&app_handle);
                             }
                             Err(join_err) => {
                                 tracing::error!(
-                                    "[cortex_daemon] readiness join failure: {join_err}"
+                                    "[cortex_daemon] readiness check panicked: {join_err}"
                                 );
                                 run_flag.store(false, Ordering::SeqCst);
                                 write_sync_state(false);
-                                if let Ok(mut g) = storage.lock() {
-                                    drop(g.take());
+                                if let Some(tray) = app_handle.tray_by_id("main") {
+                                    let _ = tray.set_tooltip(Some(
+                                        "CortexDaemon ⚠ — startup error (see logs)",
+                                    ));
                                 }
-                                if let Some(exiting) = app_handle.try_state::<Exiting>() {
-                                    exiting.0.store(true, Ordering::SeqCst);
-                                }
-                                app_handle.exit(1);
+                                let _ = refresh_tray_menu(&app_handle);
                             }
                         }
                     }
