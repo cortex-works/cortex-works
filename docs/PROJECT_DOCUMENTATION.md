@@ -46,7 +46,7 @@ The current coordinated release line is `0.2.0-alpha`.
 
 Desktop and extension layer:
 - `apps/cortex-daemon`: tray controller for sync lifecycle and heartbeat telemetry.
-- `apps/cortex-studio`: Tauri + React desktop UI.
+- `apps/cortex-studio`: Tauri + React desktop UI, with startup autolaunch control and a global React error boundary fallback for crash-safe recovery.
 - `apps/cortex-chat-ext`: minimal-English compression extension with pending-queue UI. It talks directly to `cortex-sync` for normalization, chat history, memory sync, split Pending/Synced history sections, and clipboard-driven auto-sync of likely answers.
 
 ## Registry and tools

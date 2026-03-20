@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -43,6 +44,7 @@ interface StudioSettings {
   auto_cleanup: boolean;
   debounce_seconds: number;
   exclude_pattern: string;
+  launch_on_startup: boolean;
 }
 
 interface AdapterResetResponse {
@@ -322,6 +324,7 @@ export default function SettingsPage() {
     auto_cleanup: false,
     debounce_seconds: 3,
     exclude_pattern: "",
+    launch_on_startup: false,
   });
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -393,7 +396,20 @@ export default function SettingsPage() {
       const res = await fetch(`${API}/api/settings`);
       if (!res.ok) return;
       const data = await res.json() as StudioSettings;
-      setStudioSettings(data);
+      setStudioSettings(prev => ({
+        ...prev,
+        ...data,
+        launch_on_startup: data.launch_on_startup ?? prev.launch_on_startup,
+      }));
+    } catch {
+      // keep fallback
+    }
+  }, []);
+
+  const fetchAutostartEnabled = useCallback(async () => {
+    try {
+      const enabled = await invoke<boolean>("get_autostart_enabled");
+      setStudioSettings(prev => ({ ...prev, launch_on_startup: enabled }));
     } catch {
       // keep fallback
     }
@@ -460,7 +476,8 @@ export default function SettingsPage() {
     fetchProxyMetrics();
     fetchBootstrapSettings();
     fetchStudioSettings();
-  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings]);
+    fetchAutostartEnabled();
+  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings, fetchAutostartEnabled]);
 
   // ── Toggle pause ───────────────────────────────────────────────────────────
 
@@ -495,6 +512,32 @@ export default function SettingsPage() {
 
   const updateStudioSetting = <K extends keyof StudioSettings>(key: K, value: StudioSettings[K]) => {
     void saveStudioSettings({ ...studioSettings, [key]: value });
+  };
+
+  const updateLaunchOnStartup = async (value: boolean) => {
+    setSettingsSaving(true);
+    setSettingsNotice(null);
+
+    const next = { ...studioSettings, launch_on_startup: value };
+    setStudioSettings(next);
+
+    try {
+      await invoke("set_autostart_enabled", { enabled: value });
+
+      const res = await fetch(`${API}/api/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      });
+      if (!res.ok) throw new Error(await res.text());
+
+      setSettingsNotice("Startup preference saved.");
+      setTimeout(() => setSettingsNotice(null), 1800);
+    } catch (error) {
+      setSettingsNotice(`Save failed: ${String(error)}`);
+    } finally {
+      setSettingsSaving(false);
+    }
   };
 
   const resetAdapterStates = async () => {
@@ -558,6 +601,17 @@ export default function SettingsPage() {
             label="Auto-sync on startup"
             description="Re-run full sync for all tracked codebases when the daemon starts."
             control={<Toggle checked={bootstrapSettings.enabled} onChange={(v) => void saveBootstrapSettings({ ...bootstrapSettings, enabled: v })} />}
+          />
+          <SettingRow
+            label="Launch on system startup"
+            description="Start CortexStudio automatically when you log in."
+            control={
+              <Toggle
+                checked={studioSettings.launch_on_startup}
+                onChange={(value) => void updateLaunchOnStartup(value)}
+                disabled={settingsSaving}
+              />
+            }
           />
           <SettingRow
             label="Debounce interval"

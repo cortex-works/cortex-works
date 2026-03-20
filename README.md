@@ -98,6 +98,7 @@ Notes:
 ## Major user-facing features
 
 - Studio provides timeline, analytics, project map, rules, codebase sync, tool stats, and IDE sync views against the real backend.
+- Studio Settings now includes a Launch-on-Startup toggle for desktop UX and a global runtime Error Boundary fallback with restart recovery when a page crashes.
 - CortexDaemon manages the local sync lifecycle from the macOS tray and writes heartbeat telemetry for other components.
 - The chat extension translates any-language prompts into minimal-English payloads before handoff, including short non-English prompts that now correctly fall through to model translation instead of being returned unchanged.
 - The chat extension keeps a pending queue, separates Pending and Synced history in-panel, and syncs completed chat history into Cortex memory through the daemon-backed `cortex-sync` API.

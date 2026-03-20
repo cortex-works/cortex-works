@@ -24,6 +24,8 @@ use std::{
 use chrono::{DateTime, Utc};
 use cortex_sync::schema::SourceIde;
 use rusqlite::{Connection, OpenFlags, params};
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_autostart::ManagerExt;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -205,6 +207,7 @@ pub struct StudioSettingsPayload {
     pub auto_cleanup: bool,
     pub debounce_seconds: u64,
     pub exclude_pattern: String,
+    pub launch_on_startup: bool,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -1386,6 +1389,7 @@ fn get_studio_settings() -> StudioSettingsPayload {
         auto_cleanup: settings.auto_cleanup,
         debounce_seconds: settings.debounce_seconds,
         exclude_pattern: settings.exclude_pattern,
+        launch_on_startup: settings.launch_on_startup,
     }
 }
 
@@ -1397,8 +1401,23 @@ fn set_studio_settings(payload: StudioSettingsPayload) -> Result<(), String> {
         auto_cleanup: payload.auto_cleanup,
         debounce_seconds: payload.debounce_seconds,
         exclude_pattern: payload.exclude_pattern,
+        launch_on_startup: payload.launch_on_startup,
     };
     cortex_sync::config::save_studio_settings(&settings).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if enabled {
+        app.autolaunch().enable().map_err(|e| e.to_string())
+    } else {
+        app.autolaunch().disable().map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -2016,6 +2035,10 @@ fn get_fleet_network_map() -> Result<serde_json::Value, String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None::<Vec<&'static str>>,
+        ))
         .plugin(tauri_plugin_shell::init())
         // ── Register managed state ──────────────────────────────────────────
         .manage(AppState::new())
@@ -2055,6 +2078,8 @@ fn main() {
             set_rules_bootstrap_settings,
             get_studio_settings,
             set_studio_settings,
+            get_autostart_enabled,
+            set_autostart_enabled,
             reset_adapter_states,
             get_fleet_network_map,
             get_artifacts,

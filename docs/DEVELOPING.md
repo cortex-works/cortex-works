@@ -62,6 +62,8 @@ codesign -s - --force ~/.cortex/bin/cortex-mcp
 
 Keep the public script surface on these four commands. The old per-app install wrapper scripts are removed.
 
+When testing desktop UX, you can toggle launch-at-login from Studio at `Settings -> Sync & Capture -> Launch on system startup` (backed by `tauri-plugin-autostart`).
+
 ### Production release (full optimization, ~8–10 min, use for releases only)
 
 ```bash

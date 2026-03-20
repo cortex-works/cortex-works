@@ -73,6 +73,8 @@ pub struct StudioSettings {
     pub debounce_seconds: u64,
     #[serde(default)]
     pub exclude_pattern: String,
+    #[serde(default)]
+    pub launch_on_startup: bool,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
