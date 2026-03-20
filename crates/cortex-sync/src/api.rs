@@ -573,9 +573,6 @@ fn validate_fleet_profile_payload(payload: &FleetProfileCreate) -> Result<(), St
     if payload.auth_secret.trim().is_empty() {
         return Err("auth_secret is required".to_string());
     }
-    if payload.default_workspace_path.trim().is_empty() {
-        return Err("default_workspace_path is required".to_string());
-    }
     Ok(())
 }
 

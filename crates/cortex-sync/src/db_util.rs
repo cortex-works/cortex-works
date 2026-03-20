@@ -132,6 +132,17 @@ pub fn decrypt_fleet_auth_secret(stored_value: &str) -> Result<String> {
     String::from_utf8(plaintext).context("decrypted auth_secret is not valid UTF-8")
 }
 
+fn normalize_optional_string(value: Option<String>) -> Option<String> {
+    value.and_then(|v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
 fn migrate_plaintext_auth_secrets(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("SELECT id, auth_secret FROM fleet_profiles")?;
     let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
@@ -165,8 +176,34 @@ fn open_fleet_vault_db() -> Result<Connection> {
     conn.pragma_update(None, "busy_timeout", 5000)
         .context("setting busy_timeout for fleet_vault")?;
     ensure_fleet_profiles_table(&conn)?;
+    ensure_fleet_profiles_columns(&conn)?;
     migrate_plaintext_auth_secrets(&conn)?;
     Ok(conn)
+}
+
+fn ensure_fleet_profiles_columns(conn: &Connection) -> Result<()> {
+    let mut has_remote_binary_path = false;
+    let mut stmt = conn.prepare("PRAGMA table_info(fleet_profiles)")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for row in rows {
+        if row?
+            .trim()
+            .eq_ignore_ascii_case("remote_binary_path")
+        {
+            has_remote_binary_path = true;
+            break;
+        }
+    }
+
+    if !has_remote_binary_path {
+        conn.execute(
+            "ALTER TABLE fleet_profiles ADD COLUMN remote_binary_path TEXT",
+            [],
+        )
+        .context("adding remote_binary_path column to fleet_profiles")?;
+    }
+
+    Ok(())
 }
 
 fn ensure_fleet_profiles_table(conn: &Connection) -> Result<()> {
@@ -181,6 +218,7 @@ fn ensure_fleet_profiles_table(conn: &Connection) -> Result<()> {
             auth_method TEXT NOT NULL,
             auth_secret TEXT NOT NULL,
             default_workspace_path TEXT NOT NULL,
+            remote_binary_path TEXT,
             is_online INTEGER NOT NULL DEFAULT 0,
             last_sync_specs TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -207,7 +245,7 @@ pub fn init_fleet_profiles_schema() -> Result<()> {
 }
 
 fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FleetProfile> {
-    let specs_raw: Option<String> = row.get(9)?;
+    let specs_raw: Option<String> = row.get(10)?;
     let last_sync_specs = specs_raw
         .as_deref()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
@@ -222,7 +260,8 @@ fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FleetProfile> {
         // Kept encrypted at rest and on API retrieval paths.
         auth_secret: row.get(6)?,
         default_workspace_path: row.get(7)?,
-        is_online: row.get::<_, i64>(8)? != 0,
+        remote_binary_path: row.get(8)?,
+        is_online: row.get::<_, i64>(9)? != 0,
         last_sync_specs,
     })
 }
@@ -234,7 +273,7 @@ pub fn list_fleet_profiles() -> Result<Vec<FleetProfile>> {
         SELECT
             id, node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            is_online, last_sync_specs
+            remote_binary_path, is_online, last_sync_specs
         FROM fleet_profiles
         ORDER BY node_name COLLATE NOCASE ASC
         ",
@@ -251,7 +290,7 @@ pub fn get_fleet_profile(id: i64) -> Result<Option<FleetProfile>> {
         SELECT
             id, node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            is_online, last_sync_specs
+            remote_binary_path, is_online, last_sync_specs
         FROM fleet_profiles
         WHERE id = ?1
         ",
@@ -268,7 +307,7 @@ pub fn get_fleet_profile_by_name(node_name: &str) -> Result<Option<FleetProfile>
         SELECT
             id, node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            is_online, last_sync_specs
+            remote_binary_path, is_online, last_sync_specs
         FROM fleet_profiles
         WHERE lower(node_name) = lower(?1)
         ",
@@ -295,8 +334,8 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
         INSERT INTO fleet_profiles (
             node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            is_online, last_sync_specs
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            remote_binary_path, is_online, last_sync_specs
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
         ",
         params![
             payload.node_name,
@@ -306,6 +345,7 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
             payload.auth_method,
             auth_secret_encrypted,
             payload.default_workspace_path,
+            normalize_optional_string(payload.remote_binary_path.clone()),
             if payload.is_online { 1 } else { 0 },
             specs_json,
         ],
@@ -350,6 +390,10 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             .default_workspace_path
             .clone()
             .unwrap_or_else(|| current.default_workspace_path.clone()),
+        remote_binary_path: match payload.remote_binary_path.clone() {
+            Some(value) => normalize_optional_string(Some(value)),
+            None => current.remote_binary_path.clone(),
+        },
         is_online: payload.is_online.unwrap_or(current.is_online),
         last_sync_specs: payload
             .last_sync_specs
@@ -376,9 +420,10 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             auth_method = ?5,
             auth_secret = ?6,
             default_workspace_path = ?7,
-            is_online = ?8,
-            last_sync_specs = ?9
-        WHERE id = ?10
+            remote_binary_path = ?8,
+            is_online = ?9,
+            last_sync_specs = ?10
+        WHERE id = ?11
         ",
         params![
             merged.node_name,
@@ -388,6 +433,7 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             merged.auth_method,
             merged.auth_secret,
             merged.default_workspace_path,
+            merged.remote_binary_path,
             if merged.is_online { 1 } else { 0 },
             specs_json,
             id,

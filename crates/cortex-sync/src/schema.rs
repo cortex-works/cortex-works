@@ -294,6 +294,8 @@ pub struct FleetProfile {
     pub auth_method: String,
     pub auth_secret: String,
     pub default_workspace_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_binary_path: Option<String>,
     pub is_online: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_specs: Option<serde_json::Value>,
@@ -308,6 +310,8 @@ pub struct FleetProfileCreate {
     pub auth_method: String,
     pub auth_secret: String,
     pub default_workspace_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_binary_path: Option<String>,
     #[serde(default)]
     pub is_online: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +327,7 @@ pub struct FleetProfileUpdate {
     pub auth_method: Option<String>,
     pub auth_secret: Option<String>,
     pub default_workspace_path: Option<String>,
+    pub remote_binary_path: Option<String>,
     pub is_online: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_specs: Option<serde_json::Value>,

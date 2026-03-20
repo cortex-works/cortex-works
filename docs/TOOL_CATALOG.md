@@ -1,8 +1,8 @@
 # Cortex-Works Tool Catalog
 
-> **Total exposed tools: 39** (as of Phase 79 — verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
+> **Total exposed tools: 39** (verified via live `tools/list` JSON-RPC probe against the built `cortex-mcp` binary)
 >
-> Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action. Phase 74 reduced from 49 → 38 by collapsing 5 clusters into mega-routers with per-action param docs.
+> Router tools (marked **[Router]**) consolidate multiple sub-operations behind a single schema. Pass the `action`, `command`, `mode`, or `operation` enum field to select the sub-action.
 
 
 ---

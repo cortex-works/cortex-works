@@ -128,30 +128,20 @@ fn normalize_os_type(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
 
-fn default_remote_binary_path(os_type: &str, workspace_path: &str) -> String {
-    let ws = workspace_path.trim();
-    if ws.is_empty() {
-        return if os_type == "windows" {
-            "C:\\Users\\Public\\cortex-remote.exe".to_string()
-        } else {
-            "~/cortex-remote".to_string()
-        };
+fn resolve_remote_binary_path(os_type: &str, custom_path: Option<&str>) -> (String, bool) {
+    if let Some(path) = custom_path {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return (trimmed.to_string(), true);
+        }
     }
 
-    if os_type == "windows" {
-        if ws.to_ascii_lowercase().ends_with(".exe") {
-            ws.to_string()
-        } else {
-            format!(
-                "{}\\target\\release\\cortex-remote.exe",
-                ws.trim_end_matches(['\\', '/'])
-            )
-        }
-    } else if ws.ends_with("/cortex-remote") {
-        ws.to_string()
+    let fallback = if os_type == "windows" {
+        "cortex-remote.exe"
     } else {
-        format!("{}/target/release/cortex-remote", ws.trim_end_matches('/'))
-    }
+        "cortex-remote"
+    };
+    (fallback.to_string(), false)
 }
 
 fn fleet_register_url() -> String {
@@ -184,6 +174,7 @@ fn wakeup_powershell_single_quote(value: &str) -> String {
 fn build_remote_start_command(
     os_type: &str,
     remote_binary: &str,
+    remote_binary_is_custom_path: bool,
     register_url: &str,
     fleet_secret: &str,
 ) -> String {
@@ -191,8 +182,13 @@ fn build_remote_start_command(
         let secret_ps = wakeup_powershell_single_quote(fleet_secret);
         let exe_ps = wakeup_powershell_single_quote(remote_binary);
         let ws_ps = wakeup_powershell_single_quote(register_url);
+        let precheck = if remote_binary_is_custom_path {
+            "if (!(Test-Path $exe)) { throw 'cortex-remote binary not found at configured remote_binary_path' }; "
+        } else {
+            ""
+        };
         return format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); $exe='{exe_ps}'; if (!(Test-Path $exe)) {{ throw 'cortex-remote binary not found' }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); $exe='{exe_ps}'; {precheck}Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
         );
     }
 
@@ -270,7 +266,8 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
 
     let os_type = normalize_os_type(&profile.os_type);
     let register_url = fleet_register_url();
-    let remote_binary = default_remote_binary_path(&os_type, &profile.default_workspace_path);
+    let (remote_binary, remote_binary_is_custom_path) =
+        resolve_remote_binary_path(&os_type, profile.remote_binary_path.as_deref());
 
     let fleet_secret = std::env::var("CORTEX_FLEET_SECRET")
         .ok()
@@ -285,7 +282,13 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         .ok_or("Fleet secret missing. Set CORTEX_FLEET_SECRET or ~/.cortex/fleet_secret")?;
 
     let remote_command =
-        build_remote_start_command(&os_type, &remote_binary, &register_url, &fleet_secret);
+        build_remote_start_command(
+            &os_type,
+            &remote_binary,
+            remote_binary_is_custom_path,
+            &register_url,
+            &fleet_secret,
+        );
 
     let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
         .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
@@ -325,6 +328,8 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         "node_name": profile.node_name,
         "ip_address": profile.ip_address,
         "os_type": profile.os_type,
+        "remote_binary": remote_binary,
+        "remote_binary_source": if remote_binary_is_custom_path { "profile.remote_binary_path" } else { "global_command_fallback" },
         "register_url": register_url,
         "auth_method": profile.auth_method,
         "note": "Zero-knowledge wakeup completed. Credential material remained inside Fleet Vault.",
