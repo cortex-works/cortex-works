@@ -300,6 +300,20 @@ fn list_nodes() -> Result<String, String> {
 
 // ── cortex_fleet_execute ──────────────────────────────────────────────────────
 
+/// Public bridge for the REST handler in `fleet.rs`.
+pub(crate) fn fleet_execute_direct(
+    target_node: &str,
+    tool_name: &str,
+    parameters: &Value,
+) -> Result<String, String> {
+    let args = json!({
+        "target_node": target_node,
+        "tool_name":   tool_name,
+        "parameters":  parameters,
+    });
+    fleet_execute(&args)
+}
+
 fn fleet_execute(args: &Value) -> Result<String, String> {
     let target = args["target_node"]
         .as_str()

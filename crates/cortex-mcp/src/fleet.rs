@@ -450,6 +450,131 @@ async fn ota_rest_handler(Json(body): Json<OtaRequest>) -> impl IntoResponse {
     }
 }
 
+/// `POST /fleet/execute`
+///
+/// Dispatches a single tool call to a connected remote node and waits for the
+/// response (up to 30 s).  No auth — localhost only, read via 127.0.0.1 bind.
+///
+/// Request body:
+/// ```json
+/// { "target_node": "hostname", "tool_name": "cortex_act_shell_exec",
+///   "parameters": { "command": "whoami", "cwd": "/tmp" } }
+/// ```
+async fn fleet_execute_rest_handler(
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let target = match body["target_node"].as_str().filter(|s| !s.is_empty()) {
+        Some(t) => t.to_string(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "'target_node' is required"})),
+            )
+                .into_response();
+        }
+    };
+    let tool_name = match body["tool_name"].as_str().filter(|s| !s.is_empty()) {
+        Some(t) => t.to_string(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "'tool_name' is required"})),
+            )
+                .into_response();
+        }
+    };
+    let parameters = body.get("parameters").cloned().unwrap_or(serde_json::json!({}));
+
+    let result = tokio::task::spawn_blocking(move || {
+        crate::tools::fleet::fleet_execute_direct(&target, &tool_name, &parameters)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(response)) => Json(serde_json::json!({ "result": response })).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /fleet/wormhole`
+///
+/// Transfers text content to a path on a connected remote node.
+///
+/// Request body:
+/// ```json
+/// { "target_node": "hostname", "target_path": "/tmp/out.txt", "content": "hello" }
+/// ```
+async fn fleet_wormhole_rest_handler(
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let target = match body["target_node"].as_str().filter(|s| !s.is_empty()) {
+        Some(t) => t.to_string(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "'target_node' is required"})),
+            )
+                .into_response();
+        }
+    };
+    let target_path = match body["target_path"].as_str().filter(|s| !s.is_empty()) {
+        Some(p) => p.to_string(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "'target_path' is required"})),
+            )
+                .into_response();
+        }
+    };
+    let content = match body["content"].as_str() {
+        Some(c) => c.to_string(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "'content' is required"})),
+            )
+                .into_response();
+        }
+    };
+
+    let result = tokio::task::spawn_blocking(move || {
+        crate::tools::fleet::fleet_execute_direct(
+            &target,
+            "cortex_fs_manage",
+            &serde_json::json!({
+                "action": "write",
+                "path": target_path,
+                "content": content,
+            }),
+        )
+    })
+    .await;
+
+    match result {
+        Ok(Ok(response)) => Json(serde_json::json!({ "result": response, "status": "transferred" })).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 /// Start the Fleet Commander HTTP/WebSocket server.
 ///
 /// Blocks until the listener exits (i.e. forever under normal operation).
@@ -466,6 +591,8 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/network-map", get(network_map_handler))
         .route("/fleet/artifacts", get(artifacts_list_handler))
         .route("/fleet/ota", post(ota_rest_handler))
+        .route("/fleet/execute", post(fleet_execute_rest_handler))
+        .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))
         .nest_service("/artifacts", ServeDir::new(artifacts_dir.clone()))
         .with_state(state);
 
@@ -779,8 +906,15 @@ async fn handle_node_rpc_request(
         }
         "fleet/get_config" => {
             let id = request.get("id")?.clone();
-            match fetch_fleet_config().await {
-                Ok(result) => {
+            // Enforce a hard timeout so a slow DB/gRPC call never blocks the
+            // drive_socket select loop for longer than a few seconds.
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                fetch_fleet_config(),
+            )
+            .await
+            {
+                Ok(Ok(result)) => {
                     tracing::info!(hostname, "served central fleet config to remote node");
                     Some(serde_json::json!({
                         "jsonrpc": "2.0",
@@ -788,7 +922,7 @@ async fn handle_node_rpc_request(
                         "result": result,
                     }))
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     tracing::error!(hostname, error = %error, "failed to build fleet config response");
                     Some(serde_json::json!({
                         "jsonrpc": "2.0",
@@ -797,6 +931,22 @@ async fn handle_node_rpc_request(
                             "code": -32000,
                             "message": error.to_string(),
                         }
+                    }))
+                }
+                Err(_elapsed) => {
+                    tracing::warn!(hostname, "fleet/get_config timed out after 8s — returning empty config");
+                    Some(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "agent_rules": "",
+                            "inference": {
+                                "provider": "",
+                                "base_url": "",
+                                "api_key": "",
+                                "model": ""
+                            }
+                        },
                     }))
                 }
             }
