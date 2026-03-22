@@ -129,22 +129,6 @@ fn normalize_os_type(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
 
-fn resolve_remote_binary_path(os_type: &str, custom_path: Option<&str>) -> (String, bool) {
-    if let Some(path) = custom_path {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return (trimmed.to_string(), true);
-        }
-    }
-
-    let fallback = if os_type == "windows" {
-        "cortex-remote.exe"
-    } else {
-        "cortex-remote"
-    };
-    (fallback.to_string(), false)
-}
-
 fn fleet_register_url() -> String {
     if let Ok(url) = std::env::var("CORTEX_FLEET_REGISTER_URL") {
         let trimmed = url.trim();
@@ -224,12 +208,14 @@ fn build_remote_start_command(
     remote_binary: &str,
     remote_binary_is_custom_path: bool,
     workspace_path: &str,
+    node_name: &str,
     register_url: &str,
     fleet_secret: &str,
     env_vars: &[(String, String)],
 ) -> String {
     if os_type == "windows" {
         let secret_ps = wakeup_powershell_single_quote(fleet_secret);
+        let node_name_ps = wakeup_powershell_single_quote(node_name);
         let exe_ps = wakeup_powershell_single_quote(remote_binary);
         let workspace_ps = wakeup_powershell_single_quote(workspace_path);
         let ws_ps = wakeup_powershell_single_quote(register_url);
@@ -248,7 +234,7 @@ fn build_remote_start_command(
             "if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { throw 'cortex-remote binary not found in PATH' }; "
         };
         return format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; {precheck}if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); [System.Environment]::SetEnvironmentVariable('CORTEX_NODE_NAME','{node_name_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; {precheck}if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
         );
     }
 
@@ -270,9 +256,10 @@ fn build_remote_start_command(
     };
 
     format!(
-        "mkdir -p ~/.cortex && mkdir -p {workspace} && {binary_check} {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        "mkdir -p ~/.cortex && mkdir -p {workspace} && {binary_check} {}CORTEX_FLEET_SECRET={} CORTEX_NODE_NAME={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
         env_prefix,
         wakeup_shell_single_quote(fleet_secret),
+        wakeup_shell_single_quote(node_name),
         wakeup_shell_single_quote(remote_binary),
         wakeup_shell_single_quote(register_url),
         workspace = wakeup_shell_single_quote(workspace_path),
@@ -386,12 +373,14 @@ fn build_bootstrap_start_command(
     os_type: &str,
     remote_binary: &str,
     workspace_path: &str,
+    node_name: &str,
     register_url: &str,
     fleet_secret: &str,
     env_vars: &[(String, String)],
 ) -> String {
     if os_type == "windows" {
         let secret_ps = wakeup_powershell_single_quote(fleet_secret);
+        let node_name_ps = wakeup_powershell_single_quote(node_name);
         let exe_ps = wakeup_powershell_single_quote(remote_binary);
         let workspace_ps = wakeup_powershell_single_quote(workspace_path);
         let ws_ps = wakeup_powershell_single_quote(register_url);
@@ -405,7 +394,7 @@ fn build_bootstrap_start_command(
             })
             .collect::<String>();
         return format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); [System.Environment]::SetEnvironmentVariable('CORTEX_NODE_NAME','{node_name_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
         );
     }
 
@@ -415,9 +404,10 @@ fn build_bootstrap_start_command(
         .collect::<String>();
 
     format!(
-        "mkdir -p ~/.cortex && mkdir -p {workspace} && mkdir -p $(dirname {remote_binary}) && chmod +x {remote_binary} && {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        "mkdir -p ~/.cortex && mkdir -p {workspace} && mkdir -p $(dirname {remote_binary}) && chmod +x {remote_binary} && {}CORTEX_FLEET_SECRET={} CORTEX_NODE_NAME={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
         env_prefix,
         wakeup_shell_single_quote(fleet_secret),
+        wakeup_shell_single_quote(node_name),
         wakeup_shell_single_quote(remote_binary),
         wakeup_shell_single_quote(register_url),
         workspace = wakeup_shell_single_quote(workspace_path),
@@ -473,8 +463,16 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
 
     let os_type = normalize_os_type(&profile.os_type);
     let register_url = fleet_register_url();
-    let (remote_binary, remote_binary_is_custom_path) =
-        resolve_remote_binary_path(&os_type, profile.remote_binary_path.as_deref());
+    let remote_binary = profile
+        .remote_binary_path
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| default_remote_install_path(&os_type, &profile.default_workspace_path));
+    let remote_binary_is_custom_path = profile
+        .remote_binary_path
+        .as_ref()
+        .map(|p| !p.trim().is_empty())
+        .unwrap_or(false);
     let env_var_pairs = parse_env_var_pairs(profile.env_vars.as_ref());
 
     let fleet_secret = std::env::var("CORTEX_FLEET_SECRET")
@@ -495,6 +493,7 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
             &remote_binary,
             remote_binary_is_custom_path,
             &profile.default_workspace_path,
+            &profile.node_name,
             &register_url,
             &fleet_secret,
             &env_var_pairs,
@@ -536,7 +535,7 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         "ip_address": profile.ip_address,
         "os_type": profile.os_type,
         "remote_binary": remote_binary,
-        "remote_binary_source": if remote_binary_is_custom_path { "profile.remote_binary_path" } else { "global_command_fallback" },
+        "remote_binary_source": if remote_binary_is_custom_path { "profile.remote_binary_path" } else { "workspace_default_path" },
         "register_url": register_url,
         "env_var_count": env_var_pairs.len(),
         "auth_method": profile.auth_method,
@@ -644,6 +643,7 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         &os_type,
         &remote_binary,
         &profile.default_workspace_path,
+        &profile.node_name,
         &register_url,
         &fleet_secret,
         &env_var_pairs,

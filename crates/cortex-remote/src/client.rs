@@ -133,9 +133,13 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
             hdrs.insert(AUTHORIZATION, v);
         }
 
-        // ── Node identity — lets the Fleet Commander register capabilities
-        //    on connect with no extra round-trip.
-        let hostname = whoami::fallible::hostname().unwrap_or_else(|_| "unknown".to_string());
+        // ── Node identity — lets Fleet pin a stable profile/node_name.
+        //    Falls back to the host machine name if override is not provided.
+        let hostname = std::env::var("CORTEX_NODE_NAME")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| whoami::fallible::hostname().unwrap_or_else(|_| "unknown".to_string()));
         if let Ok(v) = HeaderValue::from_str(&hostname) {
             hdrs.insert(HeaderName::from_static("x-node-hostname"), v);
         }
