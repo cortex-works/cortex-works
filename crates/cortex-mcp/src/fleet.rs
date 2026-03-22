@@ -524,102 +524,74 @@ async fn fleet_verify_rest_handler(
             .into_response();
     }
 
-    let auth_secret = if let Some(secret) = body.auth_secret.as_ref().map(|s| s.trim()) {
-        if !secret.is_empty() {
-            secret.to_string()
-        } else if let Some(id) = body.profile_id {
-            match cortex_sync::db_util::get_fleet_profile(id)
-                .map_err(|e| format!("failed to query Fleet Vault: {e}"))
-                .and_then(|maybe| {
-                    maybe.ok_or_else(|| format!("fleet profile id={} not found", id))
+    let auth_secret_result = body
+        .auth_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .map(|secret| Ok(secret.to_string()))
+        .or_else(|| {
+            body.profile_id.map(|id| {
+                cortex_sync::db_util::get_fleet_profile(id)
+                    .map_err(|e| format!("failed to query Fleet Vault: {e}"))
+                    .and_then(|maybe| {
+                        maybe.ok_or_else(|| format!("fleet profile id={} not found", id))
+                    })
+                    .and_then(|profile| {
+                        cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+                            .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
+                    })
+            })
+        })
+        .or_else(|| {
+            body.node_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|node_name| !node_name.is_empty())
+                .map(|node_name| {
+                    cortex_sync::db_util::get_fleet_profile_by_name(node_name)
+                        .map_err(|e| format!("failed to query Fleet Vault: {e}"))
+                        .and_then(|maybe| {
+                            maybe.ok_or_else(|| format!("fleet profile '{}' not found", node_name))
+                        })
+                        .and_then(|profile| {
+                            cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+                                .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
+                        })
                 })
-                .and_then(|profile| {
-                    cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-                        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
-                })
-            {
-                Ok(secret) => secret,
-                Err(error) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "ok": false,
-                            "status": "auth_unavailable",
-                            "message": error,
-                        })),
-                    )
-                        .into_response();
-                }
-            }
-        } else if let Some(node_name) = body.node_name.as_ref().map(|s| s.trim()) {
-            if node_name.is_empty() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "ok": false,
-                        "status": "auth_unavailable",
-                        "message": "auth_secret is required when profile_id/node_name is missing",
-                    })),
-                )
-                    .into_response();
-            }
+        })
+        .unwrap_or_else(|| {
+            Err("auth_secret is required when profile_id/node_name is missing".to_string())
+        });
 
-            match cortex_sync::db_util::get_fleet_profile_by_name(node_name)
-                .map_err(|e| format!("failed to query Fleet Vault: {e}"))
-                .and_then(|maybe| {
-                    maybe.ok_or_else(|| format!("fleet profile '{}' not found", node_name))
-                })
-                .and_then(|profile| {
-                    cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-                        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
-                })
-            {
-                Ok(secret) => secret,
-                Err(error) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "ok": false,
-                            "status": "auth_unavailable",
-                            "message": error,
-                        })),
-                    )
-                        .into_response();
-                }
-            }
-        } else {
+    let auth_secret = match auth_secret_result {
+        Ok(secret) => secret,
+        Err(error) => {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "ok": false,
                     "status": "auth_unavailable",
-                    "message": "auth_secret is required when profile_id/node_name is missing",
+                    "message": error,
                 })),
             )
                 .into_response();
         }
-    } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "ok": false,
-                "status": "auth_unavailable",
-                "message": "auth_secret is required when profile_id/node_name is missing",
-            })),
-        )
-            .into_response();
     };
 
-    let command = crate::tools::fleet::build_workspace_probe_command(
-        &body.os_type,
-        body.default_workspace_path.trim(),
-    );
+    let os_type = body.os_type.trim().to_string();
+    let workspace_path = body.default_workspace_path.trim().to_string();
+    let username = body.username.trim().to_string();
+    let ip_address = body.ip_address.trim().to_string();
+    let auth_method = body.auth_method.trim().to_string();
+
+    let command = crate::tools::fleet::build_workspace_probe_command(&os_type, &workspace_path);
 
     let probe_result = tokio::task::spawn_blocking(move || {
         crate::tools::fleet::execute_ssh_wakeup(
-            body.username.trim(),
-            body.ip_address.trim(),
-            body.auth_method.trim(),
+            &username,
+            &ip_address,
+            &auth_method,
             &auth_secret,
             &command,
         )
@@ -726,6 +698,8 @@ async fn fleet_verify_rest_handler(
     )
         .into_response()
 }
+
+
 
 /// `POST /fleet/ota`
 ///
