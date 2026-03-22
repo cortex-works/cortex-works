@@ -32,6 +32,7 @@
 //! | `cortex_code_explorer`            | AST / Read     | Workspace topology, map overview, deep slice   |
 //! | `cortex_symbol_analyzer`          | AST / Read     | Symbol read, usages, blast radius              |
 //! | `cortex_act_edit_ast`             | ACT / Write    | Symbol-level code edits (Rust/TS/Python)       |
+//! | `cortex_act_auto_fix`             | ACT / Write    | AST edit + auto-lint + optional repair loop    |
 //! | `cortex_act_edit_data_graph`      | ACT / Write    | JSONPath JSON/YAML structural edits            |
 //! | `cortex_act_edit_markup`          | ACT / Write    | Markdown/HTML/XML structural edits             |
 //! | `cortex_act_shell_exec`           | ACT / Write    | Bounded shell + compiler diagnostics           |
@@ -433,6 +434,32 @@ pub fn list() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "cortex_act_auto_fix",
+            "description": "Apply an AST symbol edit, run a fast syntax/compile check, and if lint fails ask an LLM for a corrected replacement before retrying up to three times.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Absolute path to the source file on the remote machine." },
+                    "edits": {
+                        "type": "array",
+                        "description": "Same edit payload as cortex_act_edit_ast.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "Symbol name or 'kind:name' (e.g. 'login' or 'function:login')." },
+                                "action": { "type": "string", "enum": ["replace", "delete"] },
+                                "code":   { "type": "string", "description": "Full replacement source (required for replace)." }
+                            },
+                            "required": ["target", "action"]
+                        }
+                    },
+                    "repoPath": { "type": "string", "description": "Absolute path to the project root. Used to resolve workspace-relative paths." },
+                    "llm_url": { "type": "string", "description": "Optional override URL for the LLM chat completions endpoint. If omitted, uses cached Fleet inference config." }
+                },
+                "required": ["file", "edits"]
+            }
+        }),
+        json!({
             "name": "cortex_act_edit_data_graph",
             "description": "Structural JSON and YAML edits via JSONPath-like targets. Preserves surrounding formatting/comments.",
             "inputSchema": {
@@ -749,6 +776,7 @@ pub async fn dispatch(name: &str, arguments: &Value) -> Result<Vec<Value>> {
             ast_tool_call(name, arguments).await
         }
         "cortex_act_edit_ast"
+        | "cortex_act_auto_fix"
         | "cortex_act_edit_data_graph"
         | "cortex_act_edit_markup"
         | "cortex_act_shell_exec"
@@ -768,6 +796,484 @@ fn text_item(s: impl Into<String>) -> Vec<Value> {
 
 fn json_text_item(value: Value) -> Result<Vec<Value>> {
     Ok(text_item(serde_json::to_string_pretty(&value)?))
+}
+
+fn resolve_workspace_context(args: &Value) -> (std::path::PathBuf, String) {
+    let root = args
+        .get("repoPath")
+        .and_then(|v| v.as_str())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let ws_name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workspace")
+        .to_string();
+    (root, ws_name)
+}
+
+async fn run_auto_linter_remote(
+    file_path: &str,
+    workspace_roots: &[std::path::PathBuf],
+) -> Option<String> {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    let path = Path::new(file_path.trim());
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let abs_file: PathBuf = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(rest) = file_path.trim().strip_prefix('[') {
+        if let Some((_, tail)) = rest.split_once(']') {
+            let tail = tail.trim_start_matches('/');
+            workspace_roots
+                .first()
+                .map(|r| r.join(tail))
+                .unwrap_or_else(|| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        }
+    } else {
+        workspace_roots
+            .first()
+            .map(|r| r.join(path))
+            .unwrap_or_else(|| path.to_path_buf())
+    };
+
+    let file_str = abs_file.to_string_lossy().to_string();
+    let parent_dir = abs_file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+
+    struct LinterSpec {
+        bin: String,
+        args: Vec<String>,
+        cwd: PathBuf,
+    }
+
+    fn json_lookup_lint_command(root: &Path, ext: &str) -> Option<String> {
+        let path = root.join(".cortex").join("config.json");
+        let raw = fs::read_to_string(path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let keys = [ext.to_string(), format!(".{ext}")];
+
+        for key in &keys {
+            let candidates = [
+                value.get("lint_command").and_then(|v| v.get(key)),
+                value.get("lint_commands").and_then(|v| v.get(key)),
+                value.get("lint").and_then(|v| v.get("commands")).and_then(|v| v.get(key)),
+                value.get("lint").and_then(|v| v.get("overrides")).and_then(|v| v.get(key)),
+            ];
+            for candidate in candidates {
+                if let Some(command) = candidate.and_then(|v| v.as_str()) {
+                    let command = command.trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn toml_lookup_lint_command(root: &Path, ext: &str) -> Option<String> {
+        let path = root.join("cortex.toml");
+        let raw = fs::read_to_string(path).ok()?;
+        let value: toml::Value = toml::from_str(&raw).ok()?;
+        let keys = [ext.to_string(), format!(".{ext}")];
+
+        for key in &keys {
+            let candidates = [
+                value.get("lint_command").and_then(|v| v.get(key)),
+                value.get("lint_commands").and_then(|v| v.get(key)),
+                value.get("lint").and_then(|v| v.get("commands")).and_then(|v| v.get(key)),
+                value.get("lint").and_then(|v| v.get("overrides")).and_then(|v| v.get(key)),
+            ];
+            for candidate in candidates {
+                if let Some(command) = candidate.and_then(|v| v.as_str()) {
+                    let command = command.trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_custom_lint_command(
+        workspace_roots: &[PathBuf],
+        ext: &str,
+        abs_file: &Path,
+    ) -> Option<(PathBuf, String)> {
+        for root in workspace_roots {
+            let cmd = json_lookup_lint_command(root, ext)
+                .or_else(|| toml_lookup_lint_command(root, ext));
+            if let Some(command) = cmd {
+                let expanded = command
+                    .replace("{file}", &abs_file.to_string_lossy())
+                    .replace("{ext}", ext)
+                    .replace("{workspace}", &root.to_string_lossy());
+                return Some((root.clone(), expanded));
+            }
+        }
+        None
+    }
+
+    let spec = if let Some((root, command)) = resolve_custom_lint_command(workspace_roots, &ext, &abs_file) {
+        #[cfg(target_os = "windows")]
+        let spec = LinterSpec {
+            bin: "cmd".to_string(),
+            args: vec!["/C".to_string(), command],
+            cwd: root,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let spec = LinterSpec {
+            bin: "sh".to_string(),
+            args: vec!["-c".to_string(), command],
+            cwd: root,
+        };
+        spec
+    } else {
+        match ext.as_str() {
+            "rs" => {
+                let cargo_root = abs_file
+                    .ancestors()
+                    .skip(1)
+                    .find(|p| p.join("Cargo.toml").exists())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| workspace_roots.first().cloned())
+                    .unwrap_or_else(|| parent_dir.clone());
+                LinterSpec {
+                    bin: "cargo".to_string(),
+                    args: vec![
+                        "check".to_string(),
+                        "--color".to_string(),
+                        "never".to_string(),
+                        "-q".to_string(),
+                    ],
+                    cwd: cargo_root,
+                }
+            }
+            "ts" | "tsx" => {
+                let ts_root = abs_file
+                    .ancestors()
+                    .skip(1)
+                    .find(|p| p.join("tsconfig.json").exists())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| workspace_roots.first().cloned())
+                    .unwrap_or_else(|| parent_dir.clone());
+                LinterSpec {
+                    bin: "tsc".to_string(),
+                    args: vec!["--noEmit".to_string()],
+                    cwd: ts_root,
+                }
+            }
+            "py" => LinterSpec {
+                bin: "python3".to_string(),
+                args: vec!["-m".to_string(), "py_compile".to_string(), file_str],
+                cwd: parent_dir,
+            },
+            _ => return None,
+        }
+    };
+
+    const LINT_TIMEOUT: Duration = Duration::from_secs(10);
+    const TIMEOUT_MSG: &str = "AUTO-LINT WARNING: Linter timed out after 10 seconds.";
+
+    let run = TokioCommand::new(&spec.bin)
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .output();
+
+    match tokio::time::timeout(LINT_TIMEOUT, run).await {
+        Err(_) => Some(TIMEOUT_MSG.to_string()),
+        Ok(Err(_)) => None,
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) => {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let snippet: String = combined.chars().take(500).collect();
+            if snippet.trim().is_empty() {
+                Some("(linter exited with errors but produced no output)".to_string())
+            } else {
+                Some(snippet)
+            }
+        }
+    }
+}
+
+fn strip_code_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("```") {
+        return trimmed.to_string();
+    }
+
+    let mut lines = trimmed.lines();
+    let _ = lines.next();
+    let mut body = Vec::new();
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            break;
+        }
+        body.push(line);
+    }
+    body.join("\n").trim().to_string()
+}
+
+fn normalize_chat_completions_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/chat/completions")
+    } else {
+        format!("{trimmed}/v1/chat/completions")
+    }
+}
+
+async fn request_auto_fix_completion(arguments: &Value, task: &str) -> Result<String> {
+    let llm_url_override = arguments
+        .get("llm_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+
+    let cached = crate::fleet_config::cached();
+    let base_url = llm_url_override
+        .or_else(|| cached.as_ref().map(|cfg| cfg.inference.base_url.clone()))
+        .ok_or_else(|| anyhow::anyhow!(
+            "AUTO-FIX requires 'llm_url' or cached Fleet inference config on the remote node"
+        ))?;
+    let model = cached
+        .as_ref()
+        .map(|cfg| cfg.inference.model.clone())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "local-model".to_string());
+    let api_key = cached
+        .as_ref()
+        .map(|cfg| cfg.inference.api_key.clone())
+        .unwrap_or_default();
+
+    let url = normalize_chat_completions_url(&base_url);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+
+    let mut request = client.post(url).json(&json!({
+        "model": model,
+        "temperature": 0,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You fix compile/lint errors in code edits. Return only valid complete symbol source. No markdown, no commentary."
+            },
+            {
+                "role": "user",
+                "content": task
+            }
+        ]
+    }));
+    if !api_key.trim().is_empty() {
+        request = request.bearer_auth(api_key.trim());
+    }
+
+    let response = request.send().await?;
+    let status = response.status();
+    let payload: Value = response.json().await?;
+    if !status.is_success() {
+        bail!(
+            "AUTO-FIX LLM request failed with status {}: {}",
+            status,
+            payload
+        );
+    }
+
+    let message = payload
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"));
+
+    let text = match message {
+        Some(Value::String(content)) => content.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<String>(),
+        _ => String::new(),
+    };
+
+    let stripped = strip_code_fences(&text);
+    if stripped.trim().is_empty() {
+        bail!("AUTO-FIX LLM returned empty symbol source");
+    }
+    Ok(stripped)
+}
+
+async fn act_auto_fix_tool(arguments: &Value) -> Result<Vec<Value>> {
+    const MAX_RETRIES: usize = 3;
+
+    let file = arguments
+        .get("file")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("'file' is required (same as cortex_act_edit_ast)"))?
+        .to_string();
+
+    let edits = arguments
+        .get("edits")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("'edits' must be a non-empty array (same as cortex_act_edit_ast)"))?;
+    if edits.is_empty() {
+        bail!("'edits' must be a non-empty array (same as cortex_act_edit_ast)");
+    }
+
+    let symbol_name = edits
+        .iter()
+        .filter_map(|edit| edit.get("target").and_then(Value::as_str))
+        .find(|target| !target.trim().is_empty())
+        .map(|target| target.to_string())
+        .ok_or_else(|| anyhow::anyhow!("Auto-fix requires at least one edit target symbol"))?;
+
+    let original_file_contents = std::fs::read_to_string(&file).ok();
+    let restore_original = |cause: anyhow::Error| -> anyhow::Error {
+        if let Some(original) = &original_file_contents {
+            match std::fs::write(&file, original) {
+                Ok(_) => anyhow::anyhow!(
+                    "{cause}\nAUTO-FIX rollback: restored original file contents for {}",
+                    file
+                ),
+                Err(restore_error) => anyhow::anyhow!(
+                    "{cause}\nAUTO-FIX rollback failed for {}: {}",
+                    file,
+                    restore_error
+                ),
+            }
+        } else {
+            cause
+        }
+    };
+
+    let (root, ws_name) = resolve_workspace_context(arguments);
+    let workspace_roots = vec![root];
+    let workspace_names = vec![ws_name];
+
+    let mut current_edit_args = arguments.clone();
+    let mut last_apply_output = tokio::task::spawn_blocking({
+        let current_edit_args = current_edit_args.clone();
+        let workspace_roots = workspace_roots.clone();
+        let workspace_names = workspace_names.clone();
+        move || {
+            cortex_act::act::dispatch::execute_single(
+                "cortex_act_edit_ast",
+                &current_edit_args,
+                &workspace_roots,
+                &workspace_names,
+            )
+        }
+    })
+    .await?
+    .map_err(anyhow::Error::msg)?;
+
+    let mut retry_count = 0usize;
+    loop {
+        let lint_output = match run_auto_linter_remote(&file, &workspace_roots).await {
+            Some(errors) => errors,
+            None => {
+                if retry_count == 0 {
+                    return Ok(text_item(last_apply_output));
+                }
+                return Ok(text_item(format!(
+                    "{last_apply_output}\n\nAUTO-FIX: lint passed after {retry_count} retry attempt(s)."
+                )));
+            }
+        };
+
+        if retry_count >= MAX_RETRIES {
+            return Err(restore_original(anyhow::anyhow!(
+                "AUTO-FIX FAILED: exceeded {MAX_RETRIES} retries for symbol '{}'.\nLast linter output:\n{}",
+                symbol_name,
+                lint_output
+            )));
+        }
+
+        retry_count += 1;
+
+        let fallback_symbol_code = current_edit_args
+            .get("edits")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find_map(|edit| {
+                    let matches_target = edit
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .map(|target| target == symbol_name)
+                        .unwrap_or(false);
+                    if !matches_target {
+                        return None;
+                    }
+                    edit.get("code").and_then(Value::as_str).map(|code| code.to_string())
+                })
+            })
+            .unwrap_or_default();
+
+        let task = format!(
+            "The previous edit failed with this error:\n{lint_output}\n\nPlease provide ONLY the corrected complete content for the symbol {symbol_name}.\nDo not include explanations. Do not include markdown fences.\nCurrent attempted content:\n{fallback_symbol_code}"
+        );
+
+        let corrected_symbol_code = match request_auto_fix_completion(arguments, &task).await {
+            Ok(code) => code,
+            Err(error) => return Err(restore_original(error)),
+        };
+
+        current_edit_args = json!({
+            "file": file,
+            "edits": [
+                {
+                    "target": symbol_name,
+                    "action": "replace",
+                    "code": corrected_symbol_code
+                }
+            ]
+        });
+        if let Some(repo_path) = arguments.get("repoPath").cloned() {
+            current_edit_args["repoPath"] = repo_path;
+        }
+        if let Some(llm_url) = arguments.get("llm_url").cloned() {
+            current_edit_args["llm_url"] = llm_url;
+        }
+
+        last_apply_output = match tokio::task::spawn_blocking({
+            let current_edit_args = current_edit_args.clone();
+            let workspace_roots = workspace_roots.clone();
+            let workspace_names = workspace_names.clone();
+            move || {
+                cortex_act::act::dispatch::execute_single(
+                    "cortex_act_edit_ast",
+                    &current_edit_args,
+                    &workspace_roots,
+                    &workspace_names,
+                )
+            }
+        })
+        .await?
+        .map_err(anyhow::Error::msg)
+        {
+            Ok(output) => output,
+            Err(error) => return Err(restore_original(error)),
+        };
+    }
 }
 
 // ── Shell command builder ─────────────────────────────────────────────────────
@@ -1973,20 +2479,14 @@ async fn discover_projects(arguments: &Value) -> Result<Vec<Value>> {
 
 /// Dispatches to the embedded cortex-act engine (`execute_single` is synchronous).
 async fn act_tool_call(name: &str, arguments: &Value) -> Result<Vec<Value>> {
+    if name == "cortex_act_auto_fix" {
+        return act_auto_fix_tool(arguments).await;
+    }
+
     let name_owned = name.to_string();
     let args = arguments.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        let root = args
-            .get("repoPath")
-            .and_then(|v| v.as_str())
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        let ws_name = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("workspace")
-            .to_string();
+        let (root, ws_name) = resolve_workspace_context(&args);
         cortex_act::act::dispatch::execute_single(&name_owned, &args, &[root], &[ws_name])
     })
     .await?;
