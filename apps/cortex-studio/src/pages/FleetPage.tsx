@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+const API = "http://127.0.0.1:47474";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Types — mirror the JSON returned by GET /fleet/network-map
 // ─────────────────────────────────────────────────────────────────────────────
@@ -47,6 +49,33 @@ interface ArtifactEntry {
   download_url: string;
 }
 
+interface FleetProfile {
+  id: number;
+  node_name: string;
+  ip_address: string;
+  os_type: string;
+  username: string;
+  auth_method: "password" | "ssh_key";
+  auth_secret: string;
+  default_workspace_path: string;
+  env_vars?: Record<string, string> | null;
+  remote_binary_path?: string | null;
+  is_online: boolean;
+}
+
+interface FleetProfilePayload {
+  node_name: string;
+  ip_address: string;
+  os_type: "windows" | "linux" | "macos";
+  username: string;
+  auth_method: "password" | "ssh_key";
+  auth_secret?: string;
+  default_workspace_path: string;
+  env_vars?: Record<string, string>;
+}
+
+type EnvRow = { key: string; value: string };
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -71,6 +100,21 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function envObjectToRows(env?: Record<string, string> | null): EnvRow[] {
+  if (!env || typeof env !== "object") return [];
+  return Object.entries(env).map(([key, value]) => ({ key, value: String(value ?? "") }));
+}
+
+function envRowsToObject(rows: EnvRow[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    const key = row.key.trim();
+    if (!key) continue;
+    out[key] = row.value;
+  }
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -354,6 +398,203 @@ function OtaDialog({
   );
 }
 
+function FleetProfileDialog({
+  profile,
+  onClose,
+  onSave,
+}: {
+  profile: FleetProfile | null;
+  onClose: () => void;
+  onSave: (payload: FleetProfilePayload, id?: number) => Promise<void>;
+}) {
+  const [nodeName, setNodeName] = useState(profile?.node_name ?? "");
+  const [ipAddress, setIpAddress] = useState(profile?.ip_address ?? "");
+  const [osType, setOsType] = useState<"windows" | "linux" | "macos">(
+    (profile?.os_type as "windows" | "linux" | "macos") ?? "linux"
+  );
+  const [username, setUsername] = useState(profile?.username ?? "");
+  const [authMethod, setAuthMethod] = useState<"password" | "ssh_key">(
+    profile?.auth_method ?? "password"
+  );
+  const [authSecret, setAuthSecret] = useState("");
+  const [workspacePath, setWorkspacePath] = useState(profile?.default_workspace_path ?? "");
+  const [envRows, setEnvRows] = useState<EnvRow[]>(
+    envObjectToRows((profile?.env_vars as Record<string, string> | null) ?? null)
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const setEnvRow = (index: number, key: "key" | "value", value: string) => {
+    setEnvRows((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, [key]: value } : row))
+    );
+  };
+
+  const addEnvRow = () => setEnvRows((prev) => [...prev, { key: "", value: "" }]);
+  const removeEnvRow = (index: number) => setEnvRows((prev) => prev.filter((_, i) => i !== index));
+
+  const submit = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const payload: FleetProfilePayload = {
+        node_name: nodeName.trim(),
+        ip_address: ipAddress.trim(),
+        os_type: osType,
+        username: username.trim(),
+        auth_method: authMethod,
+        default_workspace_path: workspacePath.trim(),
+      };
+
+      if (authSecret.trim()) {
+        payload.auth_secret = authSecret;
+      }
+
+      const envVars = envRowsToObject(envRows);
+      if (Object.keys(envVars).length > 0) {
+        payload.env_vars = envVars;
+      }
+
+      if (!payload.node_name || !payload.ip_address || !payload.username || !payload.default_workspace_path) {
+        throw new Error("node_name, ip_address, username, and default_workspace_path are required");
+      }
+
+      if (!profile && !payload.auth_secret) {
+        throw new Error("auth_secret is required when creating a machine profile");
+      }
+
+      await onSave(payload, profile?.id);
+      onClose();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-surface-1 border border-border rounded-2xl p-6 w-[760px] max-w-[95vw] max-h-[90vh] overflow-auto flex flex-col gap-4 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-zinc-100">
+              {profile ? "Edit Machine Profile" : "Add Machine Profile"}
+            </h3>
+            <p className="text-[12px] text-zinc-500 mt-0.5">
+              Configure offline Fleet Vault node details and environment variables.
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1 rounded text-zinc-600 hover:text-zinc-300 hover:bg-surface-3 transition-colors"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 3l10 10M13 3L3 13" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+            Node Name
+            <input value={nodeName} onChange={(e) => setNodeName(e.target.value)} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200" />
+          </label>
+          <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+            IP Address
+            <input value={ipAddress} onChange={(e) => setIpAddress(e.target.value)} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200" />
+          </label>
+          <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+            OS Type
+            <select value={osType} onChange={(e) => setOsType(e.target.value as "windows" | "linux" | "macos")} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200">
+              <option value="windows">windows</option>
+              <option value="linux">linux</option>
+              <option value="macos">macos</option>
+            </select>
+          </label>
+          <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+            Username
+            <input value={username} onChange={(e) => setUsername(e.target.value)} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200" />
+          </label>
+          <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+            Auth Method
+            <select value={authMethod} onChange={(e) => setAuthMethod(e.target.value as "password" | "ssh_key")} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200">
+              <option value="password">password</option>
+              <option value="ssh_key">ssh_key</option>
+            </select>
+          </label>
+          <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+            Auth Secret {profile ? "(leave blank to keep current)" : ""}
+            <input type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200" />
+          </label>
+        </div>
+
+        <label className="text-[12px] text-zinc-400 flex flex-col gap-1">
+          Default Workspace Path
+          <input value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} className="px-3 py-2 rounded-lg bg-surface-3 border border-border text-zinc-200" />
+        </label>
+
+        <div className="rounded-xl border border-border p-3 bg-surface-2">
+          <div className="flex items-center justify-between mb-2">
+            <h4 className="text-[12px] font-semibold uppercase tracking-widest text-zinc-500">Environment Variables</h4>
+            <button onClick={addEnvRow} className="px-2.5 py-1 rounded-md bg-accent/10 border border-accent/25 text-accent text-[11px] font-medium">
+              Add Variable
+            </button>
+          </div>
+
+          {envRows.length === 0 ? (
+            <p className="text-[11px] text-zinc-600">No custom env vars configured for this machine.</p>
+          ) : (
+            <div className="space-y-2">
+              {envRows.map((row, index) => (
+                <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <input
+                    placeholder="KEY"
+                    value={row.key}
+                    onChange={(e) => setEnvRow(index, "key", e.target.value)}
+                    className="px-2.5 py-1.5 rounded-md bg-surface-3 border border-border text-zinc-200 text-[12px] font-mono"
+                  />
+                  <input
+                    placeholder="value"
+                    value={row.value}
+                    onChange={(e) => setEnvRow(index, "value", e.target.value)}
+                    className="px-2.5 py-1.5 rounded-md bg-surface-3 border border-border text-zinc-200 text-[12px] font-mono"
+                  />
+                  <button
+                    onClick={() => removeEnvRow(index)}
+                    className="px-2 py-1.5 rounded-md border border-red-500/30 text-red-400 text-[11px]"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {error && <p className="text-[12px] text-red-400">{error}</p>}
+
+        <div className="flex justify-end gap-2.5">
+          <button onClick={onClose} className="px-4 py-1.5 rounded-lg border border-border text-zinc-400 text-[12px] font-medium hover:bg-surface-3">
+            Cancel
+          </button>
+          <button
+            onClick={submit}
+            disabled={saving}
+            className="px-4 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/30 text-accent text-[12px] font-semibold disabled:opacity-50"
+          >
+            {saving ? "Saving..." : profile ? "Save Changes" : "Create Machine"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // FleetPage
 // ─────────────────────────────────────────────────────────────────────────────
@@ -364,6 +605,11 @@ export default function FleetPage() {
   const [error, setError]     = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
   const [artifacts, setArtifacts]     = useState<ArtifactEntry[]>([]);
+  const [profiles, setProfiles] = useState<FleetProfile[]>([]);
+  const [profilesLoading, setProfilesLoading] = useState(false);
+  const [profilesError, setProfilesError] = useState<string | null>(null);
+  const [showProfileDialog, setShowProfileDialog] = useState(false);
+  const [editingProfile, setEditingProfile] = useState<FleetProfile | null>(null);
   const [showOtaDialog, setShowOtaDialog] = useState(false);
 
   const fetchData = useCallback(async () => {
@@ -388,11 +634,54 @@ export default function FleetPage() {
     }
   }, []);
 
+  const fetchProfiles = useCallback(async () => {
+    setProfilesLoading(true);
+    try {
+      const res = await fetch(`${API}/api/fleet/profiles`);
+      if (!res.ok) throw new Error(await res.text());
+      const payload = (await res.json()) as FleetProfile[];
+      setProfiles(payload);
+      setProfilesError(null);
+    } catch (err) {
+      setProfilesError(String(err));
+    } finally {
+      setProfilesLoading(false);
+    }
+  }, []);
+
+  const saveProfile = useCallback(async (payload: FleetProfilePayload, id?: number) => {
+    const isEdit = typeof id === "number";
+    const res = await fetch(
+      isEdit ? `${API}/api/fleet/profiles/${id}` : `${API}/api/fleet/profiles`,
+      {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(await res.text());
+    }
+    await fetchProfiles();
+  }, [fetchProfiles]);
+
+  const deleteProfile = useCallback(async (id: number) => {
+    const confirmed = window.confirm("Delete this machine profile from Fleet Vault?");
+    if (!confirmed) return;
+
+    const res = await fetch(`${API}/api/fleet/profiles/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      throw new Error(await res.text());
+    }
+    await fetchProfiles();
+  }, [fetchProfiles]);
+
   // Initial load + auto-refresh every 5 s
   useEffect(() => {
     let active = true;
     fetchData();
     fetchArtifacts();
+    fetchProfiles();
     const id = setInterval(() => {
       if (active) {
         fetchData();
@@ -403,7 +692,7 @@ export default function FleetPage() {
       active = false;
       clearInterval(id);
     };
-  }, [fetchData, fetchArtifacts]);
+  }, [fetchData, fetchArtifacts, fetchProfiles]);
 
   // ── Loading ───────────────────────────────────────────────────────────────
   if (loading) {
@@ -444,6 +733,16 @@ export default function FleetPage() {
   return (
     <div className="px-6 py-5 animate-fade-in space-y-6">
       {showOtaDialog && <OtaDialog onClose={() => setShowOtaDialog(false)} />}
+      {showProfileDialog && (
+        <FleetProfileDialog
+          profile={editingProfile}
+          onClose={() => {
+            setShowProfileDialog(false);
+            setEditingProfile(null);
+          }}
+          onSave={saveProfile}
+        />
+      )}
 
       {/* ── Page header ─────────────────────────────────────────────────── */}
       <div className="flex items-start justify-between gap-4">
@@ -459,6 +758,19 @@ export default function FleetPage() {
               Updated {lastRefresh.toLocaleTimeString()}
             </span>
           )}
+          <button
+            onClick={() => {
+              setEditingProfile(null);
+              setShowProfileDialog(true);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent/10 hover:bg-accent/20 border border-accent/25 text-accent text-[12px] font-semibold transition-colors"
+            title="Add a new offline machine profile to Fleet Vault"
+          >
+            <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 3v10M3 8h10" />
+            </svg>
+            Add Machine
+          </button>
           <button
             onClick={() => setShowOtaDialog(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/25 text-orange-400 text-[12px] font-semibold transition-colors"
@@ -483,6 +795,74 @@ export default function FleetPage() {
           </button>
         </div>
       </div>
+
+      {/* ── Fleet Vault machine profiles ─────────────────────────────── */}
+      <section>
+        <h2 className="text-[13px] font-semibold text-zinc-300 mb-3">
+          Offline Machine Profiles
+          <span className="ml-2 text-[11px] text-zinc-600 font-normal">({profiles.length})</span>
+        </h2>
+
+        {profilesLoading ? (
+          <div className="flex items-center gap-2 px-4 py-3 rounded-lg border border-border bg-surface-2 text-zinc-500 text-[12px]">
+            <span className="w-3 h-3 rounded-full border border-zinc-500 border-t-transparent animate-spin" />
+            Loading Fleet Vault profiles...
+          </div>
+        ) : profilesError ? (
+          <div className="px-4 py-3 rounded-lg border border-red-500/25 bg-red-500/10 text-red-300 text-[12px]">
+            {profilesError}
+          </div>
+        ) : profiles.length === 0 ? (
+          <div className="flex items-center gap-3 px-4 py-3 rounded-lg border border-dashed border-zinc-800 bg-surface-2 text-zinc-600 text-[12px]">
+            No machine profiles yet. Click "Add Machine" to create your first Fleet Vault profile.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border overflow-hidden">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-surface-3">
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Node</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">IP</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">OS</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Auth</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Env Vars</th>
+                  <th className="px-4 py-2 text-right text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {profiles.map((profile, index) => (
+                  <tr key={profile.id} className={["text-[12px]", index % 2 === 0 ? "bg-surface-2" : "bg-surface-1"].join(" ")}>
+                    <td className="px-4 py-2.5 text-zinc-200 font-medium">{profile.node_name}</td>
+                    <td className="px-4 py-2.5 text-zinc-400 font-mono">{profile.ip_address}</td>
+                    <td className="px-4 py-2.5 text-zinc-300">{profile.os_type}</td>
+                    <td className="px-4 py-2.5 text-zinc-400">{profile.auth_method}</td>
+                    <td className="px-4 py-2.5 text-zinc-400">{Object.keys((profile.env_vars as Record<string, string>) ?? {}).length}</td>
+                    <td className="px-4 py-2.5 text-right">
+                      <div className="inline-flex gap-2">
+                        <button
+                          onClick={() => {
+                            setEditingProfile(profile);
+                            setShowProfileDialog(true);
+                          }}
+                          className="px-2.5 py-1 rounded border border-border text-zinc-300 text-[11px] hover:bg-surface-3"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => void deleteProfile(profile.id).catch((err) => setProfilesError(String(err)))}
+                          className="px-2.5 py-1 rounded border border-red-500/30 text-red-400 text-[11px]"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* ── Stat cards row ───────────────────────────────────────────────── */}
       <div className="grid grid-cols-4 gap-3">

@@ -193,15 +193,16 @@ fn open_fleet_vault_db() -> Result<Connection> {
 
 fn ensure_fleet_profiles_columns(conn: &Connection) -> Result<()> {
     let mut has_remote_binary_path = false;
+    let mut has_env_vars = false;
     let mut stmt = conn.prepare("PRAGMA table_info(fleet_profiles)")?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     for row in rows {
-        if row?
-            .trim()
-            .eq_ignore_ascii_case("remote_binary_path")
-        {
+        let column_name = row?;
+        if column_name.trim().eq_ignore_ascii_case("remote_binary_path") {
             has_remote_binary_path = true;
-            break;
+        }
+        if column_name.trim().eq_ignore_ascii_case("env_vars") {
+            has_env_vars = true;
         }
     }
 
@@ -211,6 +212,11 @@ fn ensure_fleet_profiles_columns(conn: &Connection) -> Result<()> {
             [],
         )
         .context("adding remote_binary_path column to fleet_profiles")?;
+    }
+
+    if !has_env_vars {
+        conn.execute("ALTER TABLE fleet_profiles ADD COLUMN env_vars TEXT", [])
+            .context("adding env_vars column to fleet_profiles")?;
     }
 
     Ok(())
@@ -228,6 +234,7 @@ fn ensure_fleet_profiles_table(conn: &Connection) -> Result<()> {
             auth_method TEXT NOT NULL,
             auth_secret TEXT NOT NULL,
             default_workspace_path TEXT NOT NULL,
+            env_vars TEXT,
             remote_binary_path TEXT,
             is_online INTEGER NOT NULL DEFAULT 0,
             last_sync_specs TEXT,
@@ -255,7 +262,12 @@ pub fn init_fleet_profiles_schema() -> Result<()> {
 }
 
 fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FleetProfile> {
-    let specs_raw: Option<String> = row.get(10)?;
+    let env_vars_raw: Option<String> = row.get(8)?;
+    let env_vars = env_vars_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+
+    let specs_raw: Option<String> = row.get(11)?;
     let last_sync_specs = specs_raw
         .as_deref()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
@@ -270,8 +282,9 @@ fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FleetProfile> {
         // Kept encrypted at rest and on API retrieval paths.
         auth_secret: row.get(6)?,
         default_workspace_path: row.get(7)?,
-        remote_binary_path: row.get(8)?,
-        is_online: row.get::<_, i64>(9)? != 0,
+        env_vars,
+        remote_binary_path: row.get(9)?,
+        is_online: row.get::<_, i64>(10)? != 0,
         last_sync_specs,
     })
 }
@@ -283,7 +296,7 @@ pub fn list_fleet_profiles() -> Result<Vec<FleetProfile>> {
         SELECT
             id, node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            remote_binary_path, is_online, last_sync_specs
+            env_vars, remote_binary_path, is_online, last_sync_specs
         FROM fleet_profiles
         ORDER BY node_name COLLATE NOCASE ASC
         ",
@@ -300,7 +313,7 @@ pub fn get_fleet_profile(id: i64) -> Result<Option<FleetProfile>> {
         SELECT
             id, node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            remote_binary_path, is_online, last_sync_specs
+            env_vars, remote_binary_path, is_online, last_sync_specs
         FROM fleet_profiles
         WHERE id = ?1
         ",
@@ -317,7 +330,7 @@ pub fn get_fleet_profile_by_name(node_name: &str) -> Result<Option<FleetProfile>
         SELECT
             id, node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            remote_binary_path, is_online, last_sync_specs
+            env_vars, remote_binary_path, is_online, last_sync_specs
         FROM fleet_profiles
         WHERE lower(node_name) = lower(?1)
         ",
@@ -337,6 +350,12 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
         .map(serde_json::to_string)
         .transpose()
         .context("serializing last_sync_specs")?;
+    let env_vars_json = payload
+        .env_vars
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .context("serializing env_vars")?;
     let auth_secret_encrypted = encrypt_secret(&payload.auth_secret)?;
 
     conn.execute(
@@ -344,8 +363,8 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
         INSERT INTO fleet_profiles (
             node_name, ip_address, os_type, username,
             auth_method, auth_secret, default_workspace_path,
-            remote_binary_path, is_online, last_sync_specs
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            env_vars, remote_binary_path, is_online, last_sync_specs
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         ",
         params![
             payload.node_name,
@@ -355,6 +374,7 @@ pub fn create_fleet_profile(payload: &FleetProfileCreate) -> Result<FleetProfile
             payload.auth_method,
             auth_secret_encrypted,
             payload.default_workspace_path,
+            env_vars_json,
             normalize_optional_string(payload.remote_binary_path.clone()),
             if payload.is_online { 1 } else { 0 },
             specs_json,
@@ -400,6 +420,10 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             .default_workspace_path
             .clone()
             .unwrap_or_else(|| current.default_workspace_path.clone()),
+        env_vars: payload
+            .env_vars
+            .clone()
+            .or_else(|| current.env_vars.clone()),
         remote_binary_path: match payload.remote_binary_path.clone() {
             Some(value) => normalize_optional_string(Some(value)),
             None => current.remote_binary_path.clone(),
@@ -418,6 +442,12 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
         .map(serde_json::to_string)
         .transpose()
         .context("serializing last_sync_specs")?;
+    let env_vars_json = merged
+        .env_vars
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .context("serializing env_vars")?;
 
     conn.execute(
         "
@@ -430,10 +460,11 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             auth_method = ?5,
             auth_secret = ?6,
             default_workspace_path = ?7,
-            remote_binary_path = ?8,
-            is_online = ?9,
-            last_sync_specs = ?10
-        WHERE id = ?11
+            env_vars = ?8,
+            remote_binary_path = ?9,
+            is_online = ?10,
+            last_sync_specs = ?11
+        WHERE id = ?12
         ",
         params![
             merged.node_name,
@@ -443,6 +474,7 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             merged.auth_method,
             merged.auth_secret,
             merged.default_workspace_path,
+            env_vars_json,
             merged.remote_binary_path,
             if merged.is_online { 1 } else { 0 },
             specs_json,
@@ -535,6 +567,7 @@ mod tests {
                 auth_method: "password".to_string(),
                 auth_secret: "super-secret-pass".to_string(),
                 default_workspace_path: "/opt/cortex".to_string(),
+                env_vars: None,
                 remote_binary_path: None,
                 is_online: false,
                 last_sync_specs: None,
@@ -577,8 +610,8 @@ mod tests {
                 "INSERT INTO fleet_profiles (
                     node_name, ip_address, os_type, username,
                     auth_method, auth_secret, default_workspace_path,
-                    remote_binary_path, is_online, last_sync_specs
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL)",
+                    env_vars, remote_binary_path, is_online, last_sync_specs
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, 0, NULL)",
                 params![
                     "legacy-node",
                     "10.0.0.3",

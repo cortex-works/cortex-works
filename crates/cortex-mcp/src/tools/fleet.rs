@@ -171,29 +171,78 @@ fn wakeup_powershell_single_quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first == '_' || first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+fn parse_env_var_pairs(env_vars: Option<&serde_json::Value>) -> Vec<(String, String)> {
+    let Some(map) = env_vars.and_then(|value| value.as_object()) else {
+        return Vec::new();
+    };
+
+    map.iter()
+        .filter_map(|(key, value)| {
+            if !is_valid_env_key(key) {
+                return None;
+            }
+
+            let string_value = if let Some(s) = value.as_str() {
+                s.to_string()
+            } else if value.is_null() {
+                String::new()
+            } else {
+                value.to_string()
+            };
+
+            Some((key.clone(), string_value))
+        })
+        .collect()
+}
+
 fn build_remote_start_command(
     os_type: &str,
     remote_binary: &str,
     remote_binary_is_custom_path: bool,
     register_url: &str,
     fleet_secret: &str,
+    env_vars: &[(String, String)],
 ) -> String {
     if os_type == "windows" {
         let secret_ps = wakeup_powershell_single_quote(fleet_secret);
         let exe_ps = wakeup_powershell_single_quote(remote_binary);
         let ws_ps = wakeup_powershell_single_quote(register_url);
+        let env_preamble = env_vars
+            .iter()
+            .map(|(key, value)| {
+                format!(
+                    "$env:{key}='{}'; ",
+                    wakeup_powershell_single_quote(value)
+                )
+            })
+            .collect::<String>();
         let precheck = if remote_binary_is_custom_path {
             "if (!(Test-Path $exe)) { throw 'cortex-remote binary not found at configured remote_binary_path' }; "
         } else {
             ""
         };
         return format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); $exe='{exe_ps}'; {precheck}Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; {precheck}Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
         );
     }
 
+    let env_prefix = env_vars
+        .iter()
+        .map(|(key, value)| format!("{key}={} ", wakeup_shell_single_quote(value)))
+        .collect::<String>();
+
     format!(
-        "mkdir -p ~/.cortex && CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        "mkdir -p ~/.cortex && {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        env_prefix,
         wakeup_shell_single_quote(fleet_secret),
         wakeup_shell_single_quote(remote_binary),
         wakeup_shell_single_quote(register_url),
@@ -285,6 +334,7 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
     let register_url = fleet_register_url();
     let (remote_binary, remote_binary_is_custom_path) =
         resolve_remote_binary_path(&os_type, profile.remote_binary_path.as_deref());
+    let env_var_pairs = parse_env_var_pairs(profile.env_vars.as_ref());
 
     let fleet_secret = std::env::var("CORTEX_FLEET_SECRET")
         .ok()
@@ -305,6 +355,7 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
             remote_binary_is_custom_path,
             &register_url,
             &fleet_secret,
+            &env_var_pairs,
         );
 
     let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
@@ -321,11 +372,8 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
     let master_key_path = dirs::home_dir()
         .map(|home| home.join(".cortex/master.key").display().to_string())
         .unwrap_or_else(|| "~/.cortex/master.key".to_string());
-    let secrets_to_redact = vec![
-        auth_secret_plain.clone(),
-        fleet_secret.clone(),
-        master_key_path,
-    ];
+    let mut secrets_to_redact = vec![auth_secret_plain.clone(), fleet_secret.clone(), master_key_path];
+    secrets_to_redact.extend(env_var_pairs.iter().map(|(_, value)| value.clone()));
     let redacted_stdout = redact_sensitive(&stdout, &secrets_to_redact);
     let redacted_stderr = redact_sensitive(&stderr, &secrets_to_redact);
 
@@ -348,6 +396,7 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         "remote_binary": remote_binary,
         "remote_binary_source": if remote_binary_is_custom_path { "profile.remote_binary_path" } else { "global_command_fallback" },
         "register_url": register_url,
+        "env_var_count": env_var_pairs.len(),
         "auth_method": profile.auth_method,
         "note": "Zero-knowledge wakeup completed. Credential material remained inside Fleet Vault.",
         "stdout": redacted_stdout,

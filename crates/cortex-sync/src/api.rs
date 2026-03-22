@@ -791,6 +791,20 @@ fn validate_fleet_profile_payload(payload: &FleetProfileCreate) -> Result<(), St
     if payload.auth_secret.trim().is_empty() {
         return Err("auth_secret is required".to_string());
     }
+    if let Some(env_vars) = &payload.env_vars
+        && !env_vars.is_object()
+    {
+        return Err("env_vars must be a JSON object of key-value pairs".to_string());
+    }
+    Ok(())
+}
+
+fn validate_fleet_profile_update_payload(payload: &FleetProfileUpdate) -> Result<(), String> {
+    if let Some(env_vars) = &payload.env_vars
+        && !env_vars.is_object()
+    {
+        return Err("env_vars must be a JSON object of key-value pairs".to_string());
+    }
     Ok(())
 }
 
@@ -851,6 +865,14 @@ async fn handle_update_fleet_profile(
     AxumPath(id): AxumPath<i64>,
     Json(payload): Json<FleetProfileUpdate>,
 ) -> impl IntoResponse {
+    if let Err(error) = validate_fleet_profile_update_payload(&payload) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": error })),
+        )
+            .into_response();
+    }
+
     match db_util::update_fleet_profile(id, &payload) {
         Ok(Some(profile)) => (StatusCode::OK, Json(profile)).into_response(),
         Ok(None) => (
