@@ -360,8 +360,6 @@ export default function FleetPage () {
 
         await clusterStore.createProfile(createPayload);
       }
-      setShowAddMachineModal(false);
-      setEditingProfile(null);
     } catch (err) {
       throw err;
     }

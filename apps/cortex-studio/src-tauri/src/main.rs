@@ -2016,6 +2016,15 @@ fn trigger_ota_update(template: String) -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn trigger_fleet_bootstrap(node_name: String) -> Result<serde_json::Value, String> {
     const BOOTSTRAP_URL: &str = "http://127.0.0.1:47476/fleet/bootstrap";
+
+    fn extract_error_body(response: ureq::Response) -> Option<String> {
+        response
+            .into_string()
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    }
+
     ureq::post(BOOTSTRAP_URL)
         .set("Content-Type", "application/json")
         .send_json(serde_json::json!({ "node_name": node_name }))
@@ -2023,7 +2032,13 @@ fn trigger_fleet_bootstrap(node_name: String) -> Result<serde_json::Value, Strin
             ureq::Error::Transport(t) => {
                 format!("Fleet server unavailable (is cortex-mcp running?): {t}")
             }
-            other => format!("Fleet bootstrap request failed: {other}"),
+            ureq::Error::Status(code, response) => {
+                if let Some(body) = extract_error_body(response) {
+                    format!("Fleet bootstrap request failed ({code}): {body}")
+                } else {
+                    format!("Fleet bootstrap request failed with status code {code}")
+                }
+            }
         })?
         .into_json::<serde_json::Value>()
         .map_err(|e| format!("Failed to parse bootstrap response: {e}"))

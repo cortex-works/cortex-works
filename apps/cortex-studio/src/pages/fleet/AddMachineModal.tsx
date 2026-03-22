@@ -69,6 +69,32 @@ function isKnownDefaultWorkspacePath(path: string): boolean {
   return Object.values(DEFAULT_WORKSPACE_PATHS).includes(path.trim());
 }
 
+function buildProfilePayload(form: FormState, envRows: EnvRow[], profile: FleetProfile | null): Partial<FleetProfileCreate> {
+  const payload: Partial<FleetProfileCreate> = {
+    node_name: form.nodeName.trim(),
+    ip_address: form.ipAddress.trim(),
+    os_type: form.osType,
+    username: form.username.trim(),
+    auth_method: form.authMethod,
+    default_workspace_path: form.workspacePath.trim(),
+  };
+
+  if (profile) {
+    if (form.authSecret.trim()) {
+      payload.auth_secret = form.authSecret;
+    }
+  } else {
+    payload.auth_secret = form.authSecret;
+  }
+
+  const envVars = envRowsToObject(envRows);
+  if (Object.keys(envVars).length > 0) {
+    payload.env_vars = envVars;
+  }
+
+  return payload;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // AddMachineModal
 // ─────────────────────────────────────────────────────────────────────────────
@@ -178,27 +204,7 @@ export default function AddMachineModal({ profile, onClose, onSave, onDeployStar
     setError(null);
 
     try {
-      const payload: Partial<FleetProfileCreate> = {
-        node_name: form.nodeName.trim(),
-        ip_address: form.ipAddress.trim(),
-        os_type: form.osType,
-        username: form.username.trim(),
-        auth_method: form.authMethod,
-        default_workspace_path: form.workspacePath.trim(),
-      };
-
-      if (profile) {
-        if (form.authSecret.trim()) {
-          payload.auth_secret = form.authSecret;
-        }
-      } else {
-        payload.auth_secret = form.authSecret;
-      }
-
-      const envVars = envRowsToObject(envRows);
-      if (Object.keys(envVars).length > 0) {
-        payload.env_vars = envVars;
-      }
+      const payload = buildProfilePayload(form, envRows, profile);
 
       await onSave(payload, profile?.id);
       onClose();
@@ -275,10 +281,39 @@ export default function AddMachineModal({ profile, onClose, onSave, onDeployStar
       return;
     }
 
+    if (!form.nodeName.trim()) {
+      setError("Node Name is required before deploy.");
+      return;
+    }
+    if (!form.ipAddress.trim()) {
+      setError("IP Address is required before deploy.");
+      return;
+    }
+    if (!form.username.trim()) {
+      setError("Username is required before deploy.");
+      return;
+    }
+    if (!form.workspacePath.trim()) {
+      setError("Default Workspace Path is required before deploy.");
+      return;
+    }
+
     setError(null);
     setDeploying(true);
     try {
-      await onDeployStart(profile);
+      const payload = buildProfilePayload(form, envRows, profile);
+      await onSave(payload, profile.id);
+
+      await onDeployStart({
+        ...profile,
+        node_name: form.nodeName.trim(),
+        ip_address: form.ipAddress.trim(),
+        os_type: form.osType,
+        username: form.username.trim(),
+        auth_method: form.authMethod,
+        default_workspace_path: form.workspacePath.trim(),
+      });
+
       setVerifyResult({
         ok: true,
         status: "deploying",
