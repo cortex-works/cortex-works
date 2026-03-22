@@ -469,6 +469,11 @@ struct OtaRequest {
 }
 
 #[derive(serde::Deserialize)]
+struct FleetBootstrapRequest {
+    node_name: String,
+}
+
+#[derive(serde::Deserialize)]
 struct FleetVerifyRequest {
     #[serde(default)]
     profile_id: Option<i64>,
@@ -723,6 +728,37 @@ async fn ota_rest_handler(Json(body): Json<OtaRequest>) -> impl IntoResponse {
     }
 }
 
+/// `POST /fleet/bootstrap`
+///
+/// Runs zero-touch provisioning for an offline Fleet Vault node:
+/// upload local cortex-remote binary -> prepare permissions/workspace -> start.
+async fn fleet_bootstrap_rest_handler(
+    Json(body): Json<FleetBootstrapRequest>,
+) -> impl IntoResponse {
+    if body.node_name.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "'node_name' must not be empty").into_response();
+    }
+
+    let node_name = body.node_name.trim().to_string();
+    match tokio::task::spawn_blocking(move || {
+        crate::tools::fleet::fleet_bootstrap_direct(&node_name)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Json(serde_json::json!({ "result": value })).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 /// `POST /fleet/execute`
 ///
 /// Dispatches a single tool call to a connected remote node and waits for the
@@ -864,6 +900,7 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/network-map", get(network_map_handler))
         .route("/fleet/artifacts", get(artifacts_list_handler))
         .route("/fleet/ota", post(ota_rest_handler))
+        .route("/fleet/bootstrap", post(fleet_bootstrap_rest_handler))
         .route("/fleet/verify", post(fleet_verify_rest_handler))
         .route("/fleet/execute", post(fleet_execute_rest_handler))
         .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))

@@ -49,6 +49,7 @@ use crate::bootstrapper;
 use crate::config;
 use crate::db_util;
 use crate::events::{self, SyncEvent};
+use crate::fleet_binary_provider;
 use crate::rules_compiler;
 use crate::schema::{
     FleetProfileCreate, FleetProfileUpdate, HeavyArtifact, MemoryEntry, SourceIde, TopicEntry,
@@ -1127,6 +1128,34 @@ async fn handle_verify_fleet_connection(Json(payload): Json<serde_json::Value>) 
         )
             .into_response(),
     }
+}
+
+/// `GET /api/fleet/binaries/:os_type` — resolve a local cortex-remote binary.
+async fn handle_get_fleet_binary(AxumPath(os_type): AxumPath<String>) -> impl IntoResponse {
+    let lookup = fleet_binary_provider::lookup_binary_for_os(&os_type);
+    if let Some(asset) = lookup.asset {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "asset": asset,
+                "searched_dirs": lookup.searched_dirs,
+                "expected_filenames": lookup.expected_filenames,
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({
+            "ok": false,
+            "error": format!("No local cortex-remote binary found for os_type='{}'", os_type),
+            "searched_dirs": lookup.searched_dirs,
+            "expected_filenames": lookup.expected_filenames,
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /api/pause` — Toggle the pause flag, return new state.
@@ -3136,6 +3165,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/fleet/profiles/{id}", put(handle_update_fleet_profile))
         .route("/api/fleet/profiles/{id}", delete(handle_delete_fleet_profile))
         .route("/api/fleet/verify", post(handle_verify_fleet_connection))
+        .route("/api/fleet/binaries/{os_type}", get(handle_get_fleet_binary))
         // ── Codebase Manager ────────────────────────────────────────        // Non-Codebase Chat Sync Engine
         .route("/api/sync/topic", post(handle_sync_topic))
         // Settings Layer

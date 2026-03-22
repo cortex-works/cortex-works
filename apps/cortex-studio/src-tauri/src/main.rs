@@ -2010,6 +2010,25 @@ fn trigger_ota_update(template: String) -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Failed to parse OTA response: {e}"))
 }
 
+/// Trigger zero-touch deploy + start for one Fleet Vault node.
+///
+/// Calls `POST http://127.0.0.1:47476/fleet/bootstrap` with `{ node_name }`.
+#[tauri::command]
+fn trigger_fleet_bootstrap(node_name: String) -> Result<serde_json::Value, String> {
+    const BOOTSTRAP_URL: &str = "http://127.0.0.1:47476/fleet/bootstrap";
+    ureq::post(BOOTSTRAP_URL)
+        .set("Content-Type", "application/json")
+        .send_json(serde_json::json!({ "node_name": node_name }))
+        .map_err(|e| match e {
+            ureq::Error::Transport(t) => {
+                format!("Fleet server unavailable (is cortex-mcp running?): {t}")
+            }
+            other => format!("Fleet bootstrap request failed: {other}"),
+        })?
+        .into_json::<serde_json::Value>()
+        .map_err(|e| format!("Failed to parse bootstrap response: {e}"))
+}
+
 /// Fetch real-time fleet topology from the cortex-mcp Fleet Commander.
 ///
 /// Calls `GET http://127.0.0.1:47476/fleet/network-map` — the read-only REST
@@ -2084,6 +2103,7 @@ fn main() {
             get_fleet_network_map,
             get_artifacts,
             trigger_ota_update,
+            trigger_fleet_bootstrap,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {

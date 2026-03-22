@@ -9,6 +9,7 @@ interface AddMachineModalProps {
   profile: FleetProfile | null;
   onClose: () => void;
   onSave: (payload: Partial<FleetProfileCreate>, id?: number) => Promise<void>;
+  onDeployStart?: (profile: FleetProfile) => Promise<void>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,7 +73,7 @@ function isKnownDefaultWorkspacePath(path: string): boolean {
 // AddMachineModal
 // ─────────────────────────────────────────────────────────────────────────────
 
-export default function AddMachineModal({ profile, onClose, onSave }: AddMachineModalProps) {
+export default function AddMachineModal({ profile, onClose, onSave, onDeployStart }: AddMachineModalProps) {
   const [form, setForm] = useState<FormState>({
     nodeName: profile?.node_name ?? "",
     ipAddress: profile?.ip_address ?? "",
@@ -89,6 +90,7 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
 
   const [submitting, setSubmitting] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [deploying, setDeploying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const nodeNameRef = useRef<HTMLInputElement>(null);
@@ -265,6 +267,27 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
       });
     } finally {
       setVerifying(false);
+    }
+  }
+
+  async function handleDeployStart() {
+    if (!profile || !onDeployStart) {
+      return;
+    }
+
+    setError(null);
+    setDeploying(true);
+    try {
+      await onDeployStart(profile);
+      setVerifyResult({
+        ok: true,
+        status: "deploying",
+        message: "Deploy started. Waiting for node to come online...",
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeploying(false);
     }
   }
 
@@ -526,10 +549,10 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
             <button
               type="button"
               onClick={handleVerifyConnection}
-              disabled={submitting || verifying}
+              disabled={submitting || verifying || deploying}
               className={[
                 "text-[13px] font-medium px-4 py-2 rounded-lg transition-colors",
-                submitting || verifying
+                submitting || verifying || deploying
                   ? "bg-zinc-700/50 text-zinc-500 cursor-not-allowed"
                   : "bg-surface-3 text-zinc-200 hover:bg-surface-2 border border-border",
               ].join(" ")}
@@ -547,16 +570,31 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || deploying}
               className={[
                 "text-[13px] font-medium px-4 py-2 rounded-lg transition-colors",
-                submitting
+                submitting || deploying
                   ? "bg-accent/30 text-accent/50 cursor-not-allowed"
                   : "bg-accent text-white hover:bg-accent/80",
               ].join(" ")}
             >
               {submitting ? "Saving…" : profile ? "Save Changes" : "Create Machine"}
             </button>
+            {profile && onDeployStart && (
+              <button
+                type="button"
+                onClick={handleDeployStart}
+                disabled={submitting || verifying || deploying}
+                className={[
+                  "text-[13px] font-medium px-4 py-2 rounded-lg transition-colors",
+                  submitting || verifying || deploying
+                    ? "bg-emerald-600/20 text-emerald-500 cursor-not-allowed"
+                    : "bg-emerald-600 text-white hover:bg-emerald-500",
+                ].join(" ")}
+              >
+                {deploying ? "Deploying…" : "Deploy & Start"}
+              </button>
+            )}
             </div>
           </div>
         </form>

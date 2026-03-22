@@ -104,6 +104,7 @@ pub fn fleet_handler(
     match name {
         "cortex_fleet_list_nodes" => list_nodes(),
         "cortex_fleet_wakeup" => fleet_wakeup(args),
+        "cortex_fleet_bootstrap" => fleet_bootstrap(args),
         "cortex_fleet_executor" => fleet_executor(args),
         "cortex_fleet_link_manager" => fleet_link_manager(args),
         "cortex_fleet_execute" => fleet_execute(args),
@@ -321,6 +322,117 @@ pub(crate) fn execute_ssh_wakeup(
     Ok((output.status.success(), stdout, stderr))
 }
 
+pub(crate) fn execute_scp_transfer(
+    username: &str,
+    ip_address: &str,
+    auth_method: &str,
+    auth_secret: &str,
+    local_path: &str,
+    remote_path: &str,
+) -> Result<(bool, String, String), String> {
+    let destination = format!("{}@{}:{}", username, ip_address, remote_path);
+    let mut cmd = if auth_method.eq_ignore_ascii_case("password") {
+        let mut c = Command::new("sshpass");
+        c.arg("-p").arg(auth_secret);
+        c.arg("scp");
+        c
+    } else {
+        Command::new("scp")
+    };
+
+    if auth_method.eq_ignore_ascii_case("password") {
+        if Command::new("sshpass").arg("-V").output().is_err() {
+            return Err(
+                "auth_method=password requires 'sshpass' on the hub host; install sshpass first"
+                    .to_string(),
+            );
+        }
+    } else if auth_method.eq_ignore_ascii_case("ssh_key") {
+        cmd.arg("-i").arg(auth_secret);
+    }
+
+    cmd.arg("-o")
+        .arg("StrictHostKeyChecking=no")
+        .arg("-o")
+        .arg("ConnectTimeout=20")
+        .arg(local_path)
+        .arg(destination);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to launch scp command: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Ok((output.status.success(), stdout, stderr))
+}
+
+fn build_bootstrap_prepare_command(os_type: &str, workspace_path: &str, remote_binary: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        let workspace_ps = wakeup_powershell_single_quote(workspace_path);
+        let remote_binary_ps = wakeup_powershell_single_quote(remote_binary);
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $workspace='{workspace_ps}'; $bin='{remote_binary_ps}'; if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; $dir = Split-Path -Path $bin -Parent; if ($dir -and !(Test-Path -LiteralPath $dir)) {{ New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }};\""
+        );
+    }
+
+    format!(
+        "mkdir -p {workspace} && mkdir -p $(dirname {remote_binary}) && mkdir -p ~/.cortex",
+        workspace = wakeup_shell_single_quote(workspace_path),
+        remote_binary = wakeup_shell_single_quote(remote_binary),
+    )
+}
+
+fn build_bootstrap_start_command(
+    os_type: &str,
+    remote_binary: &str,
+    workspace_path: &str,
+    register_url: &str,
+    fleet_secret: &str,
+    env_vars: &[(String, String)],
+) -> String {
+    if os_type == "windows" {
+        let secret_ps = wakeup_powershell_single_quote(fleet_secret);
+        let exe_ps = wakeup_powershell_single_quote(remote_binary);
+        let workspace_ps = wakeup_powershell_single_quote(workspace_path);
+        let ws_ps = wakeup_powershell_single_quote(register_url);
+        let env_preamble = env_vars
+            .iter()
+            .map(|(key, value)| {
+                format!(
+                    "$env:{key}='{}'; ",
+                    wakeup_powershell_single_quote(value)
+                )
+            })
+            .collect::<String>();
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+        );
+    }
+
+    let env_prefix = env_vars
+        .iter()
+        .map(|(key, value)| format!("{key}={} ", wakeup_shell_single_quote(value)))
+        .collect::<String>();
+
+    format!(
+        "mkdir -p ~/.cortex && mkdir -p {workspace} && mkdir -p $(dirname {remote_binary}) && chmod +x {remote_binary} && {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        env_prefix,
+        wakeup_shell_single_quote(fleet_secret),
+        wakeup_shell_single_quote(remote_binary),
+        wakeup_shell_single_quote(register_url),
+        workspace = wakeup_shell_single_quote(workspace_path),
+        remote_binary = wakeup_shell_single_quote(remote_binary),
+    )
+}
+
+fn default_remote_install_path(os_type: &str, workspace_path: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        return format!("{}\\.cortex\\bin\\cortex-remote.exe", workspace_path.trim_end_matches('\\'));
+    }
+
+    format!("{}/.cortex/bin/cortex-remote", workspace_path.trim_end_matches('/'))
+}
+
 pub(crate) fn redact_sensitive(input: &str, secrets: &[String]) -> String {
     let mut tokens: Vec<String> = Vec::new();
     for secret in secrets {
@@ -431,6 +543,157 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         "note": "Zero-knowledge wakeup completed. Credential material remained inside Fleet Vault.",
         "stdout": redacted_stdout,
         "stderr": redacted_stderr,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn fleet_bootstrap_direct(node_name: &str) -> Result<String, String> {
+    fleet_bootstrap(&json!({ "node_name": node_name }))
+}
+
+fn fleet_bootstrap(args: &Value) -> Result<String, String> {
+    let node_name = args["node_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("'node_name' is required")?
+        .trim();
+
+    let profile = cortex_sync::db_util::get_fleet_profile_by_name(node_name)
+        .map_err(|e| format!("failed to query Fleet Vault: {e}"))?
+        .ok_or_else(|| format!("fleet profile '{}' not found", node_name))?;
+
+    let os_type = normalize_os_type(&profile.os_type);
+    let register_url = fleet_register_url();
+    let env_var_pairs = parse_env_var_pairs(profile.env_vars.as_ref());
+
+    let fleet_secret = std::env::var("CORTEX_FLEET_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            dirs::home_dir()
+                .and_then(|home| std::fs::read_to_string(home.join(".cortex/fleet_secret")).ok())
+                .map(|s| s.trim().to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .ok_or("Fleet secret missing. Set CORTEX_FLEET_SECRET or ~/.cortex/fleet_secret")?;
+
+    let local_asset = cortex_sync::fleet_binary_provider::resolve_binary_for_os(&os_type)
+        .map_err(|e| format!("binary provider: {e}"))?;
+
+    let remote_binary = profile
+        .remote_binary_path
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| default_remote_install_path(&os_type, &profile.default_workspace_path));
+
+    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+
+    let prepare_command = build_bootstrap_prepare_command(
+        &os_type,
+        &profile.default_workspace_path,
+        &remote_binary,
+    );
+
+    let (prepare_ok, prepare_stdout, prepare_stderr) = execute_ssh_wakeup(
+        &profile.username,
+        &profile.ip_address,
+        &profile.auth_method,
+        &auth_secret_plain,
+        &prepare_command,
+    )?;
+
+    let mut secrets_to_redact = vec![auth_secret_plain.clone(), fleet_secret.clone()];
+    secrets_to_redact.extend(env_var_pairs.iter().map(|(_, value)| value.clone()));
+
+    if !prepare_ok {
+        return Err(format!(
+            "bootstrap remote prepare failed for node='{}': stderr='{}' stdout='{}'",
+            profile.node_name,
+            redact_sensitive(&prepare_stderr, &secrets_to_redact),
+            redact_sensitive(&prepare_stdout, &secrets_to_redact)
+        ));
+    }
+
+    let remote_transfer_path = if os_type.eq_ignore_ascii_case("windows") {
+        remote_binary.replace('\\', "/")
+    } else {
+        remote_binary.clone()
+    };
+
+    let (copy_ok, copy_stdout, copy_stderr) = execute_scp_transfer(
+        &profile.username,
+        &profile.ip_address,
+        &profile.auth_method,
+        &auth_secret_plain,
+        &local_asset.path,
+        &remote_transfer_path,
+    )?;
+
+    if !copy_ok {
+        return Err(format!(
+            "bootstrap binary transfer failed for node='{}': stderr='{}' stdout='{}'",
+            profile.node_name,
+            redact_sensitive(&copy_stderr, &secrets_to_redact),
+            redact_sensitive(&copy_stdout, &secrets_to_redact)
+        ));
+    }
+
+    let start_command = build_bootstrap_start_command(
+        &os_type,
+        &remote_binary,
+        &profile.default_workspace_path,
+        &register_url,
+        &fleet_secret,
+        &env_var_pairs,
+    );
+
+    let (start_ok, start_stdout, start_stderr) = execute_ssh_wakeup(
+        &profile.username,
+        &profile.ip_address,
+        &profile.auth_method,
+        &auth_secret_plain,
+        &start_command,
+    )?;
+
+    if !start_ok {
+        return Err(format!(
+            "bootstrap start failed for node='{}': stderr='{}' stdout='{}'",
+            profile.node_name,
+            redact_sensitive(&start_stderr, &secrets_to_redact),
+            redact_sensitive(&start_stdout, &secrets_to_redact)
+        ));
+    }
+
+    serde_json::to_string_pretty(&json!({
+        "status": "started",
+        "node_name": profile.node_name,
+        "ip_address": profile.ip_address,
+        "os_type": profile.os_type,
+        "register_url": register_url,
+        "binary": {
+            "local_path": local_asset.path,
+            "local_filename": local_asset.filename,
+            "remote_path": remote_binary,
+            "source_dir": local_asset.source_dir,
+            "size_bytes": local_asset.size_bytes,
+        },
+        "steps": [
+            "prepared_remote_workspace",
+            "uploaded_binary",
+            "started_agent"
+        ],
+        "stdout": {
+            "prepare": redact_sensitive(&prepare_stdout, &secrets_to_redact),
+            "copy": redact_sensitive(&copy_stdout, &secrets_to_redact),
+            "start": redact_sensitive(&start_stdout, &secrets_to_redact),
+        },
+        "stderr": {
+            "prepare": redact_sensitive(&prepare_stderr, &secrets_to_redact),
+            "copy": redact_sensitive(&copy_stderr, &secrets_to_redact),
+            "start": redact_sensitive(&start_stderr, &secrets_to_redact),
+        }
     }))
     .map_err(|e| e.to_string())
 }
@@ -1895,6 +2158,27 @@ wormhole transfers, or linking new mirrors.",
                         "node_name": {
                             "type": "string",
                             "description": "Fleet profile name to wake (for example: windows-test, ubuntu-ci, mac-mini)."
+                        }
+                    },
+                    "required": ["node_name"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: true,
+        },
+        // ── cortex_fleet_bootstrap ─────────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_bootstrap".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_bootstrap",
+                "description": "Zero-touch provisioning for a Fleet Vault node. Resolves the correct local cortex-remote binary for the node OS, securely uploads it over SCP/SFTP-compatible SSH transport, prepares remote workspace/binary permissions, and starts the agent in the background.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node_name": {
+                            "type": "string",
+                            "description": "Fleet profile name to deploy and start (for example: ubuntu-ci, mac-mini, windows-test)."
                         }
                     },
                     "required": ["node_name"]

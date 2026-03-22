@@ -285,6 +285,7 @@ export default function FleetPage () {
   const [showOtaDialog, setShowOtaDialog] = useState(false);
   const [showAddMachineModal, setShowAddMachineModal] = useState(false);
   const [editingProfile, setEditingProfile] = useState<FleetProfile | null>(null);
+  const [deployState, setDeployState] = useState<Record<number, string>>({});
 
   const clusterStore = useClusterStore(null);
 
@@ -374,6 +375,40 @@ export default function FleetPage () {
     }
   };
 
+  const handleDeployProfile = async (profile: FleetProfile) => {
+    setDeployState((current) => ({ ...current, [profile.id]: "Deploying..." }));
+    try {
+      await invoke("trigger_fleet_bootstrap", { nodeName: profile.node_name });
+
+      const startedAt = Date.now();
+      const timeoutMs = 30000;
+      let online = false;
+      while (Date.now() - startedAt < timeoutMs) {
+        const map = await invoke<FleetNetworkMap>("get_fleet_network_map");
+        const isNodeOnline = map.nodes.some((node) => node.hostname === profile.node_name);
+        if (isNodeOnline) {
+          online = true;
+          break;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+      }
+
+      setDeployState((current) => ({
+        ...current,
+        [profile.id]: online ? "Online" : "Started (waiting for heartbeat)",
+      }));
+
+      await fetchData();
+      await clusterStore.fetchProfiles();
+    } catch (err) {
+      setDeployState((current) => ({
+        ...current,
+        [profile.id]: `Failed: ${String(err)}`,
+      }));
+      throw err;
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center h-64 gap-3 animate-fade-in">
@@ -418,6 +453,7 @@ export default function FleetPage () {
             setEditingProfile(null);
           }}
           onSave={handleSaveProfile}
+          onDeployStart={handleDeployProfile}
         />
       )}
 
@@ -509,6 +545,7 @@ export default function FleetPage () {
                   <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">OS</th>
                   <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Auth</th>
                   <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Env Vars</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Deploy Status</th>
                   <th className="px-4 py-2 text-right text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Actions</th>
                 </tr>
               </thead>
@@ -528,8 +565,21 @@ export default function FleetPage () {
                         <span className="text-zinc-600">—</span>
                       )}
                     </td>
+                    <td className="px-4 py-2.5 text-[11px]">
+                      {deployState[profile.id] ? (
+                        <span className="text-zinc-300">{deployState[profile.id]}</span>
+                      ) : (
+                        <span className="text-zinc-600">Idle</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="inline-flex gap-2">
+                        <button
+                          onClick={() => handleDeployProfile(profile)}
+                          className="px-2.5 py-1 rounded border border-emerald-500/30 text-emerald-300 text-[11px] hover:bg-emerald-500/10 transition-colors"
+                        >
+                          Deploy & Start
+                        </button>
                         <button
                           onClick={() => {
                             setEditingProfile(profile);
