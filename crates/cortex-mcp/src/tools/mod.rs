@@ -36,6 +36,9 @@ use tracing::Instrument;
 
 use cortex_act::act::batch_executor::DEFAULT_MAX_OUTPUT_CHARS;
 
+const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 300;
+const TOOL_TIMEOUT_ERROR: &str = "TIMEOUT_ERROR";
+
 pub fn mark_rules_read() {
     // No-op: mutation gate removed. cortex_memory_search is recommended
     // by copilot-instructions.md but no longer enforced at runtime.
@@ -981,7 +984,7 @@ pub fn execute_tool(
             obj.entry("target_project")
                 .or_insert_with(|| Value::String(target.to_string()));
         }
-        return execute_tool(ast_state, tool_name, &enriched)
+        return execute_tool_with_timeout(ast_state, tool_name, &enriched)
             .map_err(|e| format!("[remote:{target}] {e}"));
         }
     }
@@ -1041,6 +1044,55 @@ pub fn execute_tool(
     let result = maybe_append_lint(name, args, result, ast_state.workspace_roots());
 
     result
+}
+
+fn resolve_tool_timeout_secs(name: &str, args: &Value) -> u64 {
+    if let Some(timeout) = args
+        .get("timeout_secs")
+        .and_then(|value| value.as_u64())
+        .filter(|timeout| *timeout > 0)
+    {
+        return timeout;
+    }
+
+    let (registry, _) = get_registry();
+    if let Some(tool) = registry.get(name) {
+        let metadata_timeout = tool
+            .schema
+            .get("x_timeout_secs")
+            .and_then(|value| value.as_u64())
+            .or_else(|| tool.schema.get("timeout_secs").and_then(|value| value.as_u64()))
+            .or_else(|| {
+                tool.schema
+                    .get("metadata")
+                    .and_then(|metadata| metadata.get("timeout_secs"))
+                    .and_then(|value| value.as_u64())
+            })
+            .filter(|timeout| *timeout > 0);
+        if let Some(timeout) = metadata_timeout {
+            return timeout;
+        }
+    }
+
+    DEFAULT_TOOL_TIMEOUT_SECS
+}
+
+fn execute_tool_with_timeout(
+    ast_state: &mut ServerState,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let timeout_secs = resolve_tool_timeout_secs(name, args);
+    let timeout_duration = Duration::from_secs(timeout_secs);
+
+    match crate::GLOBAL_RUNTIME.block_on(tokio::time::timeout(timeout_duration, async {
+        execute_tool(ast_state, name, args)
+    })) {
+        Ok(result) => result,
+        Err(_) => Err(format!(
+            "{TOOL_TIMEOUT_ERROR}: tool '{name}' exceeded {timeout_secs}s and was aborted"
+        )),
+    }
 }
 
 // ─── Top-level MCP dispatcher ─────────────────────────────────────────────────
@@ -1114,7 +1166,7 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
                 continue;
             }
 
-            let outcome = execute_tool(ast_state, &op.tool_name, &op.parameters);
+            let outcome = execute_tool_with_timeout(ast_state, &op.tool_name, &op.parameters);
             let success = outcome.is_ok();
             let (output, truncated, output_chars) =
                 truncate_batch_output(outcome.unwrap_or_else(|e| e), max_chars);
@@ -1167,12 +1219,12 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
             obj.entry("target_project")
                 .or_insert_with(|| Value::String(target.clone()));
         }
-        return match execute_tool(ast_state, &tool_name, &enriched) {
+        return match execute_tool_with_timeout(ast_state, &tool_name, &enriched) {
             Ok(t) => ok(t),
             Err(e) => err(format!("[remote:{target}] {e}")),
         };
     }
 
     // ── All other tools: registry → execute_tool → JSON-RPC envelope ─────
-    make_rpc(id, execute_tool(ast_state, name, &args))
+    make_rpc(id, execute_tool_with_timeout(ast_state, name, &args))
 }

@@ -298,6 +298,8 @@ pub(crate) fn execute_ssh_wakeup(
         .arg("StrictHostKeyChecking=no")
         .arg("-o")
         .arg("ConnectTimeout=15")
+        .arg("-o")
+        .arg("ServerAliveInterval=10")
         .arg(destination)
         .arg(remote_command);
 
@@ -341,7 +343,9 @@ pub(crate) fn execute_scp_transfer(
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=no")
         .arg("-o")
-        .arg("ConnectTimeout=20")
+        .arg("ConnectTimeout=15")
+        .arg("-o")
+        .arg("ServerAliveInterval=10")
         .arg(local_path)
         .arg(destination);
 
@@ -577,8 +581,21 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("Fleet secret missing. Set CORTEX_FLEET_SECRET or ~/.cortex/fleet_secret")?;
 
-    let local_asset = cortex_sync::fleet_binary_provider::resolve_binary_for_os(&os_type)
-        .map_err(|e| format!("binary provider: {e}"))?;
+    let mut binary_provider_error: Option<String> = None;
+    let local_asset = match cortex_sync::fleet_binary_provider::resolve_binary_for_os(&os_type) {
+        Ok(asset) => Some(asset),
+        Err(error) => {
+            let message = format!("binary provider: {error}");
+            tracing::warn!(
+                node = %profile.node_name,
+                os = %os_type,
+                error = %message,
+                "bootstrap: no local OS-compatible artifact found; falling back to existing remote binary"
+            );
+            binary_provider_error = Some(message);
+            None
+        }
+    };
 
     let remote_binary = profile
         .remote_binary_path
@@ -621,14 +638,18 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         remote_binary.clone()
     };
 
-    let (copy_ok, copy_stdout, copy_stderr) = execute_scp_transfer(
-        &profile.username,
-        &profile.ip_address,
-        &profile.auth_method,
-        &auth_secret_plain,
-        &local_asset.path,
-        &remote_transfer_path,
-    )?;
+    let (copy_ok, copy_stdout, copy_stderr) = if let Some(asset) = local_asset.as_ref() {
+        execute_scp_transfer(
+            &profile.username,
+            &profile.ip_address,
+            &profile.auth_method,
+            &auth_secret_plain,
+            &asset.path,
+            &remote_transfer_path,
+        )?
+    } else {
+        (true, String::new(), String::new())
+    };
 
     if !copy_ok {
         return Err(format!(
@@ -638,6 +659,35 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
             redact_sensitive(&copy_stdout, &secrets_to_redact)
         ));
     }
+
+    let binary_info = if let Some(asset) = local_asset.as_ref() {
+        json!({
+            "local_path": asset.path,
+            "local_filename": asset.filename,
+            "remote_path": remote_binary,
+            "source_dir": asset.source_dir,
+            "size_bytes": asset.size_bytes,
+            "upload_skipped": false,
+        })
+    } else {
+        json!({
+            "local_path": null,
+            "local_filename": null,
+            "remote_path": remote_binary,
+            "source_dir": null,
+            "size_bytes": null,
+            "upload_skipped": true,
+            "reason": "no_local_os_compatible_binary_on_hub",
+        })
+    };
+
+    let mut steps = vec!["prepared_remote_workspace".to_string()];
+    if local_asset.is_some() {
+        steps.push("uploaded_binary".to_string());
+    } else {
+        steps.push("skipped_binary_upload_using_existing_remote_binary".to_string());
+    }
+    steps.push("started_agent".to_string());
 
     let start_command = build_bootstrap_start_command(
         &os_type,
@@ -672,18 +722,9 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         "ip_address": profile.ip_address,
         "os_type": profile.os_type,
         "register_url": register_url,
-        "binary": {
-            "local_path": local_asset.path,
-            "local_filename": local_asset.filename,
-            "remote_path": remote_binary,
-            "source_dir": local_asset.source_dir,
-            "size_bytes": local_asset.size_bytes,
-        },
-        "steps": [
-            "prepared_remote_workspace",
-            "uploaded_binary",
-            "started_agent"
-        ],
+        "binary": binary_info,
+        "binary_provider_error": binary_provider_error,
+        "steps": steps,
         "stdout": {
             "prepare": redact_sensitive(&prepare_stdout, &secrets_to_redact),
             "copy": redact_sensitive(&copy_stdout, &secrets_to_redact),

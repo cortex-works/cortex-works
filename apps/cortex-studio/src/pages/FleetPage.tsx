@@ -286,6 +286,7 @@ export default function FleetPage () {
   const [showAddMachineModal, setShowAddMachineModal] = useState(false);
   const [editingProfile, setEditingProfile] = useState<FleetProfile | null>(null);
   const [deployState, setDeployState] = useState<Record<number, string>>({});
+  const [killInProgress, setKillInProgress] = useState<Record<number, boolean>>({});
 
   const clusterStore = useClusterStore(null);
 
@@ -404,6 +405,32 @@ export default function FleetPage () {
         [profile.id]: `Failed: ${String(err)}`,
       }));
       throw err;
+    }
+  };
+
+  const handleForceKill = async (profile: FleetProfile) => {
+    setKillInProgress((current) => ({ ...current, [profile.id]: true }));
+    setDeployState((current) => ({
+      ...current,
+      [profile.id]: "Force-killing jobs...",
+    }));
+
+    try {
+      const result = await invoke<{ message?: string }>("force_kill_all_jobs", {
+        nodeName: profile.node_name,
+      });
+      setDeployState((current) => ({
+        ...current,
+        [profile.id]: result?.message || "Jobs force-killed",
+      }));
+      await fetchData();
+    } catch (err) {
+      setDeployState((current) => ({
+        ...current,
+        [profile.id]: `Force kill failed: ${String(err)}`,
+      }));
+    } finally {
+      setKillInProgress((current) => ({ ...current, [profile.id]: false }));
     }
   };
 
@@ -577,6 +604,13 @@ export default function FleetPage () {
                           className="px-2.5 py-1 rounded border border-emerald-500/30 text-emerald-300 text-[11px] hover:bg-emerald-500/10 transition-colors"
                         >
                           Deploy & Start
+                        </button>
+                        <button
+                          onClick={() => handleForceKill(profile)}
+                          disabled={Boolean(killInProgress[profile.id])}
+                          className="px-2.5 py-1 rounded border border-amber-500/30 text-amber-300 text-[11px] hover:bg-amber-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {killInProgress[profile.id] ? "Killing..." : "Force Kill"}
                         </button>
                         <button
                           onClick={() => {

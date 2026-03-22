@@ -17,6 +17,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
 };
@@ -2067,6 +2068,38 @@ fn get_fleet_network_map() -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Failed to parse fleet response: {e}"))
 }
 
+/// Force-kill all tracked long-running jobs in cortex-mcp.
+///
+/// Calls `cortex-mcp job kill-all` and returns command stdout/stderr for UI feedback.
+#[tauri::command]
+fn force_kill_all_jobs(node_name: Option<String>) -> Result<serde_json::Value, String> {
+    let output = Command::new("cortex-mcp")
+        .arg("job")
+        .arg("kill-all")
+        .output()
+        .map_err(|e| format!("Failed to run 'cortex-mcp job kill-all': {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let target = node_name.unwrap_or_else(|| "fleet".to_string());
+
+    if output.status.success() {
+        Ok(serde_json::json!({
+            "ok": true,
+            "target": target,
+            "message": if stdout.is_empty() { "All jobs force-killed" } else { &stdout },
+            "stderr": stderr,
+        }))
+    } else {
+        Err(format!(
+            "Force kill failed for target '{target}' (exit: {}). {}{}",
+            output.status,
+            if stdout.is_empty() { String::new() } else { format!("stdout: {stdout}. ") },
+            if stderr.is_empty() { "".to_string() } else { format!("stderr: {stderr}") }
+        ))
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -2119,6 +2152,7 @@ fn main() {
             get_artifacts,
             trigger_ota_update,
             trigger_fleet_bootstrap,
+            force_kill_all_jobs,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────
         .setup(|app| {
