@@ -181,7 +181,7 @@ pub(crate) fn build_workspace_probe_command(os_type: &str, workspace_path: &str)
 
     let path = wakeup_shell_single_quote(workspace_path);
     format!(
-        "sh -lc \"workspace={path}; if [ ! -d \\\"$workspace\\\" ]; then echo PATH_NOT_FOUND; exit 0; fi; probe=\\\"$workspace/.cortex-probe-$$-$(date +%s)\\\"; if mkdir \\\"$probe\\\" >/dev/null 2>&1; then rmdir \\\"$probe\\\" >/dev/null 2>&1 || true; echo PATH_OK; else echo PATH_NOT_WRITABLE; fi\""
+        "sh -lc \"if [ ! -d {path} ]; then echo PATH_NOT_FOUND; exit 0; fi; probe={path}/.cortex-probe-$$-$(date +%s); if mkdir \\\"$probe\\\" >/dev/null 2>&1; then rmdir \\\"$probe\\\" >/dev/null 2>&1 || true; echo PATH_OK; else echo PATH_NOT_WRITABLE; fi\""
     )
 }
 
@@ -242,7 +242,7 @@ fn build_remote_start_command(
         let precheck = if remote_binary_is_custom_path {
             "if (!(Test-Path $exe)) { throw 'cortex-remote binary not found at configured remote_binary_path' }; "
         } else {
-            ""
+            "if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { throw 'cortex-remote binary not found in PATH' }; "
         };
         return format!(
             "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; {precheck}Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
@@ -254,8 +254,20 @@ fn build_remote_start_command(
         .map(|(key, value)| format!("{key}={} ", wakeup_shell_single_quote(value)))
         .collect::<String>();
 
+    let binary_check = if remote_binary_is_custom_path {
+        format!(
+            "if [ ! -x {bin} ]; then echo 'BINARY_NOT_FOUND: configured remote_binary_path is missing or not executable' >&2; exit 127; fi;",
+            bin = wakeup_shell_single_quote(remote_binary)
+        )
+    } else {
+        format!(
+            "if ! command -v {bin} >/dev/null 2>&1; then echo 'BINARY_NOT_FOUND: cortex-remote not found in PATH' >&2; exit 127; fi;",
+            bin = wakeup_shell_single_quote(remote_binary)
+        )
+    };
+
     format!(
-        "mkdir -p ~/.cortex && {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        "mkdir -p ~/.cortex && {binary_check} {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
         env_prefix,
         wakeup_shell_single_quote(fleet_secret),
         wakeup_shell_single_quote(remote_binary),
