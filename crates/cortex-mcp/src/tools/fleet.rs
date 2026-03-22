@@ -222,6 +222,7 @@ fn build_remote_start_command(
     os_type: &str,
     remote_binary: &str,
     remote_binary_is_custom_path: bool,
+    workspace_path: &str,
     register_url: &str,
     fleet_secret: &str,
     env_vars: &[(String, String)],
@@ -229,6 +230,7 @@ fn build_remote_start_command(
     if os_type == "windows" {
         let secret_ps = wakeup_powershell_single_quote(fleet_secret);
         let exe_ps = wakeup_powershell_single_quote(remote_binary);
+        let workspace_ps = wakeup_powershell_single_quote(workspace_path);
         let ws_ps = wakeup_powershell_single_quote(register_url);
         let env_preamble = env_vars
             .iter()
@@ -245,7 +247,7 @@ fn build_remote_start_command(
             "if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { throw 'cortex-remote binary not found in PATH' }; "
         };
         return format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; {precheck}Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; {precheck}if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
         );
     }
 
@@ -267,11 +269,12 @@ fn build_remote_start_command(
     };
 
     format!(
-        "mkdir -p ~/.cortex && {binary_check} {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
+        "mkdir -p ~/.cortex && mkdir -p {workspace} && {binary_check} {}CORTEX_FLEET_SECRET={} nohup {} --connect {} >> ~/.cortex/remote.log 2>&1 < /dev/null &",
         env_prefix,
         wakeup_shell_single_quote(fleet_secret),
         wakeup_shell_single_quote(remote_binary),
         wakeup_shell_single_quote(register_url),
+        workspace = wakeup_shell_single_quote(workspace_path),
     )
 }
 
@@ -379,6 +382,7 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
             &os_type,
             &remote_binary,
             remote_binary_is_custom_path,
+            &profile.default_workspace_path,
             &register_url,
             &fleet_secret,
             &env_var_pairs,

@@ -327,12 +327,37 @@ export default function FleetPage () {
     };
   }, []);
 
-  const handleSaveProfile = async (payload: FleetProfileCreate, id?: number) => {
+  const handleSaveProfile = async (payload: Partial<FleetProfileCreate>, id?: number) => {
     try {
       if (id) {
         await clusterStore.updateProfile(id, payload);
       } else {
-        await clusterStore.createProfile(payload);
+        if (!payload.auth_secret || !payload.auth_secret.trim()) {
+          throw new Error("Auth Secret is required when creating a new machine profile.");
+        }
+        if (
+          !payload.node_name ||
+          !payload.ip_address ||
+          !payload.os_type ||
+          !payload.username ||
+          !payload.auth_method ||
+          !payload.default_workspace_path
+        ) {
+          throw new Error("Missing required profile fields.");
+        }
+
+        const createPayload: FleetProfileCreate = {
+          node_name: payload.node_name,
+          ip_address: payload.ip_address,
+          os_type: payload.os_type,
+          username: payload.username,
+          auth_method: payload.auth_method,
+          auth_secret: payload.auth_secret,
+          default_workspace_path: payload.default_workspace_path,
+          env_vars: payload.env_vars,
+        };
+
+        await clusterStore.createProfile(createPayload);
       }
       setShowAddMachineModal(false);
       setEditingProfile(null);

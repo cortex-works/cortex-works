@@ -8,7 +8,7 @@ import { FleetProfile, FleetProfileCreate } from "./useClusterStore";
 interface AddMachineModalProps {
   profile: FleetProfile | null;
   onClose: () => void;
-  onSave: (payload: FleetProfileCreate, id?: number) => Promise<void>;
+  onSave: (payload: Partial<FleetProfileCreate>, id?: number) => Promise<void>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -176,15 +176,22 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
     setError(null);
 
     try {
-      const payload: FleetProfileCreate = {
+      const payload: Partial<FleetProfileCreate> = {
         node_name: form.nodeName.trim(),
         ip_address: form.ipAddress.trim(),
         os_type: form.osType,
         username: form.username.trim(),
         auth_method: form.authMethod,
-        auth_secret: profile && !form.authSecret.trim() ? "KEEP_EXISTING" : form.authSecret,
         default_workspace_path: form.workspacePath.trim(),
       };
+
+      if (profile) {
+        if (form.authSecret.trim()) {
+          payload.auth_secret = form.authSecret;
+        }
+      } else {
+        payload.auth_secret = form.authSecret;
+      }
 
       const envVars = envRowsToObject(envRows);
       if (Object.keys(envVars).length > 0) {
@@ -401,7 +408,7 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
                 type="password"
                 value={form.authSecret}
                 onChange={(e) => patch("authSecret", e.target.value)}
-                placeholder="Password or SSH key content"
+                placeholder={profile ? "(Unchanged)" : "Password or SSH key content"}
                 className={inputCls}
               />
             </div>
