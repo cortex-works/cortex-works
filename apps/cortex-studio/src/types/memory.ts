@@ -53,4 +53,6 @@ export interface FilterState {
   ide: IdeKey | null;
   tags: Set<string>;
   query: string;
+  startDate: string;
+  endDate: string;
 }

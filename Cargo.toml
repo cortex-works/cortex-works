@@ -27,7 +27,7 @@ members = [
 
 # ── Shared package metadata ─────────────────────────────────────────────────
 [workspace.package]
-version     = "0.2.0-alpha"
+version     = "1.0.0-rc.1"
 edition     = "2024"
 authors     = ["Thanon Aphithanawat <thanon@aphithanawat.me>"]
 license     = "MIT"

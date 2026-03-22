@@ -82,6 +82,8 @@ const DEFAULT_FILTER: FilterState = {
   ide: null,
   tags: new Set(),
   query: "",
+  startDate: "",
+  endDate: "",
 };
 
 type TimelineQueryResponse = {
@@ -93,6 +95,16 @@ type TimelineQueryResponse = {
 };
 
 const PAGE_SIZE = 100;
+
+function toIsoBoundary(date: string, edge: "start" | "end"): string | undefined {
+  if (!date) return undefined;
+
+  const local = edge === "start"
+    ? new Date(`${date}T00:00:00`)
+    : new Date(`${date}T23:59:59.999`);
+
+  return Number.isNaN(local.getTime()) ? undefined : local.toISOString();
+}
 
 export default function TimelinePage() {
   const [filter, setFilter]   = useState<FilterState>(DEFAULT_FILTER);
@@ -123,9 +135,14 @@ export default function TimelinePage() {
     try {
       const payload = {
         keyword: filter.query,
+        query_text: filter.query,
         source_ides: filter.ide ? [filter.ide] : [],
         project_paths: filter.codebase ? [filter.codebase] : [],
         tags: [...filter.tags],
+        date_from: toIsoBoundary(filter.startDate, "start"),
+        date_to: toIsoBoundary(filter.endDate, "end"),
+        start_date: toIsoBoundary(filter.startDate, "start"),
+        end_date: toIsoBoundary(filter.endDate, "end"),
         limit: PAGE_SIZE,
         offset,
       };

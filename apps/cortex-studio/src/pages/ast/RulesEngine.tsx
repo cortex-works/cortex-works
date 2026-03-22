@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useRulesStore } from "./useRulesStore";
 
 // ── Icons ─────────────────────────────────────────────────────────────────
 const IconCheckCircle = () => <svg className="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>;
@@ -78,6 +79,11 @@ const DualEditor = ({
 
 const TEMPLATES = ["None", "Rust + Tauri", "Next.js + TS", "Flutter", "Python Data Science"];
 const IDE_PROFILES = ["Antigravity", "Claude Code", "Codex", "Cursor", "Droid", "Gemini", "VS Code Copilot", "Windsurf"];
+const GLOBAL_RULE_SNIPPETS = [
+    "Always write tests for new behavior.",
+    "Never use Python when a shell command or built-in tool is sufficient.",
+    "Prefer focused edits over broad rewrites.",
+];
 const RULES_ENGINE_STORAGE_KEY = "cortex_studio_rules_engine_state_v1";
 
 function loadRulesEngineCacheState(): Partial<{
@@ -119,8 +125,29 @@ export default function RulesEnginePage() {
         disabled_ides: [],
         disabled_codebases: [],
     });
+    const {
+        globalInstructions,
+        globalInstructionsJson,
+        globalInstructionsDual,
+        globalInstructionsEnabled,
+        isLoading: globalInstructionsLoading,
+        isSaving: globalInstructionsSaving,
+        saveMessage: globalInstructionsNotice,
+        lastSavedAt: globalInstructionsSavedAt,
+        hasUnsavedChanges: globalInstructionsDirty,
+        loadRules,
+        setGlobalInstructions,
+        setGlobalInstructionsJson,
+        setGlobalInstructionsDual,
+        setGlobalInstructionsEnabled,
+        appendSnippet,
+        saveRules,
+        resetRules,
+    } = useRulesStore();
 
     useEffect(() => {
+        void loadRules();
+
         invoke<RulesEngineState>("get_rules_engine_state")
             .then((state) => {
                 setRulesEngineEnabled(state.rules_engine_enabled);
@@ -206,7 +233,31 @@ export default function RulesEnginePage() {
             .catch(() => {
                 // keep fallback
             });
-    }, []);
+    }, [loadRules]);
+
+    useEffect(() => {
+        if (superGlobalContent !== globalInstructions) {
+            setSuperGlobalContent(globalInstructions);
+        }
+        if (superGlobalJson !== globalInstructionsJson) {
+            setSuperGlobalJson(globalInstructionsJson);
+        }
+        if (superGlobalDual !== globalInstructionsDual) {
+            setSuperGlobalDual(globalInstructionsDual);
+        }
+        if (superGlobalEnabled !== globalInstructionsEnabled) {
+            setSuperGlobalEnabled(globalInstructionsEnabled);
+        }
+    }, [
+        globalInstructions,
+        globalInstructionsEnabled,
+        globalInstructionsDual,
+        globalInstructionsJson,
+        superGlobalContent,
+        superGlobalDual,
+        superGlobalEnabled,
+        superGlobalJson,
+    ]);
 
     const persistBootstrapSettings = async (next: RulesBootstrapSettings) => {
         setBootstrapSettings(next);
@@ -364,6 +415,11 @@ export default function RulesEnginePage() {
         }
     };
 
+    const handleGlobalInstructionsChange = (value: string) => {
+        setGlobalInstructions(value);
+        setSuperGlobalContent(value);
+    };
+
     return (
         <div className="flex-1 overflow-y-auto px-8 py-7 min-h-0 text-zinc-300 flex flex-col h-full relative">
             {/* Header */}
@@ -391,6 +447,62 @@ export default function RulesEnginePage() {
                 >
                     <IconPush /> Compile & Push rules
                 </button>
+            </div>
+
+            <div className="mb-6 rounded-xl border border-border bg-surface-2 shadow-card-hover overflow-hidden">
+                <div className="flex flex-col gap-4 border-b border-border px-5 py-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="max-w-2xl">
+                        <p className="text-[10px] font-semibold uppercase tracking-[0.24em] text-zinc-500">Global Custom Instructions</p>
+                        <h2 className="mt-1 text-[15px] font-semibold text-zinc-100">Studio-wide agent guidance</h2>
+                        <p className="mt-1 text-[12px] leading-relaxed text-zinc-500">
+                            Define the global instructions every workflow should inherit. This panel now persists through the local cortex-sync API into the shared rules state file.
+                        </p>
+                        <p className="mt-2 text-[11px] text-zinc-600">
+                            {globalInstructionsLoading
+                                ? "Loading global instructions from backend..."
+                                : globalInstructionsNotice ?? (globalInstructionsSavedAt ? `Last saved ${new Date(globalInstructionsSavedAt).toLocaleTimeString()}` : "No saved global instructions yet.")}
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            onClick={resetRules}
+                            disabled={globalInstructionsSaving || globalInstructionsLoading}
+                            className="px-3 py-1.5 rounded border border-border bg-surface-3 text-[11px] text-zinc-300 hover:bg-surface-4 disabled:opacity-50"
+                        >
+                            Reset
+                        </button>
+                        <button
+                            onClick={() => void saveRules()}
+                            disabled={globalInstructionsSaving || globalInstructionsLoading || !globalInstructionsDirty}
+                            className="px-3 py-1.5 rounded border border-accent/40 bg-accent/10 text-[11px] text-accent hover:bg-accent/20 disabled:opacity-50"
+                        >
+                            {globalInstructionsSaving ? "Saving..." : globalInstructionsDirty ? "Save Rules" : "Saved"}
+                        </button>
+                    </div>
+                </div>
+
+                <div className="px-5 py-4">
+                    <textarea
+                        value={globalInstructions}
+                        onChange={(e) => handleGlobalInstructionsChange(e.target.value)}
+                        disabled={globalInstructionsLoading}
+                        spellCheck={false}
+                        placeholder="Always write tests. Never use Python. Prefer surgical patches."
+                        className="h-64 w-full resize-y rounded-xl border border-border bg-surface-1 px-4 py-3 text-[13px] font-mono text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/30"
+                    />
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {GLOBAL_RULE_SNIPPETS.map((snippet) => (
+                            <button
+                                key={snippet}
+                                onClick={() => appendSnippet(snippet)}
+                                className="rounded-full border border-border bg-surface-3 px-3 py-1 text-[11px] text-zinc-300 transition-colors hover:bg-surface-4"
+                            >
+                                {snippet}
+                            </button>
+                        ))}
+                    </div>
+                </div>
             </div>
 
             {/* Tabs */}
@@ -424,12 +536,22 @@ export default function RulesEnginePage() {
                                 <h2 className="text-[14px] font-semibold text-zinc-100">Super Global Override</h2>
                                 <p className="text-[12px] text-zinc-500 mt-0.5 mb-3">Applies unconditionally to all AI requests across every IDE and project.</p>
                                 <p className="text-[11px] text-zinc-500 mb-3">{superSaveNotice || ""}</p>
-                                <button onClick={() => setSuperGlobalDual(!superGlobalDual)} className={`text-[11px] px-2.5 py-1.5 rounded transition-colors border ${superGlobalDual ? "bg-accent/20 border-accent/30 text-accent-light" : "bg-surface-3 border-transparent text-zinc-400 hover:text-zinc-200"}`}>Dual View: {superGlobalDual ? "ON" : "OFF"}</button>
+                                <button onClick={() => {
+                                    const next = !superGlobalDual;
+                                    setSuperGlobalDual(next);
+                                    setGlobalInstructionsDual(next);
+                                }} className={`text-[11px] px-2.5 py-1.5 rounded transition-colors border ${superGlobalDual ? "bg-accent/20 border-accent/30 text-accent-light" : "bg-surface-3 border-transparent text-zinc-400 hover:text-zinc-200"}`}>Dual View: {superGlobalDual ? "ON" : "OFF"}</button>
                             </div>
                             <div className="flex items-center gap-4">
                                 <button
                                     onClick={() => {
-                                        void persistRulesEngineState().then((ok) => {
+                                        setGlobalInstructionsEnabled(superGlobalEnabled);
+                                        setGlobalInstructionsJson(superGlobalJson);
+                                        setGlobalInstructionsDual(superGlobalDual);
+                                        void persistRulesEngineState().then(async (ok) => {
+                                            if (ok) {
+                                                await saveRules();
+                                            }
                                             setSuperSaveNotice(ok ? "Saved Super Global rules." : "Save failed.");
                                         });
                                     }}
@@ -439,7 +561,11 @@ export default function RulesEnginePage() {
                                 </button>
                                 <label className="flex items-center cursor-pointer select-none">
                                     <div className="relative">
-                                        <input type="checkbox" className="sr-only" checked={superGlobalEnabled} onChange={() => setSuperGlobalEnabled(!superGlobalEnabled)} />
+                                        <input type="checkbox" className="sr-only" checked={superGlobalEnabled} onChange={() => {
+                                            const next = !superGlobalEnabled;
+                                            setSuperGlobalEnabled(next);
+                                            setGlobalInstructionsEnabled(next);
+                                        }} />
                                         <div className={`block w-10 h-6 rounded-full transition-colors ${superGlobalEnabled ? 'bg-accent' : 'bg-surface-3 border border-border'}`}></div>
                                         <div className={`dot absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition-transform duration-200 ${superGlobalEnabled ? 'transform translate-x-4' : ''}`}></div>
                                     </div>
@@ -451,14 +577,20 @@ export default function RulesEnginePage() {
                             content={superGlobalContent}
                             contentJson={superGlobalJson}
                             isDualView={superGlobalDual}
-                            onChangeContent={setSuperGlobalContent}
-                            onChangeJson={setSuperGlobalJson}
+                            onChangeContent={handleGlobalInstructionsChange}
+                            onChangeJson={(value) => {
+                                setSuperGlobalJson(value);
+                                setGlobalInstructionsJson(value);
+                            }}
                             onOptimize={async () => {
                                 try {
                                     const res = await invoke<string>("optimize_rule_to_json", { text: superGlobalContent });
                                     setSuperGlobalJson(res);
+                                    setGlobalInstructionsJson(res);
                                 } catch (e) {
-                                    setSuperGlobalJson(JSON.stringify({ "sys": "auto-optimized rule via cortex-studio AI adapter", "banned": ["rm"] }));
+                                    const fallback = JSON.stringify({ "sys": "auto-optimized rule via cortex-studio AI adapter", "banned": ["rm"] });
+                                    setSuperGlobalJson(fallback);
+                                    setGlobalInstructionsJson(fallback);
                                 }
                             }}
                             className="flex-1"

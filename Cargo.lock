@@ -2232,7 +2232,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-act"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-db"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-mcp"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "axum 0.8.8",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-mesh"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "cortex-db",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-remote"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "axum 0.8.8",
@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-scout"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "accessibility-sys",
  "aho-corasick",
@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "cortex_daemon"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "cortex_sync",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "cortex_studio_desktop"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2460,13 +2460,14 @@ dependencies = [
 
 [[package]]
 name = "cortex_sync"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
  "axum 0.8.8",
  "base64 0.22.1",
  "chrono",
+ "cortex-db",
  "cortexast",
  "dirs 6.0.0",
  "futures-util",
@@ -2492,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "cortexast"
-version = "0.2.0-alpha"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "clap",

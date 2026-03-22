@@ -2,7 +2,7 @@
     "name": "cortex-chat",
     "displayName": "Cortex Chat",
     "description": "Sidebar chat panel — translate any language to minimal English and copy the prepared prompt into your IDE chat manually.",
-    "version": "0.2.10-alpha",
+    "version": "1.0.0-rc.1",
     "publisher": "Hero",
     "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
     "license": "MIT",

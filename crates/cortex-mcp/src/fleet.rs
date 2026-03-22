@@ -468,6 +468,265 @@ struct OtaRequest {
     download_url_template: String,
 }
 
+#[derive(serde::Deserialize)]
+struct FleetVerifyRequest {
+    #[serde(default)]
+    profile_id: Option<i64>,
+    #[serde(default)]
+    node_name: Option<String>,
+    ip_address: String,
+    os_type: String,
+    username: String,
+    auth_method: String,
+    #[serde(default)]
+    auth_secret: Option<String>,
+    default_workspace_path: String,
+}
+
+fn classify_ssh_failure(stderr: &str) -> (&'static str, &'static str) {
+    let text = stderr.to_ascii_lowercase();
+    if text.contains("permission denied") || text.contains("authentication failed") {
+        return ("auth_failed", "Authentication failed. Check username and auth secret.");
+    }
+    if text.contains("connection timed out")
+        || text.contains("no route to host")
+        || text.contains("could not resolve hostname")
+        || text.contains("connection refused")
+        || text.contains("operation timed out")
+    {
+        return (
+            "connect_failed",
+            "Unable to reach remote host. Check IP/network/firewall and SSH service.",
+        );
+    }
+    (
+        "ssh_failed",
+        "SSH probe failed before workspace path validation completed.",
+    )
+}
+
+async fn fleet_verify_rest_handler(
+    Json(body): Json<FleetVerifyRequest>,
+) -> impl IntoResponse {
+    if body.ip_address.trim().is_empty()
+        || body.username.trim().is_empty()
+        || body.auth_method.trim().is_empty()
+        || body.default_workspace_path.trim().is_empty()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "status": "invalid_request",
+                "message": "ip_address, username, auth_method, and default_workspace_path are required",
+            })),
+        )
+            .into_response();
+    }
+
+    let auth_secret = if let Some(secret) = body.auth_secret.as_ref().map(|s| s.trim()) {
+        if !secret.is_empty() {
+            secret.to_string()
+        } else if let Some(id) = body.profile_id {
+            match cortex_sync::db_util::get_fleet_profile(id)
+                .map_err(|e| format!("failed to query Fleet Vault: {e}"))
+                .and_then(|maybe| {
+                    maybe.ok_or_else(|| format!("fleet profile id={} not found", id))
+                })
+                .and_then(|profile| {
+                    cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+                        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
+                })
+            {
+                Ok(secret) => secret,
+                Err(error) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "ok": false,
+                            "status": "auth_unavailable",
+                            "message": error,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        } else if let Some(node_name) = body.node_name.as_ref().map(|s| s.trim()) {
+            if node_name.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "status": "auth_unavailable",
+                        "message": "auth_secret is required when profile_id/node_name is missing",
+                    })),
+                )
+                    .into_response();
+            }
+
+            match cortex_sync::db_util::get_fleet_profile_by_name(node_name)
+                .map_err(|e| format!("failed to query Fleet Vault: {e}"))
+                .and_then(|maybe| {
+                    maybe.ok_or_else(|| format!("fleet profile '{}' not found", node_name))
+                })
+                .and_then(|profile| {
+                    cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+                        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
+                })
+            {
+                Ok(secret) => secret,
+                Err(error) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "ok": false,
+                            "status": "auth_unavailable",
+                            "message": error,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        } else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "status": "auth_unavailable",
+                    "message": "auth_secret is required when profile_id/node_name is missing",
+                })),
+            )
+                .into_response();
+        }
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "status": "auth_unavailable",
+                "message": "auth_secret is required when profile_id/node_name is missing",
+            })),
+        )
+            .into_response();
+    };
+
+    let command = crate::tools::fleet::build_workspace_probe_command(
+        &body.os_type,
+        body.default_workspace_path.trim(),
+    );
+
+    let probe_result = tokio::task::spawn_blocking(move || {
+        crate::tools::fleet::execute_ssh_wakeup(
+            body.username.trim(),
+            body.ip_address.trim(),
+            body.auth_method.trim(),
+            &auth_secret,
+            &command,
+        )
+        .map(|(ok, stdout, stderr)| (ok, stdout, stderr, auth_secret))
+    })
+    .await;
+
+    let (ok, stdout, stderr, auth_secret) = match probe_result {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(error)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "status": "probe_error",
+                    "message": error,
+                })),
+            )
+                .into_response();
+        }
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "status": "probe_error",
+                    "message": error.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let redacted_stdout = crate::tools::fleet::redact_sensitive(&stdout, &[auth_secret.clone()]);
+    let redacted_stderr = crate::tools::fleet::redact_sensitive(&stderr, &[auth_secret]);
+    let merged = format!("{}\n{}", stdout, stderr).to_ascii_uppercase();
+
+    if merged.contains("PATH_OK") {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "status": "verified",
+                "message": "Connection verified and workspace path is writable.",
+                "stdout": redacted_stdout,
+                "stderr": redacted_stderr,
+            })),
+        )
+            .into_response();
+    }
+
+    if merged.contains("PATH_NOT_FOUND") {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "status": "path_not_found",
+                "message": "Connected successfully, but the workspace path does not exist on the remote host.",
+                "stdout": redacted_stdout,
+                "stderr": redacted_stderr,
+            })),
+        )
+            .into_response();
+    }
+
+    if merged.contains("PATH_NOT_WRITABLE") {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "status": "path_not_writable",
+                "message": "Connected successfully, but the workspace path is not writable for this user.",
+                "stdout": redacted_stdout,
+                "stderr": redacted_stderr,
+            })),
+        )
+            .into_response();
+    }
+
+    if !ok {
+        let (status, message) = classify_ssh_failure(&stderr);
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "status": status,
+                "message": message,
+                "stdout": redacted_stdout,
+                "stderr": redacted_stderr,
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": false,
+            "status": "unknown",
+            "message": "Probe completed but returned an unknown workspace status.",
+            "stdout": redacted_stdout,
+            "stderr": redacted_stderr,
+        })),
+    )
+        .into_response()
+}
+
 /// `POST /fleet/ota`
 ///
 /// Accepts `{ "download_url_template": "…" }` and fans out the OS-appropriate
@@ -631,6 +890,7 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/network-map", get(network_map_handler))
         .route("/fleet/artifacts", get(artifacts_list_handler))
         .route("/fleet/ota", post(ota_rest_handler))
+        .route("/fleet/verify", post(fleet_verify_rest_handler))
         .route("/fleet/execute", post(fleet_execute_rest_handler))
         .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))
         .nest_service("/artifacts", ServeDir::new(artifacts_dir.clone()))

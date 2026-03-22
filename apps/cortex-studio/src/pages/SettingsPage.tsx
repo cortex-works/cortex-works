@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { GLOBAL_MODEL_OPTIONS, useSettingsStore } from "./settings/useSettingsStore";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -207,6 +208,29 @@ function Section({ icon, title, children, danger = false }: {
   );
 }
 
+function ProviderCard({
+  title,
+  eyebrow,
+  description,
+  children,
+}: {
+  title: string;
+  eyebrow: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-border bg-surface-1 px-4 py-4 shadow-card-hover">
+      <div className="mb-3">
+        <p className="text-[10px] font-semibold uppercase tracking-[0.24em] text-zinc-500">{eyebrow}</p>
+        <h3 className="mt-1 text-[14px] font-semibold text-zinc-100">{title}</h3>
+        <p className="mt-1 text-[12px] leading-relaxed text-zinc-500">{description}</p>
+      </div>
+      <div className="space-y-3">{children}</div>
+    </div>
+  );
+}
+
 // ── Format confirm dialog ──────────────────────────────────────────────────
 
 function FormatDialog({ onClose, onConfirm }: {
@@ -329,6 +353,24 @@ export default function SettingsPage() {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [resettingAdapters, setResettingAdapters] = useState(false);
+  const {
+    anthropicApiKey,
+    openaiApiKey,
+    ollamaBaseUrl,
+    defaultGlobalModel,
+    isLoading: providerLoading,
+    isSaving: providerSaving,
+    saveMessage: providerNotice,
+    lastSavedAt: providerLastSavedAt,
+    hasUnsavedChanges: providerDirty,
+    loadSettings: loadProviderSettings,
+    setAnthropicApiKey,
+    setOpenaiApiKey,
+    setOllamaBaseUrl,
+    setDefaultGlobalModel,
+    saveSettings: saveProviderSettings,
+    resetSettings: resetProviderSettings,
+  } = useSettingsStore();
 
   // ── Load status ────────────────────────────────────────────────────────────
 
@@ -472,12 +514,13 @@ export default function SettingsPage() {
 
   useEffect(() => {
     fetchStatus();
+    void loadProviderSettings();
     fetchLlmConfig();
     fetchProxyMetrics();
     fetchBootstrapSettings();
     fetchStudioSettings();
     fetchAutostartEnabled();
-  }, [fetchStatus, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings, fetchAutostartEnabled]);
+  }, [fetchStatus, loadProviderSettings, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings, fetchAutostartEnabled]);
 
   // ── Toggle pause ───────────────────────────────────────────────────────────
 
@@ -558,6 +601,7 @@ export default function SettingsPage() {
   // ── Render ─────────────────────────────────────────────────────────────────
 
   const paused = status?.paused ?? false;
+  const selectedGlobalModel = GLOBAL_MODEL_OPTIONS.find((option) => option.id === defaultGlobalModel);
   const ideEnabled = (key: string) => !bootstrapSettings.disabled_ides.includes(key);
   const toggleIde = (key: string, enabled: boolean) => {
     const next = new Set(bootstrapSettings.disabled_ides);
@@ -583,6 +627,130 @@ export default function SettingsPage() {
       </div>
 
       <div className="flex flex-col gap-4">
+
+        <Section icon={<IconDatabase />} title="LLM Command Center">
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-end lg:justify-between">
+              <div>
+                <p className="text-[13px] font-medium text-zinc-200">Provider credentials and global model routing</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+                  This UI is backed by the local cortex-sync API and persists into backend-managed config files instead of browser-only state.
+                </p>
+                <p className="mt-2 text-[11px] text-zinc-600">
+                  {providerLoading
+                    ? "Loading backend LLM settings..."
+                    : providerNotice ?? (providerLastSavedAt ? `Last saved ${new Date(providerLastSavedAt).toLocaleTimeString()}` : "No saved LLM changes yet.")}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={resetProviderSettings}
+                  disabled={providerSaving || providerLoading}
+                  className="px-3 py-1.5 text-[11px] rounded border border-border bg-surface-3 text-zinc-300 hover:bg-zinc-700 disabled:opacity-50"
+                >
+                  Reset Defaults
+                </button>
+                <button
+                  onClick={() => void saveProviderSettings()}
+                  disabled={providerSaving || providerLoading || !providerDirty}
+                  className="px-3 py-1.5 text-[11px] rounded border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 disabled:opacity-50"
+                >
+                  {providerSaving ? "Saving..." : providerDirty ? "Save LLM Settings" : "Saved"}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-4 xl:grid-cols-3 md:grid-cols-2">
+              <ProviderCard
+                eyebrow="Anthropic"
+                title="Claude API"
+                description="Store the API key used when Anthropic-backed models are selected as the global default."
+              >
+                <label className="block text-[11px] font-semibold uppercase tracking-widest text-zinc-500">
+                  API Key
+                </label>
+                <input
+                  type="password"
+                  value={anthropicApiKey}
+                  onChange={(e) => setAnthropicApiKey(e.target.value)}
+                  placeholder="sk-ant-..."
+                  disabled={providerLoading}
+                  className="w-full rounded-lg border border-border bg-surface-3 px-3 py-2 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/30"
+                />
+              </ProviderCard>
+
+              <ProviderCard
+                eyebrow="OpenAI"
+                title="OpenAI API"
+                description="Use masked credentials for GPT routing and keep the raw JSON editor below only for advanced overrides."
+              >
+                <label className="block text-[11px] font-semibold uppercase tracking-widest text-zinc-500">
+                  API Key
+                </label>
+                <input
+                  type="password"
+                  value={openaiApiKey}
+                  onChange={(e) => setOpenaiApiKey(e.target.value)}
+                  placeholder="sk-proj-..."
+                  disabled={providerLoading}
+                  className="w-full rounded-lg border border-border bg-surface-3 px-3 py-2 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/30"
+                />
+              </ProviderCard>
+
+              <ProviderCard
+                eyebrow="Local / Ollama"
+                title="Local Endpoint"
+                description="Point Studio at the Ollama base URL used for local model execution and fallback routing."
+              >
+                <label className="block text-[11px] font-semibold uppercase tracking-widest text-zinc-500">
+                  Base URL
+                </label>
+                <input
+                  type="text"
+                  value={ollamaBaseUrl}
+                  onChange={(e) => setOllamaBaseUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:11434"
+                  disabled={providerLoading}
+                  className="w-full rounded-lg border border-border bg-surface-3 px-3 py-2 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/30"
+                />
+              </ProviderCard>
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface-1 px-4 py-4 shadow-card-hover">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.24em] text-zinc-500">Global Routing</p>
+                  <h3 className="mt-1 text-[14px] font-semibold text-zinc-100">Default global model</h3>
+                  <p className="mt-1 text-[12px] leading-relaxed text-zinc-500">
+                    Choose the default model Studio should assume across the product. Provider-specific credentials stay editable above.
+                  </p>
+                </div>
+                <div className="min-w-[260px] max-w-full">
+                  <select
+                    value={defaultGlobalModel}
+                    onChange={(e) => setDefaultGlobalModel(e.target.value)}
+                    disabled={providerLoading}
+                    className="w-full rounded-lg border border-border bg-surface-3 px-3 py-2 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/30"
+                  >
+                    {GLOBAL_MODEL_OPTIONS.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+                <span className="rounded-full border border-border bg-surface-3 px-2.5 py-1 text-zinc-300">
+                  Provider: {selectedGlobalModel?.provider ?? "unknown"}
+                </span>
+                <span className="rounded-full border border-border bg-surface-3 px-2.5 py-1 text-zinc-300">
+                  Model: {selectedGlobalModel?.label ?? "Not selected"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </Section>
 
         {/* ── Sync & Capture ──────────────────────────────────────────────── */}
         <Section icon={<IconSync />} title="Sync & Capture">

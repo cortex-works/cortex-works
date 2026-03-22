@@ -46,6 +46,7 @@ use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::bootstrapper;
+use crate::config;
 use crate::db_util;
 use crate::events::{self, SyncEvent};
 use crate::rules_compiler;
@@ -77,6 +78,7 @@ static DASHBOARD_HTML: &str = include_str!("../assets/dashboard.html");
 /// Port the dashboard server binds to.
 pub const DASHBOARD_PORT: u16 = 47474;
 pub const DASHBOARD_BASE_URL: &str = "http://127.0.0.1:47474";
+const FLEET_COMMANDER_BASE_URL: &str = "http://127.0.0.1:47476";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared state
@@ -269,6 +271,23 @@ pub struct InferenceSettings {
     pub model: String,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct GlobalSettingsPayload {
+    anthropic_api_key: String,
+    openai_api_key: String,
+    ollama_base_url: String,
+    default_global_model: String,
+    default_provider: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct GlobalRulesPayload {
+    super_global_enabled: bool,
+    super_global_content: String,
+    super_global_json: String,
+    super_global_dual: bool,
+}
+
 fn default_inference_settings() -> InferenceSettings {
     InferenceSettings {
         provider: "ollama".into(),
@@ -289,6 +308,162 @@ fn load_inference_settings() -> InferenceSettings {
     } else {
         default_inference_settings()
     }
+}
+
+fn default_global_settings() -> GlobalSettingsPayload {
+    GlobalSettingsPayload {
+        anthropic_api_key: String::new(),
+        openai_api_key: String::new(),
+        ollama_base_url: "http://127.0.0.1:11434".to_string(),
+        default_global_model: "gpt-5.4".to_string(),
+        default_provider: "openai".to_string(),
+    }
+}
+
+fn default_global_rules() -> GlobalRulesPayload {
+    GlobalRulesPayload {
+        super_global_enabled: true,
+        super_global_content: "# SUPER GLOBAL RULES\n[FORMAT]: Robot-only.\n[FIRST]: memory_retriever -> cortex_get_rules -> code_explorer(map_overview).\n[ROUTE]: symbol=>act_edit_ast ; data=>act_edit_data_graph ; markup=>act_edit_markup ; env/docs=>patch_file.\n[SAFE]: blast_radius+chronos before destructive refactor.\n[VERIFY]: run_diagnostics after edits.\n[END]: summarize outcomes in final response.".to_string(),
+        super_global_json: String::new(),
+        super_global_dual: false,
+    }
+}
+
+fn global_settings_path() -> PathBuf {
+    config::cortexast_dir().join("global_settings.json")
+}
+
+fn secure_write_json<T: Serialize>(path: &Path, payload: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create_dir_all failed: {error}"))?;
+    }
+
+    let data = serde_json::to_string_pretty(payload)
+        .map_err(|error| format!("serialize failed: {error}"))?;
+
+    std::fs::write(path, data).map_err(|error| format!("write failed: {error}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let permissions = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(path, permissions)
+            .map_err(|error| format!("set_permissions failed: {error}"))?;
+    }
+
+    Ok(())
+}
+
+fn load_global_settings() -> GlobalSettingsPayload {
+    let path = global_settings_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<GlobalSettingsPayload>(&content).ok())
+        .unwrap_or_else(default_global_settings)
+}
+
+fn sync_inference_settings_from_global(payload: &GlobalSettingsPayload) -> Result<(), String> {
+    let provider = payload.default_provider.trim().to_lowercase();
+    let api_key = match provider.as_str() {
+        "anthropic" => payload.anthropic_api_key.clone(),
+        "openai" => payload.openai_api_key.clone(),
+        "ollama" => String::new(),
+        other => return Err(format!("unsupported default_provider: {other}")),
+    };
+
+    let url = match provider.as_str() {
+        "anthropic" => "https://api.anthropic.com/v1".to_string(),
+        "openai" => "https://api.openai.com/v1".to_string(),
+        "ollama" => payload.ollama_base_url.trim().to_string(),
+        _ => unreachable!(),
+    };
+
+    let inference = InferenceSettings {
+        provider,
+        url,
+        api_key,
+        model: payload.default_global_model.trim().to_string(),
+    };
+
+    secure_write_json(&inference_settings_path(), &inference)
+}
+
+fn load_global_rules() -> GlobalRulesPayload {
+    let path = config::rules_engine_state_path();
+    let fallback = default_global_rules();
+
+    let Some(content) = std::fs::read_to_string(&path).ok() else {
+        return fallback;
+    };
+
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
+        return fallback;
+    };
+
+    GlobalRulesPayload {
+        super_global_enabled: json
+            .get("super_global_enabled")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(fallback.super_global_enabled),
+        super_global_content: json
+            .get("super_global_content")
+            .and_then(|value| value.as_str())
+            .unwrap_or(&fallback.super_global_content)
+            .to_string(),
+        super_global_json: json
+            .get("super_global_json")
+            .and_then(|value| value.as_str())
+            .unwrap_or(&fallback.super_global_json)
+            .to_string(),
+        super_global_dual: json
+            .get("super_global_dual")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(fallback.super_global_dual),
+    }
+}
+
+fn save_global_rules(payload: &GlobalRulesPayload) -> Result<(), String> {
+    let path = config::rules_engine_state_path();
+    let defaults = default_global_rules();
+    let mut json = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "rules_engine_enabled": true,
+                "super_global_enabled": defaults.super_global_enabled,
+                "super_global_content": defaults.super_global_content,
+                "super_global_json": defaults.super_global_json,
+                "super_global_dual": defaults.super_global_dual,
+                "ide_data": {},
+                "codebases": [],
+            })
+        });
+
+    let Some(object) = json.as_object_mut() else {
+        return Err("rules engine state root must be a JSON object".to_string());
+    };
+
+    object.insert(
+        "super_global_enabled".to_string(),
+        serde_json::Value::Bool(payload.super_global_enabled),
+    );
+    object.insert(
+        "super_global_content".to_string(),
+        serde_json::Value::String(payload.super_global_content.clone()),
+    );
+    object.insert(
+        "super_global_json".to_string(),
+        serde_json::Value::String(payload.super_global_json.clone()),
+    );
+    object.insert(
+        "super_global_dual".to_string(),
+        serde_json::Value::Bool(payload.super_global_dual),
+    );
+
+    secure_write_json(&path, &json)
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -352,7 +527,7 @@ struct MemorySearchQuery {
 
 #[derive(Deserialize, Default)]
 struct TimelineQueryPayload {
-    #[serde(default)]
+    #[serde(default, alias = "query_text")]
     keyword: String,
     #[serde(default)]
     source_ides: Vec<String>,
@@ -360,7 +535,9 @@ struct TimelineQueryPayload {
     project_paths: Vec<String>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(alias = "start_date")]
     date_from: Option<String>,
+    #[serde(alias = "end_date")]
     date_to: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
@@ -911,6 +1088,47 @@ async fn handle_delete_fleet_profile(AxumPath(id): AxumPath<i64>) -> impl IntoRe
     }
 }
 
+/// `POST /api/fleet/verify` — dry-run SSH connectivity + workspace path probe.
+async fn handle_verify_fleet_connection(Json(payload): Json<serde_json::Value>) -> impl IntoResponse {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let url = format!("{FLEET_COMMANDER_BASE_URL}/fleet/verify");
+    let response = match client.post(url).json(&payload).send().await {
+        Ok(res) => res,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "status": "fleet_unreachable",
+                    "message": format!("Fleet Commander unreachable: {error}"),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let status = response.status();
+    match response.json::<serde_json::Value>().await {
+        Ok(body) => {
+            let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK);
+            (status, Json(body)).into_response()
+        }
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "ok": false,
+                "status": "fleet_response_invalid",
+                "message": format!("invalid Fleet Commander response: {error}"),
+            })),
+        )
+            .into_response(),
+    }
+}
+
 /// `POST /api/pause` — Toggle the pause flag, return new state.
 async fn handle_pause(State(state): State<AppState>) -> Json<PauseResponse> {
     // fetch_xor(true) flips the bit and returns the *old* value.
@@ -1156,6 +1374,163 @@ struct CodebasePathPayload {
 /// `GET /api/codebases` — Return the list of opt-in tracked codebase paths.
 async fn handle_get_codebases() -> impl IntoResponse {
     Json(read_tracked_codebases())
+}
+
+fn project_leaf_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn shared_prefix_depth(a: &str, b: &str) -> usize {
+    let mut depth = 0usize;
+    for (left, right) in a.split('/').zip(b.split('/')) {
+        if left.is_empty() || right.is_empty() {
+            continue;
+        }
+        if left == right {
+            depth += 1;
+        } else {
+            break;
+        }
+    }
+    depth
+}
+
+/// `GET /api/ast/project-graph` — node/edge graph for project map visualization.
+async fn handle_get_project_graph() -> impl IntoResponse {
+    let db = match cortex_db::LanceDb::open_default_sync() {
+        Ok(db) => db,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": format!("failed to open project store: {error}"),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let project_map = match cortex_db::project_store::list_all(&db) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": format!("failed to load project map: {error}"),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(projects) = project_map.get("projects").and_then(|value| value.as_array()) else {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "nodes": [],
+                "edges": [],
+                "stats": {
+                    "node_count": 0,
+                    "edge_count": 0,
+                    "pinned_count": 0,
+                }
+            })),
+        )
+            .into_response();
+    };
+
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    let mut pinned_count = 0usize;
+
+    for project in projects {
+        let path = project
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if path.is_empty() {
+            continue;
+        }
+
+        let is_manual = project
+            .get("is_manual")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if is_manual {
+            pinned_count += 1;
+        }
+
+        let name = project
+            .get("name")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| project_leaf_name(&path));
+
+        nodes.push(serde_json::json!({
+            "id": path,
+            "name": name,
+            "path": project.get("path").cloned().unwrap_or(serde_json::Value::String(path.clone())),
+            "is_manual": is_manual,
+            "last_scanned_at": project.get("last_scanned_at").cloned().unwrap_or(serde_json::Value::Null),
+            "group": if is_manual { "pinned" } else { "auto" },
+            "radius": if is_manual { 22 } else { 17 },
+        }));
+        paths.push(path);
+    }
+
+    let mut edges: Vec<serde_json::Value> = Vec::new();
+    for i in 0..paths.len() {
+        for j in (i + 1)..paths.len() {
+            let depth = shared_prefix_depth(&paths[i], &paths[j]);
+            if depth >= 2 {
+                let weight = (depth as f32 / 5.0).min(1.0);
+                edges.push(serde_json::json!({
+                    "source": paths[i],
+                    "target": paths[j],
+                    "weight": weight,
+                    "relation": "shared_root",
+                }));
+            }
+        }
+    }
+
+    if edges.is_empty() && paths.len() > 1 {
+        let mut sorted = paths.clone();
+        sorted.sort();
+        for index in 1..sorted.len() {
+            edges.push(serde_json::json!({
+                "source": sorted[index - 1],
+                "target": sorted[index],
+                "weight": 0.25,
+                "relation": "sequence",
+            }));
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "nodes": nodes,
+            "edges": edges,
+            "stats": {
+                "node_count": nodes.len(),
+                "edge_count": edges.len(),
+                "pinned_count": pinned_count,
+            }
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /api/codebases` — Add an absolute path to the tracked list.
@@ -1650,6 +2025,69 @@ async fn handle_set_inference_settings(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_get_global_settings() -> impl IntoResponse {
+    Json(load_global_settings()).into_response()
+}
+
+async fn handle_set_global_settings(
+    Json(payload): Json<GlobalSettingsPayload>,
+) -> impl IntoResponse {
+    if payload.default_global_model.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "default_global_model is required"
+            })),
+        )
+            .into_response();
+    }
+
+    if let Err(error) = secure_write_json(&global_settings_path(), &payload) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error })),
+        )
+            .into_response();
+    }
+
+    if let Err(error) = sync_inference_settings_from_global(&payload) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error })),
+        )
+            .into_response();
+    }
+
+    events::publish(SyncEvent::RuleUpdated {
+        scope: "global_settings".to_string(),
+    });
+
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+async fn handle_get_global_rules() -> impl IntoResponse {
+    Json(load_global_rules()).into_response()
+}
+
+async fn handle_set_global_rules(
+    Json(payload): Json<GlobalRulesPayload>,
+) -> impl IntoResponse {
+    match save_global_rules(&payload) {
+        Ok(_) => {
+            events::publish(SyncEvent::RuleUpdated {
+                scope: "global_rules".to_string(),
+            });
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": error })),
         )
             .into_response(),
     }
@@ -2697,6 +3135,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/fleet/profiles/{id}", get(handle_get_fleet_profile))
         .route("/api/fleet/profiles/{id}", put(handle_update_fleet_profile))
         .route("/api/fleet/profiles/{id}", delete(handle_delete_fleet_profile))
+        .route("/api/fleet/verify", post(handle_verify_fleet_connection))
         // ── Codebase Manager ────────────────────────────────────────        // Non-Codebase Chat Sync Engine
         .route("/api/sync/topic", post(handle_sync_topic))
         // Settings Layer
@@ -2704,6 +3143,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/codebases", post(handle_add_codebase))
         .route("/api/codebases/remove", post(handle_remove_codebase))
         .route("/api/codebases/purge", post(handle_purge_codebase))
+        .route("/api/ast/project-graph", get(handle_get_project_graph))
         // ── Rules Compiler ──────────────────────────────────────────
         .route("/api/rules/compile", post(handle_compile_rules))
         .route(
@@ -2714,10 +3154,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/rules/bootstrap/settings",
             post(handle_set_rules_bootstrap_settings),
         )
+        .route("/api/rules/global", get(handle_get_global_rules))
+        .route("/api/rules/global", post(handle_set_global_rules))
         // ── Settings ────────────────────────────────────────────────
         .route("/api/settings/format", post(handle_format_journal))
         .route("/api/settings", get(handle_get_studio_settings))
         .route("/api/settings", post(handle_set_studio_settings))
+        .route("/api/settings/global-llm", get(handle_get_global_settings))
+        .route("/api/settings/global-llm", post(handle_set_global_settings))
         .route(
             "/api/settings/reset-adapters",
             post(handle_reset_adapter_states),

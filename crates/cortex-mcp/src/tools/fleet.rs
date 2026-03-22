@@ -163,12 +163,26 @@ fn fleet_register_url() -> String {
     format!("ws://{}:{}/node/register", ip, fleet::FLEET_PORT)
 }
 
-fn wakeup_shell_single_quote(value: &str) -> String {
+pub(crate) fn wakeup_shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
-fn wakeup_powershell_single_quote(value: &str) -> String {
+pub(crate) fn wakeup_powershell_single_quote(value: &str) -> String {
     value.replace('\'', "''")
+}
+
+pub(crate) fn build_workspace_probe_command(os_type: &str, workspace_path: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        let path = wakeup_powershell_single_quote(workspace_path);
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $workspace='{path}'; if (!(Test-Path -LiteralPath $workspace)) {{ Write-Output 'PATH_NOT_FOUND'; exit 0 }}; $probe = Join-Path $workspace ('.cortex-probe-' + [Guid]::NewGuid().ToString()); try {{ New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null; Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue; Write-Output 'PATH_OK' }} catch {{ Write-Output 'PATH_NOT_WRITABLE'; exit 0 }};\""
+        );
+    }
+
+    let path = wakeup_shell_single_quote(workspace_path);
+    format!(
+        "sh -lc \"workspace={path}; if [ ! -d \\\"$workspace\\\" ]; then echo PATH_NOT_FOUND; exit 0; fi; probe=\\\"$workspace/.cortex-probe-$$-$(date +%s)\\\"; if mkdir \\\"$probe\\\" >/dev/null 2>&1; then rmdir \\\"$probe\\\" >/dev/null 2>&1 || true; echo PATH_OK; else echo PATH_NOT_WRITABLE; fi\""
+    )
 }
 
 fn is_valid_env_key(key: &str) -> bool {
@@ -249,7 +263,7 @@ fn build_remote_start_command(
     )
 }
 
-fn execute_ssh_wakeup(
+pub(crate) fn execute_ssh_wakeup(
     username: &str,
     ip_address: &str,
     auth_method: &str,
@@ -292,7 +306,7 @@ fn execute_ssh_wakeup(
     Ok((output.status.success(), stdout, stderr))
 }
 
-fn redact_sensitive(input: &str, secrets: &[String]) -> String {
+pub(crate) fn redact_sensitive(input: &str, secrets: &[String]) -> String {
     let mut tokens: Vec<String> = Vec::new();
     for secret in secrets {
         if secret.is_empty() {

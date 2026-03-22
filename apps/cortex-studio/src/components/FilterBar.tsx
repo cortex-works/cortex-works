@@ -85,6 +85,8 @@ export default function FilterBar({
       ide: null,
       tags: new Set(),
       query: "",
+      startDate: "",
+      endDate: "",
     });
   }
 
@@ -92,14 +94,16 @@ export default function FilterBar({
     filter.codebase !== null ||
     filter.ide !== null ||
     filter.tags.size > 0 ||
-    filter.query !== "";
+    filter.query !== "" ||
+    filter.startDate !== "" ||
+    filter.endDate !== "";
 
   return (
     <div className="border-b border-border bg-surface-1/50 backdrop-blur-sm px-6 py-3 space-y-3 animate-fade-in">
       {/* ── Row 1: search + count ─────────────────────────────────────── */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         {/* Search input */}
-        <div className="relative flex-1 max-w-sm">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
           <svg
             className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500"
             viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -109,10 +113,30 @@ export default function FilterBar({
           </svg>
           <input
             type="text"
-            placeholder="Search memory…"
+            placeholder="Full-text search intent or decision…"
             value={filter.query}
             onChange={(e) => onFilterChange({ query: e.target.value })}
             className="w-full pl-8 pr-3 py-1.5 rounded-md bg-surface-3 border border-border text-[13px] text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-accent/50 focus:bg-surface-3 transition-colors"
+          />
+        </div>
+
+        <div className="flex items-center gap-2 rounded-md border border-border bg-surface-3 px-2.5 py-1.5">
+          <span className="text-[11px] uppercase tracking-wide text-zinc-600">From</span>
+          <input
+            type="date"
+            value={filter.startDate}
+            onChange={(e) => onFilterChange({ startDate: e.target.value })}
+            className="bg-transparent text-[12px] text-zinc-200 focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-2 rounded-md border border-border bg-surface-3 px-2.5 py-1.5">
+          <span className="text-[11px] uppercase tracking-wide text-zinc-600">To</span>
+          <input
+            type="date"
+            value={filter.endDate}
+            onChange={(e) => onFilterChange({ endDate: e.target.value })}
+            className="bg-transparent text-[12px] text-zinc-200 focus:outline-none"
           />
         </div>
 

@@ -49,6 +49,7 @@ prost.workspace       = true
 
 # Cortex-Works internal
 cortexast  = { path = "../cortex-ast" }
+cortex-db  = { path = "../cortex-db" }
 
 # SQLite — used by IDE adapters (cursor_cli.rs, db_util.rs) to read
 # external IDE databases (Cursor, VS Code store.db etc.)

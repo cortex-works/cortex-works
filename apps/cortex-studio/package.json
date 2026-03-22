@@ -4,7 +4,7 @@
   "author": "Thanon Aphithanawat <thanon@aphithanawat.me>",
   "license": "MIT",
   "private": true,
-  "version": "0.2.0-alpha",
+  "version": "1.0.0-rc.1",
   "type": "module",
   "scripts": {
     "dev": "./scripts/cleanup.sh && vite",
@@ -17,7 +17,8 @@
     "@tauri-apps/plugin-shell": "^2",
     "react": "^18",
     "react-dom": "^18",
-    "react-router-dom": "^6"
+    "react-router-dom": "^6",
+    "zustand": "^5.0.12"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

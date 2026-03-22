@@ -30,6 +30,21 @@ interface EnvRow {
   value: string;
 }
 
+interface VerifyResponse {
+  ok?: boolean;
+  status?: string;
+  message?: string;
+  stdout?: string;
+  stderr?: string;
+}
+
+const DEFAULT_WORKSPACE_PATHS: Record<FormState["osType"], string> = {
+  linux: "/tmp/cortex-workspace",
+  macos: "/tmp/cortex-workspace",
+  windows: "C:\\cortex-workspace",
+};
+const API_BASE = "http://127.0.0.1:47474";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -47,6 +62,10 @@ function envRowsToObject(rows: EnvRow[]): Record<string, string> {
     out[key] = row.value;
   }
   return out;
+}
+
+function isKnownDefaultWorkspacePath(path: string): boolean {
+  return Object.values(DEFAULT_WORKSPACE_PATHS).includes(path.trim());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -69,6 +88,8 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
   );
 
   const [submitting, setSubmitting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<VerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const nodeNameRef = useRef<HTMLInputElement>(null);
 
@@ -84,11 +105,30 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // Keep workspace defaults in sync with OS selection unless the user entered a custom path.
+  useEffect(() => {
+    setForm((prev) => {
+      const nextDefault = DEFAULT_WORKSPACE_PATHS[prev.osType];
+      const currentPath = prev.workspacePath.trim();
+
+      if (currentPath !== "" && !isKnownDefaultWorkspacePath(currentPath)) {
+        return prev;
+      }
+
+      if (prev.workspacePath === nextDefault) {
+        return prev;
+      }
+
+      return { ...prev, workspacePath: nextDefault };
+    });
+  }, [form.osType]);
+
   // ── Form change handlers ────────────────────────────────────────────────
 
   function patch(field: keyof FormState, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
     setError(null);
+    setVerifyResult(null);
   }
 
   function setEnvRow(index: number, key: "key" | "value", value: string) {
@@ -157,6 +197,67 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleVerifyConnection() {
+    if (!form.ipAddress.trim()) {
+      setError("IP Address is required before verification.");
+      return;
+    }
+    if (!form.username.trim()) {
+      setError("Username is required before verification.");
+      return;
+    }
+    if (!form.workspacePath.trim()) {
+      setError("Default Workspace Path is required before verification.");
+      return;
+    }
+    if (!profile && !form.authSecret.trim()) {
+      setError("Auth Secret is required before verification.");
+      return;
+    }
+
+    setError(null);
+    setVerifying(true);
+    setVerifyResult(null);
+
+    try {
+      const response = await fetch(`${API_BASE}/api/fleet/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile_id: profile?.id,
+          node_name: form.nodeName.trim() || undefined,
+          ip_address: form.ipAddress.trim(),
+          os_type: form.osType,
+          username: form.username.trim(),
+          auth_method: form.authMethod,
+          auth_secret: form.authSecret.trim() || undefined,
+          default_workspace_path: form.workspacePath.trim(),
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as VerifyResponse;
+      if (!response.ok && !payload.message) {
+        throw new Error(`Verification failed with status ${response.status}`);
+      }
+
+      setVerifyResult({
+        ok: payload.ok === true,
+        status: payload.status,
+        message: payload.message ?? (payload.ok ? "Connection verified." : "Verification failed."),
+        stdout: payload.stdout,
+        stderr: payload.stderr,
+      });
+    } catch (err) {
+      setVerifyResult({
+        ok: false,
+        status: "verify_error",
+        message: err instanceof Error ? err.message : "Failed to verify connection.",
+      });
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -315,7 +416,7 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
               type="text"
               value={form.workspacePath}
               onChange={(e) => patch("workspacePath", e.target.value)}
-              placeholder="e.g., /opt/cortex or C:\\cortex"
+              placeholder={DEFAULT_WORKSPACE_PATHS[form.osType]}
               className={inputCls}
             />
           </div>
@@ -393,6 +494,19 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
             )}
           </div>
 
+          {verifyResult?.message && (
+            <p
+              className={[
+                "text-[12px] border rounded-lg px-3 py-2",
+                verifyResult.ok
+                  ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/25"
+                  : "text-amber-300 bg-amber-500/10 border-amber-500/25",
+              ].join(" ")}
+            >
+              {verifyResult.message}
+            </p>
+          )}
+
           {/* Error banner */}
           {error && (
             <p className="text-[12px] text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
@@ -401,7 +515,22 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
           )}
 
           {/* Submit row */}
-          <div className="flex items-center justify-end gap-2 pt-1 border-t border-border">
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-border">
+            <button
+              type="button"
+              onClick={handleVerifyConnection}
+              disabled={submitting || verifying}
+              className={[
+                "text-[13px] font-medium px-4 py-2 rounded-lg transition-colors",
+                submitting || verifying
+                  ? "bg-zinc-700/50 text-zinc-500 cursor-not-allowed"
+                  : "bg-surface-3 text-zinc-200 hover:bg-surface-2 border border-border",
+              ].join(" ")}
+            >
+              {verifying ? "Verifying…" : "Verify Connection"}
+            </button>
+
+            <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
@@ -421,6 +550,7 @@ export default function AddMachineModal({ profile, onClose, onSave }: AddMachine
             >
               {submitting ? "Saving…" : profile ? "Save Changes" : "Create Machine"}
             </button>
+            </div>
           </div>
         </form>
       </div>
