@@ -297,6 +297,8 @@ pub(crate) fn execute_ssh_wakeup(
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=no")
         .arg("-o")
+        .arg("UserKnownHostsFile=/dev/null")
+        .arg("-o")
         .arg("ConnectTimeout=15")
         .arg("-o")
         .arg("ServerAliveInterval=10")
@@ -342,6 +344,8 @@ pub(crate) fn execute_scp_transfer(
 
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=no")
+        .arg("-o")
+        .arg("UserKnownHostsFile=/dev/null")
         .arg("-o")
         .arg("ConnectTimeout=15")
         .arg("-o")
@@ -568,6 +572,18 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
     let os_type = normalize_os_type(&profile.os_type);
     let register_url = fleet_register_url();
     let env_var_pairs = parse_env_var_pairs(profile.env_vars.as_ref());
+
+    // Phase 95 — Smart Skip: if node is already online in the in-process registry,
+    // return success immediately without uploading a binary or restarting anything.
+    if crate::fleet::NODE_REGISTRY.contains_key(&profile.node_name) {
+        return serde_json::to_string_pretty(&serde_json::json!({
+            "status": "already_online",
+            "node_name": profile.node_name,
+            "os_type": profile.os_type,
+            "note": "Node is already registered and heartbeating. Bootstrap skipped.",
+        }))
+        .map_err(|e| e.to_string());
+    }
 
     let fleet_secret = std::env::var("CORTEX_FLEET_SECRET")
         .ok()

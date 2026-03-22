@@ -101,6 +101,7 @@ export default function ProjectMapPage() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "pinned" | "auto">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -122,7 +123,7 @@ export default function ProjectMapPage() {
       .finally(() => setLoading(false));
 
     return () => controller.abort();
-  }, []);
+  }, [refreshKey]);
 
   const filteredNodes = useMemo(() => {
     const nodes = graph?.nodes ?? [];
@@ -178,16 +179,30 @@ export default function ProjectMapPage() {
           </p>
         </div>
 
-        {!loading && graph && (
-          <div className="flex items-center gap-2">
-            <div className="px-2.5 py-1.5 rounded-lg bg-accent/10 border border-accent/20 text-[12px] text-accent">
-              {graph.stats.pinned_count} pinned
-            </div>
-            <div className="px-2.5 py-1.5 rounded-lg bg-surface-3 border border-border text-[12px] text-zinc-400">
-              {graph.stats.edge_count} edges
-            </div>
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          {!loading && graph && (
+            <>
+              <div className="px-2.5 py-1.5 rounded-lg bg-accent/10 border border-accent/20 text-[12px] text-accent">
+                {graph.stats.pinned_count} pinned
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-surface-3 border border-border text-[12px] text-zinc-400">
+                {graph.stats.edge_count} edges
+              </div>
+            </>
+          )}
+          <button
+            onClick={() => setRefreshKey((k) => k + 1)}
+            disabled={loading}
+            title="Refresh graph"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-[12px] text-zinc-400 hover:text-zinc-200 hover:bg-surface-3 disabled:opacity-40 transition-colors"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}>
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.1-3.3" strokeLinecap="round" />
+              <path d="M13.5 3v2.5H11" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div className="px-6 py-3 border-b border-border flex items-center gap-3">

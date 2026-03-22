@@ -241,7 +241,7 @@ function StatusFooter() {
         <span className={`w-1.5 h-1.5 rounded-full ${syncing ? "bg-syncing animate-pulse-slow" : "bg-paused"}`} />
         <span className="text-[11px] text-zinc-500">{syncing ? "Syncing" : "Paused"}</span>
       </div>
-      <span className="text-[10px] text-zinc-700 font-mono">v0.2.0-alpha</span>
+      <span className="text-[10px] text-zinc-700 font-mono">v1.0.0-rc.1</span>
     </div>
   );
 }

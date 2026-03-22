@@ -5,7 +5,7 @@ import { GLOBAL_MODEL_OPTIONS, useSettingsStore } from "./settings/useSettingsSt
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const API = "http://127.0.0.1:47474";
-const APP_VERSION = "0.2.0-alpha";
+const APP_VERSION = "1.0.0-rc.1";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
