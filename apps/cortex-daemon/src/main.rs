@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cortex_sync::ModuleFlags;
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -56,6 +59,7 @@ fn init_tracing() {
 struct SyncRunning(Arc<AtomicBool>);
 struct Modules(Arc<ModuleFlags>);
 struct DaemonGuard(Arc<Mutex<Option<cortex_sync::DaemonHandle>>>);
+struct McpGuard(Arc<Mutex<Option<Child>>>);
 struct Exiting(Arc<AtomicBool>);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -181,6 +185,28 @@ fn grpc_ready() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
 }
 
+fn fleet_http_ready() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 47476));
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+
+    let req = b"GET /fleet/network-map HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    if stream.write_all(req).is_err() {
+        return false;
+    }
+
+    let mut resp = String::new();
+    if stream.read_to_string(&mut resp).is_err() {
+        return false;
+    }
+
+    resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200")
+}
+
 /// Wait until the cortex-sync HTTP health endpoint answers `{"status":"ok"}`.
 ///
 /// The gRPC port (47477) is explicitly excluded: that port is owned by
@@ -202,6 +228,256 @@ fn wait_for_ready(max_wait: Duration, poll_every: Duration) -> Result<(), String
         }
 
         std::thread::sleep(poll_every);
+    }
+}
+
+fn wait_for_fleet_ready(max_wait: Duration, poll_every: Duration) -> Result<(), String> {
+    let start = Instant::now();
+
+    loop {
+        if fleet_http_ready() {
+            return Ok(());
+        }
+
+        if start.elapsed() >= max_wait {
+            return Err(format!(
+                "fleet startup timeout after {}s (/fleet/network-map still unreachable)",
+                max_wait.as_secs()
+            ));
+        }
+
+        std::thread::sleep(poll_every);
+    }
+}
+
+fn cortex_runtime_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cortex")
+}
+
+fn mcp_log_paths() -> (PathBuf, PathBuf) {
+    let dir = cortex_runtime_dir().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    (dir.join("cortex-mcp.out.log"), dir.join("cortex-mcp.err.log"))
+}
+
+fn mcp_binary_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "cortex-mcp.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "cortex-mcp"
+    }
+}
+
+fn push_unique_path(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if !out.iter().any(|existing| existing == &path) {
+        out.push(path);
+    }
+}
+
+fn resolve_cortex_mcp_path() -> Result<PathBuf, String> {
+    if let Ok(from_env) = std::env::var("CORTEX_MCP_BIN") {
+        let path = PathBuf::from(from_env.trim());
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+
+    let mut candidates = Vec::new();
+    let bin_name = mcp_binary_name();
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            push_unique_path(&mut candidates, dir.join(bin_name));
+            push_unique_path(&mut candidates, dir.join("bin").join(bin_name));
+            if let Some(parent) = dir.parent() {
+                push_unique_path(&mut candidates, parent.join("Resources").join(bin_name));
+                push_unique_path(&mut candidates, parent.join("MacOS").join(bin_name));
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        push_unique_path(&mut candidates, cwd.join("target").join("release").join(bin_name));
+        push_unique_path(&mut candidates, cwd.join("target").join("debug").join(bin_name));
+        push_unique_path(&mut candidates, cwd.join("bin").join(bin_name));
+    }
+
+    push_unique_path(&mut candidates, cortex_runtime_dir().join("bin").join(bin_name));
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    Err(format!(
+        "Could not locate {}. Set CORTEX_MCP_BIN or install it under ~/.cortex/bin/{}",
+        bin_name, bin_name
+    ))
+}
+
+fn startup_prompt_marker(name: &str) -> PathBuf {
+    cortex_runtime_dir().join("permission-prompts").join(name)
+}
+
+#[cfg(target_os = "macos")]
+fn request_macos_startup_permissions() {
+    let marker = startup_prompt_marker("macos-firewall-hint-v1");
+    if marker.exists() {
+        return;
+    }
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let script = r#"display dialog \"CortexDaemon is starting Fleet Commander. macOS may ask whether to allow incoming network connections for CortexDaemon or cortex-mcp. Click Allow so remote fleet nodes can connect. If you previously denied access, open Firewall settings now.\" buttons {\"Later\", \"Open Firewall Settings\", \"Continue\"} default button \"Continue\" with title \"Cortex Works Permissions\""#;
+    let should_open_settings = Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|stdout| stdout.contains("Open Firewall Settings"))
+        .unwrap_or(false);
+
+    if should_open_settings {
+        let _ = Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Firewall")
+            .spawn();
+    }
+
+    let _ = std::fs::write(marker, b"shown\n");
+}
+
+#[cfg(not(target_os = "macos"))]
+fn request_macos_startup_permissions() {}
+
+#[cfg(target_os = "windows")]
+fn request_windows_startup_permissions(mcp_path: &Path) {
+    let program = mcp_path.display().to_string().replace('"', "\"\"");
+    let rule_name = "Cortex Works Fleet Commander";
+
+    let already_present = Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule", &format!("name={rule_name}")])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if already_present {
+        return;
+    }
+
+    let elevated = format!(
+        "Start-Process PowerShell -Verb RunAs -ArgumentList '-NoProfile','-Command','netsh advfirewall firewall add rule name=\"{rule_name}\" dir=in action=allow program=\"{program}\" enable=yes profile=any'"
+    );
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &elevated])
+        .spawn();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn request_windows_startup_permissions(_mcp_path: &Path) {}
+
+#[cfg(target_os = "linux")]
+fn request_linux_startup_permissions() {
+    let pkexec_exists = Command::new("sh")
+        .args(["-lc", "command -v pkexec >/dev/null 2>&1"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !pkexec_exists {
+        return;
+    }
+
+    let firewalld_active = Command::new("sh")
+        .args(["-lc", "command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if firewalld_active {
+        let _ = Command::new("pkexec")
+            .args([
+                "sh",
+                "-lc",
+                "firewall-cmd --query-port=47476/tcp >/dev/null 2>&1 || (firewall-cmd --permanent --add-port=47476/tcp && firewall-cmd --reload)",
+            ])
+            .spawn();
+        return;
+    }
+
+    let ufw_active = Command::new("sh")
+        .args(["-lc", "command -v ufw >/dev/null 2>&1 && ufw status | grep -qi 'Status: active'"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if ufw_active {
+        let _ = Command::new("pkexec")
+            .args(["sh", "-lc", "ufw allow 47476/tcp"])
+            .spawn();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn request_linux_startup_permissions() {}
+
+fn request_platform_startup_permissions(mcp_path: &Path) {
+    request_macos_startup_permissions();
+    request_windows_startup_permissions(mcp_path);
+    request_linux_startup_permissions();
+}
+
+fn spawn_cortex_mcp_child() -> Result<Child, String> {
+    let mcp_path = resolve_cortex_mcp_path()?;
+    request_platform_startup_permissions(&mcp_path);
+
+    let (stdout_path, stderr_path) = mcp_log_paths();
+    let stdout = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(stdout_path)
+        .map_err(|e| format!("failed to open cortex-mcp stdout log: {e}"))?;
+    let stderr = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(stderr_path)
+        .map_err(|e| format!("failed to open cortex-mcp stderr log: {e}"))?;
+
+    Command::new(&mcp_path)
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .map_err(|e| format!("failed to spawn cortex-mcp ({}): {e}", mcp_path.display()))
+}
+
+fn ensure_cortex_mcp_running(storage: &Arc<Mutex<Option<Child>>>) -> Result<bool, String> {
+    if fleet_http_ready() {
+        return Ok(false);
+    }
+
+    let mut guard = storage.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(None) => return Ok(false),
+            Ok(Some(_)) => {
+                guard.take();
+            }
+            Err(error) => return Err(format!("failed to poll cortex-mcp child: {error}")),
+        }
+    }
+
+    let child = spawn_cortex_mcp_child()?;
+    *guard = Some(child);
+    Ok(true)
+}
+
+fn stop_cortex_mcp(storage: &Arc<Mutex<Option<Child>>>) {
+    let mut guard = storage.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -351,11 +627,17 @@ fn set_launch_on_login(_enable: bool) {}
 fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let running = app.state::<SyncRunning>().0.load(Ordering::Relaxed);
     let flags = app.state::<Modules>().0.clone();
+    let fleet_running = fleet_http_ready();
 
     let sync_status = if running {
         "🟢  Sync Running"
     } else {
         "🔴  Sync Paused"
+    };
+    let fleet_status = if fleet_running {
+        "🟢  Fleet Commander Running"
+    } else {
+        "🟠  Fleet Commander Starting"
     };
     let sync_toggle = if running { "Pause Sync" } else { "Resume Sync" };
     let login_on = is_launch_on_login();
@@ -446,6 +728,13 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
             false,
             None::<&str>,
         )?)
+        .item(&tauri::menu::MenuItem::with_id(
+            app,
+            "fleet_status",
+            fleet_status,
+            false,
+            None::<&str>,
+        )?)
         .separator()
         // ── Sync toggle ──────────────────────────────────────────────────────
         .item(&tauri::menu::MenuItem::with_id(
@@ -510,7 +799,11 @@ fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     tray.set_menu(Some(menu))?;
 
     let tooltip = if running {
-        "CortexDaemon — Sync Running"
+        if fleet_running {
+            "CortexDaemon — Sync + Fleet Running"
+        } else {
+            "CortexDaemon — Sync Running, Fleet Starting"
+        }
     } else {
         "CortexDaemon — Idle"
     };
@@ -601,6 +894,9 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                     drop(i.take());
                 }
             }
+            if let Some(mcp) = app.try_state::<McpGuard>() {
+                stop_cortex_mcp(&mcp.0);
+            }
             app.exit(0);
         }
         _ => {}
@@ -623,12 +919,14 @@ fn main() {
 
     let module_flags: Arc<ModuleFlags> = Arc::new(ModuleFlags::default());
     let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> = Arc::new(Mutex::new(None));
+    let mcp_storage: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let task_registry: Arc<Mutex<Vec<CompletedTask>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let (flag_setup, mods_setup, storage_setup) = (
+    let (flag_setup, mods_setup, storage_setup, mcp_setup) = (
         sync_running.clone(),
         module_flags.clone(),
         daemon_storage.clone(),
+        mcp_storage.clone(),
     );
     let heartbeat_flag = sync_running.clone();
     let housekeeper_registry = task_registry.clone();
@@ -637,6 +935,7 @@ fn main() {
         .manage(SyncRunning(sync_running))
         .manage(Modules(module_flags))
         .manage(DaemonGuard(daemon_storage))
+        .manage(McpGuard(mcp_storage))
         .manage(Exiting(exiting_flag))
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -673,6 +972,9 @@ fn main() {
                                 drop(i.take());
                             }
                         }
+                        if let Some(mcp) = hk_app.try_state::<McpGuard>() {
+                            stop_cortex_mcp(&mcp.0);
+                        }
                         if let Some(e) = hk_app.try_state::<Exiting>() {
                             e.0.store(true, Ordering::SeqCst);
                         }
@@ -681,6 +983,11 @@ fn main() {
                     }
 
                     reap_zombies(&housekeeper_registry);
+                    if let Some(mcp) = hk_app.try_state::<McpGuard>() {
+                        if let Err(error) = ensure_cortex_mcp_running(&mcp.0) {
+                            tracing::warn!("[housekeeper] cortex-mcp ensure failed: {error}");
+                        }
+                    }
                     write_heartbeat(hb_flag.load(Ordering::Relaxed));
                     std::thread::sleep(Duration::from_secs(8));
                 }
@@ -711,8 +1018,13 @@ fn main() {
 
             refresh_tray_menu(app.handle())?;
 
+            if let Err(error) = ensure_cortex_mcp_running(&mcp_setup) {
+                tracing::warn!("[cortex_daemon] initial cortex-mcp launch failed: {error}");
+            }
+
             // ── Start cortex-sync daemon ───────────────────────────────────
             let storage = storage_setup.clone();
+            let mcp_storage = mcp_setup.clone();
             let run_flag = flag_setup.clone();
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -723,7 +1035,7 @@ fn main() {
                         }
 
                         tracing::info!(
-                            "[cortex_daemon] Waiting for readiness: http://127.0.0.1:47474/api/health + tcp://127.0.0.1:47477"
+                            "[cortex_daemon] Waiting for readiness: http://127.0.0.1:47474/api/health + http://127.0.0.1:47476/fleet/network-map"
                         );
 
                         let readiness = tauri::async_runtime::spawn_blocking(|| {
@@ -731,8 +1043,13 @@ fn main() {
                         })
                         .await;
 
-                        match readiness {
-                            Ok(Ok(())) => {
+                        let fleet_readiness = tauri::async_runtime::spawn_blocking(|| {
+                            wait_for_fleet_ready(Duration::from_secs(30), Duration::from_secs(1))
+                        })
+                        .await;
+
+                        match (readiness, fleet_readiness) {
+                            (Ok(Ok(())), Ok(Ok(()))) => {
                                 write_sync_state(true);
                                 tracing::info!(
                                     "🚀 Cortex-Works is fully online and ready for connections!"
@@ -742,8 +1059,9 @@ fn main() {
                                     "[cortex_daemon] cortex-db gRPC :47477 = {}",
                                     if grpc_ready() { "up" } else { "not yet bound (cortex-mcp not running)" }
                                 );
+                                let _ = refresh_tray_menu(&app_handle);
                             }
-                            Ok(Err(err)) => {
+                            (Ok(Err(err)), _) | (_, Ok(Err(err))) => {
                                 // Degraded mode: cortex-sync is unhealthy but keep the tray alive
                                 // so the user can see the error and quit cleanly rather than finding
                                 // a phantom system-tray with no app behind it.
@@ -757,7 +1075,7 @@ fn main() {
                                 }
                                 let _ = refresh_tray_menu(&app_handle);
                             }
-                            Err(join_err) => {
+                            (Err(join_err), _) | (_, Err(join_err)) => {
                                 tracing::error!(
                                     "[cortex_daemon] readiness check panicked: {join_err}"
                                 );
@@ -772,7 +1090,10 @@ fn main() {
                             }
                         }
                     }
-                    Err(e) => tracing::error!("[cortex_daemon] Sync daemon failed: {e:#}"),
+                    Err(e) => {
+                        tracing::error!("[cortex_daemon] Sync daemon failed: {e:#}");
+                        stop_cortex_mcp(&mcp_storage);
+                    }
                 }
             });
 
