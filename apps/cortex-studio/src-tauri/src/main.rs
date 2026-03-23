@@ -99,6 +99,56 @@ pub struct ChronosCheckpointPayload {
 
 const CORTEX_SYNC_API_BASE: &str = "http://127.0.0.1:47474";
 
+fn candidate_mcp_paths() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let file_names = if cfg!(target_os = "windows") {
+        vec!["cortex-mcp.exe", "cortex_mcp.exe"]
+    } else {
+        vec!["cortex-mcp", "cortex_mcp"]
+    };
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in &file_names {
+                candidates.push(dir.join(name));
+                candidates.push(dir.join("bin").join(name));
+            }
+        }
+    }
+
+    for name in &file_names {
+        candidates.push(cortex_sync::config::cortex_home_dir().join("bin").join(name));
+        candidates.push(cortex_sync::config::legacy_cortex_home_dir().join("bin").join(name));
+    }
+
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            for name in &file_names {
+                candidates.push(dir.join(name));
+            }
+        }
+    }
+
+    candidates
+}
+
+fn resolve_cortex_mcp_command_path() -> Result<PathBuf, String> {
+    if let Ok(from_env) = std::env::var("CORTEX_MCP_BIN") {
+        let path = PathBuf::from(from_env);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+
+    for candidate in candidate_mcp_paths() {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    Err("Could not locate cortex-mcp. Start CortexDaemon, set CORTEX_MCP_BIN, or install cortex-mcp into PATH.".to_string())
+}
+
 /// Live progress snapshot emitted as a Tauri event during full sync.
 #[derive(serde::Serialize, Clone)]
 pub struct FullSyncProgressPayload {
@@ -280,21 +330,37 @@ struct ExternalSyncState {
     running: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct DaemonDependencyStatus {
+    name: String,
+    required: bool,
+    found: bool,
+    path: Option<String>,
+    hint: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct DaemonPreflightStatusPayload {
+    available: bool,
+    checked_at_ms: Option<u128>,
+    ok: bool,
+    missing_required: Vec<String>,
+    missing_optional: Vec<String>,
+    dependencies: Vec<DaemonDependencyStatus>,
+}
+
 fn read_external_sync_state() -> Option<bool> {
-    let home = std::env::var("HOME").ok()?;
-    let path = std::path::PathBuf::from(home)
-        .join(".cortexast")
-        .join("sync_state.json");
+    let path = cortex_sync::config::prefer_primary_or_legacy_path(
+        cortex_sync::config::sync_state_path(),
+        cortex_sync::config::legacy_sync_state_path(),
+    );
     let raw = std::fs::read_to_string(path).ok()?;
     let state: ExternalSyncState = serde_json::from_str(&raw).ok()?;
     Some(state.running)
 }
 
 fn cortexast_dir() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp"))
-        .join(".cortexast")
+    cortex_sync::config::cortexast_dir()
 }
 
 fn cortex_data_dir() -> PathBuf {
@@ -302,7 +368,10 @@ fn cortex_data_dir() -> PathBuf {
 }
 
 fn memory_journal_path() -> PathBuf {
-    cortexast_dir().join("global_memory.jsonl")
+    cortex_sync::config::prefer_primary_or_legacy_path(
+        cortex_sync::config::memory_journal_path(),
+        cortex_sync::config::legacy_memory_journal_path(),
+    )
 }
 
 fn chronos_db_path() -> PathBuf {
@@ -310,11 +379,17 @@ fn chronos_db_path() -> PathBuf {
 }
 
 fn topics_journal_path() -> PathBuf {
-    cortexast_dir().join("global_topics.jsonl")
+    cortex_sync::config::prefer_primary_or_legacy_path(
+        cortex_sync::config::topics_journal_path(),
+        cortex_sync::config::legacy_topics_journal_path(),
+    )
 }
 
 fn tracked_codebases_config_path() -> PathBuf {
-    cortexast_dir().join("tracked_codebases.json")
+    cortex_sync::config::prefer_primary_or_legacy_path(
+        cortex_sync::config::tracked_codebases_path(),
+        cortex_sync::config::legacy_tracked_codebases_path(),
+    )
 }
 
 fn lance_snapshot_path() -> PathBuf {
@@ -546,11 +621,10 @@ fn llm_config_paths() -> (PathBuf, PathBuf) {
     let local = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".cortex_llm_config.json");
-    let global = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".cortex")
-        .join("llm_config.json");
+    let global = cortex_sync::config::prefer_primary_or_legacy_path(
+        cortex_sync::config::llm_config_path(),
+        cortex_sync::config::legacy_llm_config_path(),
+    );
     (local, global)
 }
 
@@ -656,8 +730,7 @@ fn multilingual_agent_rule_defaults() -> [(&'static str, &'static str); 3] {
 ///   new entries so nothing is dropped between polls).
 #[tauri::command]
 fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntry> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let path = std::path::Path::new(&home).join(".cortexast/global_memory.jsonl");
+    let path = memory_journal_path();
 
     let Ok(content) = std::fs::read_to_string(&path) else {
         return vec![];
@@ -850,8 +923,7 @@ pub struct FrontendTopicEntry {
 
 #[tauri::command]
 fn get_topics() -> Vec<FrontendTopicEntry> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let path = std::path::Path::new(&home).join(".cortexast/global_topics.jsonl");
+    let path = topics_journal_path();
 
     let Ok(content) = std::fs::read_to_string(&path) else {
         return vec![];
@@ -889,8 +961,7 @@ pub struct JournalCodebasePayload {
 /// only codebases the user has actually worked in.
 #[tauri::command]
 fn list_journal_codebases() -> Vec<JournalCodebasePayload> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let path = std::path::PathBuf::from(&home).join(".cortexast/global_memory.jsonl");
+    let path = memory_journal_path();
 
     let Ok(content) = std::fs::read_to_string(&path) else {
         return vec![];
@@ -1422,6 +1493,172 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_daemon_preflight_status() -> Result<DaemonPreflightStatusPayload, String> {
+    let path = cortex_sync::config::prefer_primary_or_legacy_path(
+        cortex_sync::config::daemon_preflight_path(),
+        cortex_sync::config::legacy_daemon_preflight_path(),
+    );
+
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(_) => {
+            return Ok(DaemonPreflightStatusPayload {
+                available: false,
+                checked_at_ms: None,
+                ok: false,
+                missing_required: Vec::new(),
+                missing_optional: Vec::new(),
+                dependencies: Vec::new(),
+            });
+        }
+    };
+
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())?;
+    let checked_at_ms = parsed
+        .get("checked_at_ms")
+        .and_then(|value| value.as_u64())
+        .map(|value| value as u128);
+    let ok = parsed
+        .get("ok")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let missing_required = parsed
+        .get("missing_required")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let missing_optional = parsed
+        .get("missing_optional")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let dependencies = parsed
+        .get("dependencies")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| serde_json::from_value::<DaemonDependencyStatus>(item.clone()).ok())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Ok(DaemonPreflightStatusPayload {
+        available: true,
+        checked_at_ms,
+        ok,
+        missing_required,
+        missing_optional,
+        dependencies,
+    })
+}
+
+/// Install a named system dependency using the platform's native package manager.
+///
+/// The `name` argument is validated to `[A-Za-z0-9\-_]` to prevent injection.
+/// Returns the combined stdout+stderr on success, or an error string on failure.
+#[tauri::command]
+fn install_dependencies(name: String) -> Result<String, String> {
+    // Strict allowlist: only alphanumeric, hyphens, underscores.
+    let sanitized: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if sanitized.is_empty() || sanitized != name {
+        return Err(format!("invalid dependency name: {:?}", name));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("brew")
+            .args(["install", &sanitized])
+            .output()
+            .map_err(|e| format!("failed to run brew: {e}"))?;
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        return if out.status.success() { Ok(combined) } else { Err(combined) };
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Detect the first available package manager.
+        let pkg_manager = if std::path::Path::new("/usr/bin/apt-get").exists()
+            || std::path::Path::new("/usr/bin/apt").exists()
+        {
+            "apt-get"
+        } else if std::path::Path::new("/usr/bin/dnf").exists() {
+            "dnf"
+        } else if std::path::Path::new("/usr/bin/pacman").exists() {
+            "pacman"
+        } else {
+            return Err(
+                "no supported package manager found (apt-get, dnf, or pacman required)"
+                    .to_string(),
+            );
+        };
+
+        let pkg_args: Vec<&str> = match pkg_manager {
+            "pacman" => vec![pkg_manager, "-Sy", "--noconfirm", &sanitized],
+            _ => vec![pkg_manager, "install", "-y", &sanitized],
+        };
+
+        // Use pkexec for a GUI privilege-escalation dialog when available.
+        if std::path::Path::new("/usr/bin/pkexec").exists() {
+            let out = Command::new("pkexec")
+                .args(&pkg_args)
+                .output()
+                .map_err(|e| format!("failed to run pkexec: {e}"))?;
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            return if out.status.success() { Ok(combined) } else { Err(combined) };
+        } else {
+            return Err(format!(
+                "pkexec not found. To install manually run: sudo {} install -y {sanitized}",
+                pkg_manager
+            ));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let out = Command::new("winget")
+            .args([
+                "install",
+                &sanitized,
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+            ])
+            .output()
+            .map_err(|e| format!("failed to run winget: {e}"))?;
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        return if out.status.success() { Ok(combined) } else { Err(combined) };
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Err("auto-install is not supported on this platform".to_string())
+}
+
+#[tauri::command]
 fn reset_adapter_states() -> Result<AdapterResetResultPayload, String> {
     let removed = cortex_sync::config::reset_adapter_state_files().map_err(|e| e.to_string())?;
     Ok(AdapterResetResultPayload { removed })
@@ -1464,10 +1701,7 @@ async fn full_sync_codebase(
     app: AppHandle,
     project_filter: Option<String>,
 ) -> Result<FullSyncResultPayload, String> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let journal_path = std::path::PathBuf::from(home)
-        .join(".cortexast")
-        .join("global_memory.jsonl");
+    let journal_path = memory_journal_path();
 
     // Move the heavy scan off the async executor onto a dedicated OS thread.
     let result = tokio::task::spawn_blocking(move || {
@@ -2073,11 +2307,12 @@ fn get_fleet_network_map() -> Result<serde_json::Value, String> {
 /// Calls `cortex-mcp job kill-all` and returns command stdout/stderr for UI feedback.
 #[tauri::command]
 fn force_kill_all_jobs(node_name: Option<String>) -> Result<serde_json::Value, String> {
-    let output = Command::new("cortex-mcp")
+    let mcp_path = resolve_cortex_mcp_command_path()?;
+    let output = Command::new(&mcp_path)
         .arg("job")
         .arg("kill-all")
         .output()
-        .map_err(|e| format!("Failed to run 'cortex-mcp job kill-all': {e}"))?;
+        .map_err(|e| format!("Failed to run '{} job kill-all': {e}", mcp_path.display()))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -2147,6 +2382,8 @@ fn main() {
             set_studio_settings,
             get_autostart_enabled,
             set_autostart_enabled,
+            get_daemon_preflight_status,
+            install_dependencies,
             reset_adapter_states,
             get_fleet_network_map,
             get_artifacts,

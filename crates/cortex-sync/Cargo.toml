@@ -40,6 +40,7 @@ tracing.workspace      = true
 reqwest.workspace      = true
 base64                = "0.22"
 aes-gcm               = "0.10"
+keyring               = "3"
 
 # Phase 52: gRPC client for cortex-db Storage Microservice.
 # RAG search (rag.rs) now routes through CortexStorageClient instead of

@@ -53,6 +53,23 @@ interface AdapterResetResponse {
   removed: number;
 }
 
+interface DaemonDependencyStatus {
+  name: string;
+  required: boolean;
+  found: boolean;
+  path: string | null;
+  hint: string;
+}
+
+interface DaemonPreflightStatus {
+  available: boolean;
+  checked_at_ms: number | null;
+  ok: boolean;
+  missing_required: string[];
+  missing_optional: string[];
+  dependencies: DaemonDependencyStatus[];
+}
+
 // ── Icons ──────────────────────────────────────────────────────────────────
 
 const IconSync = ({ spin = false }: { spin?: boolean }) => (
@@ -353,6 +370,9 @@ export default function SettingsPage() {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [resettingAdapters, setResettingAdapters] = useState(false);
+  const [daemonPreflight, setDaemonPreflight] = useState<DaemonPreflightStatus | null>(null);
+  const [installingDep, setInstallingDep] = useState<string | null>(null);
+  const [installResult, setInstallResult] = useState<Record<string, { success: boolean; output: string }>>({});
   const {
     anthropicApiKey,
     openaiApiKey,
@@ -457,6 +477,31 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const fetchDaemonPreflight = useCallback(async () => {
+    try {
+      const data = await invoke<DaemonPreflightStatus>("get_daemon_preflight_status");
+      setDaemonPreflight(data);
+    } catch {
+      setDaemonPreflight(null);
+    }
+  }, []);
+
+  const handleInstallDep = useCallback(async (name: string) => {
+    setInstallingDep(name);
+    setInstallResult(prev => { const next = { ...prev }; delete next[name]; return next; });
+    try {
+      const output = await invoke<string>("install_dependencies", { name });
+      setInstallResult(prev => ({ ...prev, [name]: { success: true, output } }));
+      // Refresh preflight after a successful install to reflect the new state.
+      await fetchDaemonPreflight();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setInstallResult(prev => ({ ...prev, [name]: { success: false, output: msg } }));
+    } finally {
+      setInstallingDep(null);
+    }
+  }, [fetchDaemonPreflight]);
+
   const saveStudioSettings = useCallback(async (next: StudioSettings) => {
     setStudioSettings(next);
     setSettingsSaving(true);
@@ -520,7 +565,8 @@ export default function SettingsPage() {
     fetchBootstrapSettings();
     fetchStudioSettings();
     fetchAutostartEnabled();
-  }, [fetchStatus, loadProviderSettings, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings, fetchAutostartEnabled]);
+    fetchDaemonPreflight();
+  }, [fetchStatus, loadProviderSettings, fetchLlmConfig, fetchProxyMetrics, fetchBootstrapSettings, fetchStudioSettings, fetchAutostartEnabled, fetchDaemonPreflight]);
 
   // ── Toggle pause ───────────────────────────────────────────────────────────
 
@@ -902,6 +948,80 @@ export default function SettingsPage() {
               </div>
             ) : (
               <p className="text-[11px] text-zinc-600">Proxy metrics unavailable (proxy may not be running).</p>
+            )}
+          </div>
+
+          <div className="pt-3.5 border-t border-border mt-3.5">
+            <div className="flex items-center justify-between mb-2">
+              <div>
+                <p className="text-[13px] font-medium text-zinc-200">System Dependencies</p>
+                <p className="text-[11px] text-zinc-600">Checked by CortexDaemon for SSH-based fleet operations.</p>
+              </div>
+              <button
+                onClick={() => void fetchDaemonPreflight()}
+                className="px-2.5 py-1 text-[11px] rounded border border-border bg-surface-3 text-zinc-300 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                Refresh
+              </button>
+            </div>
+
+            {!daemonPreflight || !daemonPreflight.available ? (
+              <p className="text-[11px] text-zinc-600">Daemon preflight is unavailable. Start CortexDaemon to collect dependency status.</p>
+            ) : (
+              <div className="flex flex-col gap-2.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 text-zinc-500">
+                  <span className={`rounded-full border px-2.5 py-1 ${daemonPreflight.ok ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                    {daemonPreflight.ok ? "Required tools available" : `Missing required: ${daemonPreflight.missing_required.join(", ")}`}
+                  </span>
+                  {daemonPreflight.missing_optional.length > 0 && (
+                    <span className="rounded-full border border-border bg-surface-3 px-2.5 py-1 text-zinc-300">
+                      Optional missing: {daemonPreflight.missing_optional.join(", ")}
+                    </span>
+                  )}
+                  {daemonPreflight.checked_at_ms && (
+                    <span className="text-zinc-600">
+                      Checked {new Date(daemonPreflight.checked_at_ms).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid gap-2">
+                  {daemonPreflight.dependencies.map((dependency) => (
+                    <div key={dependency.name} className="rounded border border-border bg-surface-3 px-3 py-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-zinc-200">{dependency.name}</span>
+                          <span className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${dependency.found ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : dependency.required ? "border-red-500/30 bg-red-500/10 text-red-300" : "border-border bg-surface-2 text-zinc-400"}`}>
+                            {dependency.found ? "Found" : dependency.required ? "Missing" : "Optional"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-zinc-600">{dependency.path ?? "Not found in PATH"}</span>
+                          {!dependency.found && (
+                            <button
+                              disabled={installingDep === dependency.name}
+                              onClick={() => void handleInstallDep(dependency.name)}
+                              className="px-2.5 py-1 text-[11px] rounded border border-border bg-surface-3 text-zinc-300 hover:bg-zinc-700 disabled:opacity-50"
+                            >
+                              {installingDep === dependency.name ? "Installing…" : "Install"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {!dependency.found && (
+                        <p className="mt-1 text-zinc-500">{dependency.hint}</p>
+                      )}
+                      {installResult[dependency.name] && (
+                        <p className={`mt-1 text-[10px] font-mono break-all ${installResult[dependency.name].success ? "text-emerald-400" : "text-red-400"}`}>
+                          {installResult[dependency.name].success
+                            ? "✓ Installed successfully — refreshing status…"
+                            : installResult[dependency.name].output.trim().slice(0, 300)}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </Section>

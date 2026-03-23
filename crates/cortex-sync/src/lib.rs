@@ -24,6 +24,7 @@ pub mod api;
 pub mod bootstrapper;
 pub mod config;
 pub mod db_util;
+pub mod keyring_store;
 pub mod events;
 pub mod full_sync;
 pub mod fleet_binary_provider;

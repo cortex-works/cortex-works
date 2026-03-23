@@ -14,18 +14,7 @@ const MASTER_KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 
 fn cortex_dir() -> Result<PathBuf> {
-    let dir = if let Ok(custom) = std::env::var("CORTEX_HOME") {
-        let trimmed = custom.trim();
-        if trimmed.is_empty() {
-            let home = dirs::home_dir().context("home directory not found")?;
-            home.join(".cortex")
-        } else {
-            PathBuf::from(trimmed)
-        }
-    } else {
-        let home = dirs::home_dir().context("home directory not found")?;
-        home.join(".cortex")
-    };
+    let dir = crate::config::cortex_home_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
 }
@@ -39,8 +28,22 @@ fn master_key_path() -> Result<PathBuf> {
 }
 
 fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
-    let path = master_key_path()?;
+    const KEYRING_LABEL: &str = "master.key";
 
+    // 1. OS keyring — preferred store (Keychain / Credential Manager / SecretService).
+    if let Some(encoded) = crate::keyring_store::get_secret(KEYRING_LABEL) {
+        if let Ok(bytes) = B64.decode(&encoded) {
+            if bytes.len() == MASTER_KEY_LEN {
+                let mut key = [0u8; MASTER_KEY_LEN];
+                key.copy_from_slice(&bytes);
+                return Ok(key);
+            }
+            tracing::warn!("[db_util] OS keyring entry 'master.key' has wrong length; regenerating");
+        }
+    }
+
+    // 2. Encrypted-file fallback (existing installations / headless servers).
+    let path = master_key_path()?;
     if path.exists() {
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         if bytes.len() != MASTER_KEY_LEN {
@@ -52,36 +55,48 @@ fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
         }
         let mut key = [0u8; MASTER_KEY_LEN];
         key.copy_from_slice(&bytes);
+        // Best-effort migration: enroll into the keyring so future reads skip the file.
+        let encoded = B64.encode(&key);
+        if crate::keyring_store::set_secret(KEYRING_LABEL, &encoded) {
+            tracing::info!("[db_util] master key migrated from file to OS keyring");
+        }
         return Ok(key);
     }
 
+    // 3. First run — generate a fresh 256-bit key.
     let mut key = [0u8; MASTER_KEY_LEN];
     OsRng.fill_bytes(&mut key);
 
-    use std::fs::OpenOptions;
-    use std::io::Write;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    // Prefer the OS keyring; fall back to a 0600-permission file if unavailable.
+    let encoded = B64.encode(&key);
+    if crate::keyring_store::set_secret(KEYRING_LABEL, &encoded) {
+        tracing::info!("[db_util] new master key stored in OS keyring");
+    } else {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("creating {}", path.display()))?;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = file
-            .metadata()
-            .with_context(|| format!("reading metadata for {}", path.display()))?
-            .permissions();
-        perms.set_mode(0o600);
-        file.set_permissions(perms)
-            .with_context(|| format!("setting 0600 on {}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = file
+                .metadata()
+                .with_context(|| format!("reading metadata for {}", path.display()))?
+                .permissions();
+            perms.set_mode(0o600);
+            file.set_permissions(perms)
+                .with_context(|| format!("setting 0600 on {}", path.display()))?;
+        }
+
+        file.write_all(&key)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("syncing {}", path.display()))?;
     }
-
-    file.write_all(&key)
-        .with_context(|| format!("writing {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("syncing {}", path.display()))?;
 
     Ok(key)
 }

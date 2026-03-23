@@ -86,15 +86,14 @@ struct PendingEvent {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Persistent state  (~/.cortexast/state/vscode_copilot_state.json)
+// Persistent state (config::cortexast_dir()/state/vscode_copilot_state.json)
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn state_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("state")
-        .join("vscode_copilot_state.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::cortexast_dir().join("state").join("vscode_copilot_state.json"),
+        crate::config::legacy_cortexast_dir().join("state").join("vscode_copilot_state.json"),
+    )
 }
 
 fn load_state() -> HashMap<String, SessionState> {

@@ -92,19 +92,18 @@ enum TickAction {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Persistent state  (~/.cortexast/state/cursor_debounce_state.json)
+// Persistent state (config::cortexast_dir()/state/cursor_debounce_state.json)
 //
 // Uses a *new* filename (v2) so the old usize-based state file is ignored
 // cleanly rather than failing to deserialize.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Returns `~/.cortexast/state/cursor_debounce_state.json`.
+/// Returns config::cortexast_dir()/state/cursor_debounce_state.json.
 fn cursor_state_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("state")
-        .join("cursor_debounce_state.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::cortexast_dir().join("state").join("cursor_debounce_state.json"),
+        crate::config::legacy_cortexast_dir().join("state").join("cursor_debounce_state.json"),
+    )
 }
 
 /// Load persisted session states.  Returns an empty map on any error.
@@ -625,17 +624,16 @@ pub struct CursorGlobalWatcher {
     /// Channel to the main journal-writer task.
     tx: mpsc::Sender<AdapterEvent>,
     /// Set of composer IDs whose current content hash has been emitted.
-    /// Persisted to `~/.cortexast/state/cursor_global_state.json`.
+    /// Persisted to config::cortexast_dir()/state/cursor_global_state.json.
     committed: HashMap<String, String>,
 }
 
 /// Persisted state for CursorGlobalWatcher.
 fn cursor_global_state_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("state")
-        .join("cursor_global_state.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::cortexast_dir().join("state").join("cursor_global_state.json"),
+        crate::config::legacy_cortexast_dir().join("state").join("cursor_global_state.json"),
+    )
 }
 
 fn load_cursor_global_state() -> HashMap<String, String> {

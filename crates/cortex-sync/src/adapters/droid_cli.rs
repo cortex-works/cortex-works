@@ -42,11 +42,10 @@ struct PendingEvent {
 }
 
 fn state_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("state")
-        .join("droid_state.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::cortexast_dir().join("state").join("droid_state.json"),
+        crate::config::legacy_cortexast_dir().join("state").join("droid_state.json"),
+    )
 }
 
 fn load_state() -> HashMap<String, SessionState> {

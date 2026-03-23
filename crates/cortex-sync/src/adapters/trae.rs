@@ -43,15 +43,14 @@ use super::db_util;
 use crate::schema::SourceIde;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Persistent state  (~/.cortexast/state/trae_state.json)
+// Persistent state (config::cortexast_dir()/state/trae_state.json)
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn trae_state_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("state")
-        .join("trae_state.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::cortexast_dir().join("state").join("trae_state.json"),
+        crate::config::legacy_cortexast_dir().join("state").join("trae_state.json"),
+    )
 }
 
 /// Per-workspace state: how many prompts we've already processed.
