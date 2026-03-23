@@ -88,7 +88,9 @@ function TelemetryBar({
   pct: number;
   colorClass: string;
 }) {
-  const clamped = Math.min(100, Math.max(0, pct));
+  // Phase 100: Ensure bounds are clamped safely, even on anomalous remote readings.
+  // Protects against NaN, Infinity, or negative values that could crash the UI.
+  const clamped = isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
   const danger  = clamped >= 90;
   return (
     <div className="flex items-center gap-1.5 w-full">

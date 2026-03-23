@@ -85,10 +85,10 @@ impl RotatingFileState {
         self.dir.join(format!("{}.{}", self.file_name, idx))
     }
 
-    fn rotate_if_needed(&self, next_write_len: usize) {
+    fn rotate_if_needed(&self) {
         let base = self.base_path();
         let current_len = std::fs::metadata(&base).map(|m| m.len()).unwrap_or(0);
-        if current_len.saturating_add(next_write_len as u64) <= self.max_bytes {
+        if current_len <= self.max_bytes {
             return;
         }
 
@@ -119,14 +119,22 @@ impl RotatingFileState {
             .map_err(|_| std::io::Error::other("rotating logger mutex poisoned"))?;
 
         let _ = std::fs::create_dir_all(&self.dir);
-        self.rotate_if_needed(buf.len());
 
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.base_path())?;
-        std::io::Write::write_all(&mut file, buf)?;
-        std::io::Write::flush(&mut file)
+        // Phase 100: Ensure file handle is completely dropped before rotation.
+        // On Windows, file locking prevents rename while a handle exists.
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.base_path())?;
+            std::io::Write::write_all(&mut file, buf)?;
+            std::io::Write::flush(&mut file)?;
+            // File handle explicitly dropped here before rotation check
+        }
+
+        // Now that the file is closed, safely check and rotate if needed.
+        self.rotate_if_needed();
+        Ok(())
     }
 }
 

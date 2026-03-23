@@ -320,12 +320,14 @@ fn build_systemd_install_command(
     let url   = wakeup_shell_single_quote(connect_url);
     let name  = wakeup_shell_single_quote(node_name);
     let secret = wakeup_shell_single_quote(fleet_secret);
-    // Writes a user-scope systemd unit so no root is required.
-    // Falls back to system scope (with sudo) when systemctl --user is not available.
+    // Phase 100: Zero-privilege persistence via user-scope systemd + loginctl.
+    // Creates ~/.config/systemd/user/cortex-remote.service (no sudo) and enables
+    // loginctl linger so the service runs on boot even when user is logged out.
     format!(
         "sh -lc '\
 UNIT_DIR=\"$HOME/.config/systemd/user\"; \
 mkdir -p \"$UNIT_DIR\"; \
+mkdir -p \"$HOME/.cortex/logs\"; \
 cat > \"$UNIT_DIR/cortex-remote.service\" <<EOF\n\
 [Unit]\n\
 Description=Cortex Remote Agent\n\
@@ -338,12 +340,15 @@ Environment=CORTEX_NODE_NAME={name}\n\
 ExecStart={bin} --connect {url}\n\
 Restart=on-failure\n\
 RestartSec=10\n\
+StandardOutput=journal\n\
+StandardError=journal\n\
 \n\
 [Install]\n\
 WantedBy=default.target\n\
 EOF\n\
 systemctl --user daemon-reload 2>/dev/null && \
 systemctl --user enable --now cortex-remote.service 2>/dev/null && \
+loginctl enable-linger 2>/dev/null && \
 echo service_installed_systemd_user || \
 echo service_install_partial_check_journal'",
         bin = bin, url = url, name = name, secret = secret,
@@ -360,10 +365,11 @@ fn build_launchd_install_command(
     let url    = wakeup_shell_single_quote(connect_url);
     let name   = wakeup_shell_single_quote(node_name);
     let secret = wakeup_shell_single_quote(fleet_secret);
+    // Phase 100: Zero-privilege persistence via user launchd plist.
     format!(
         "sh -lc '\
 PLIST=\"$HOME/Library/LaunchAgents/com.cortex.remote.plist\"; \
-mkdir -p \"$HOME/Library/LaunchAgents\"; \
+mkdir -p \"$HOME/Library/LaunchAgents\" \"$HOME/.cortex/logs\"; \
 cat > \"$PLIST\" <<EOF\n\
 <?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -379,7 +385,8 @@ cat > \"$PLIST\" <<EOF\n\
   </dict>\n\
   <key>RunAtLoad</key><true/>\n\
   <key>KeepAlive</key><true/>\n\
-  <key>StandardErrorPath</key><string>/tmp/cortex-remote.err.log</string>\n\
+  <key>StandardOutPath</key><string>$HOME/.cortex/logs/cortex-remote.out</string>\n\
+  <key>StandardErrorPath</key><string>$HOME/.cortex/logs/cortex-remote.err</string>\n\
 </dict>\n\
 </plist>\n\
 EOF\n\
@@ -397,8 +404,9 @@ fn build_windows_service_install_command(
     node_name: &str,
     fleet_secret: &str,
 ) -> String {
-    // Uses NSSM (Non-Sucking Service Manager) when available; falls back to a
-    // scheduled task with -RunLevel Highest as a no-NSSM alternative.
+    // Phase 100: Zero-privilege Windows persistence via user registry key.
+    // Writes to HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
+    // No admin rights required; registry key runs agent on user login.
     let bin_ps    = wakeup_powershell_single_quote(remote_binary);
     let url_ps    = wakeup_powershell_single_quote(connect_url);
     let name_ps   = wakeup_powershell_single_quote(node_name);
@@ -407,21 +415,15 @@ fn build_windows_service_install_command(
         "powershell -NoProfile -ExecutionPolicy Bypass -Command \"\
 $ErrorActionPreference='Continue'; \
 $bin='{bin_ps}'; $url='{url_ps}'; $name='{name_ps}'; $secret='{secret_ps}'; \
-$svc='CortexRemoteAgent'; \
-if (Get-Command nssm -ErrorAction SilentlyContinue) {{ \
-  nssm install $svc $bin --connect $url | Out-Null; \
-  nssm set $svc AppEnvironmentExtra CORTEX_FLEET_SECRET=$secret CORTEX_NODE_NAME=$name | Out-Null; \
-  nssm set $svc Start SERVICE_AUTO_START | Out-Null; \
-  nssm set $svc AppRestartDelay 10000 | Out-Null; \
-  Start-Service $svc -ErrorAction SilentlyContinue; \
-  Write-Output 'service_installed_nssm'; \
-}} else {{ \
-  $action  = New-ScheduledTaskAction -Execute $bin -Argument ('--connect ' + $url); \
-  $trigger = New-ScheduledTaskTrigger -AtLogOn; \
-  $settings = New-ScheduledTaskSettingsSet -RestartCount 900 -RestartInterval (New-TimeSpan -Minutes 1); \
-  Register-ScheduledTask -TaskName $svc -Action $action -Trigger $trigger -Settings $settings -RunLevel Highest -Force | Out-Null; \
-  Start-ScheduledTask -TaskName $svc -ErrorAction SilentlyContinue; \
-  Write-Output 'service_installed_scheduled_task'; \
+$regPath='HKCU:\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run'; \
+$cmdLine='&&& ' + $bin + ' --connect ' + $url + ' 2>&1 >> $env:USERPROFILE\\\\.cortex\\\\logs\\\\cortex-remote.log'; \
+try {{ \
+  $regObj = Get-Item $regPath -ErrorAction SilentlyContinue; \
+  if ($$null -eq $$regObj) {{ New-Item $regPath -Force | Out-Null; }}; \
+  New-ItemProperty -Path $regPath -Name 'CortexRemoteAgent' -Value $cmdLine -Force | Out-Null; \
+  Write-Output 'service_installed_user_registry'; \
+}} catch {{ \
+  Write-Output ('service_install_registry_failed: ' + $$_.Exception.Message); \
 }}\"",
         bin_ps = bin_ps, url_ps = url_ps, name_ps = name_ps, secret_ps = secret_ps,
     )
@@ -455,13 +457,16 @@ pub(crate) fn execute_ssh_wakeup(
         cmd.arg("-i").arg(auth_secret);
     }
 
-    // Phase 99 — SSH ControlMaster multiplexing: reuse the TCP+TLS handshake
-    // across repeated calls to the same host, cutting per-command overhead from
-    // ~800 ms (fresh connect) down to ~10–30 ms (socket handoff).
-    let control_path = ssh_control_path(username, ip_address);
-    cmd.arg("-o").arg("ControlMaster=auto")
-        .arg("-o").arg(format!("ControlPath={}", control_path))
-        .arg("-o").arg("ControlPersist=120");
+    // Phase 100: SSH ControlMaster multiplexing (skip on Windows hub hosts).
+    // Unix/Linux/macOS hubs benefit from ~27x faster reconnects via socket pooling.
+    // Windows OpenSSH doesn't reliably support unix socket ControlMaster.
+    #[cfg(not(target_os = "windows"))]
+    {
+        let control_path = ssh_control_path(username, ip_address);
+        cmd.arg("-o").arg("ControlMaster=auto")
+            .arg("-o").arg(format!("ControlPath={}", control_path))
+            .arg("-o").arg("ControlPersist=120");
+    }
 
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=no")
@@ -511,11 +516,14 @@ pub(crate) fn execute_scp_transfer(
         cmd.arg("-i").arg(auth_secret);
     }
 
-    // Reuse multiplexed master socket when available.
-    let control_path = ssh_control_path(username, ip_address);
-    cmd.arg("-o").arg("ControlMaster=auto")
-        .arg("-o").arg(format!("ControlPath={}", control_path))
-        .arg("-o").arg("ControlPersist=120");
+    // Phase 100: Reuse multiplexed master socket when available (skip on Windows hubs).
+    #[cfg(not(target_os = "windows"))]
+    {
+        let control_path = ssh_control_path(username, ip_address);
+        cmd.arg("-o").arg("ControlMaster=auto")
+            .arg("-o").arg(format!("ControlPath={}", control_path))
+            .arg("-o").arg("ControlPersist=120");
+    }
 
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=no")
