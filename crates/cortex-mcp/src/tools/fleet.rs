@@ -431,6 +431,141 @@ fn default_remote_install_path(os_type: &str, workspace_path: &str) -> String {
     format!("{}/.cortex/bin/cortex-remote", workspace_path.trim_end_matches('/'))
 }
 
+fn default_fleet_ssh_key_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".ssh")
+        .join("cortex_fleet_ed25519")
+}
+
+fn ensure_local_ssh_keypair(explicit_private_key_path: Option<&str>) -> Result<PathBuf, String> {
+    let key_path = explicit_private_key_path
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_fleet_ssh_key_path);
+
+    let pub_path = PathBuf::from(format!("{}.pub", key_path.display()));
+    if key_path.is_file() && pub_path.is_file() {
+        return Ok(key_path);
+    }
+
+    if let Some(parent) = key_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed creating key directory '{}': {e}", parent.display()))?;
+    }
+
+    let output = Command::new("ssh-keygen")
+        .args([
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-f",
+            &key_path.display().to_string(),
+            "-q",
+        ])
+        .output()
+        .map_err(|e| format!("failed to launch ssh-keygen: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ssh-keygen failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+
+    Ok(key_path)
+}
+
+fn copy_public_key_to_remote(
+    username: &str,
+    ip_address: &str,
+    auth_method: &str,
+    auth_secret: &str,
+    private_key_path: &PathBuf,
+) -> Result<(), String> {
+    let pub_path = PathBuf::from(format!("{}.pub", private_key_path.display()));
+    let pub_key = std::fs::read_to_string(&pub_path)
+        .map_err(|e| format!("failed reading public key '{}': {e}", pub_path.display()))?;
+
+    // Preferred path: ssh-copy-id for robust idempotent setup.
+    if Command::new("ssh-copy-id").arg("-h").output().is_ok() {
+        if auth_method.eq_ignore_ascii_case("password") {
+            if Command::new("sshpass").arg("-V").output().is_err() {
+                return Err("ssh-copy-id with password requires sshpass on the host".to_string());
+            }
+
+            let output = Command::new("sshpass")
+                .arg("-p")
+                .arg(auth_secret)
+                .arg("ssh-copy-id")
+                .arg("-i")
+                .arg(pub_path.display().to_string())
+                .arg("-o")
+                .arg("StrictHostKeyChecking=no")
+                .arg("-o")
+                .arg("UserKnownHostsFile=/dev/null")
+                .arg(format!("{}@{}", username, ip_address))
+                .output()
+                .map_err(|e| format!("failed to launch ssh-copy-id: {e}"))?;
+            if output.status.success() {
+                return Ok(());
+            }
+        } else {
+            let output = Command::new("ssh-copy-id")
+                .arg("-i")
+                .arg(pub_path.display().to_string())
+                .arg("-o")
+                .arg("StrictHostKeyChecking=no")
+                .arg("-o")
+                .arg("UserKnownHostsFile=/dev/null")
+                .arg("-o")
+                .arg(format!("IdentityFile={}", private_key_path.display()))
+                .arg(format!("{}@{}", username, ip_address))
+                .output()
+                .map_err(|e| format!("failed to launch ssh-copy-id: {e}"))?;
+            if output.status.success() {
+                return Ok(());
+            }
+        }
+    }
+
+    // Fallback path: manual authorized_keys append over SSH.
+    let remote_cmd = format!(
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF {key} ~/.ssh/authorized_keys || echo {key} >> ~/.ssh/authorized_keys",
+        key = wakeup_shell_single_quote(pub_key.trim())
+    );
+
+    let (ok, _stdout, stderr) = execute_ssh_wakeup(
+        username,
+        ip_address,
+        auth_method,
+        auth_secret,
+        &format!("sh -lc {}", wakeup_shell_single_quote(&remote_cmd)),
+    )?;
+
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("remote authorized_keys provisioning failed: {stderr}"))
+    }
+}
+
+fn build_remote_firewall_preflight_command(os_type: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        return "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Continue'; netsh advfirewall firewall add rule name='CortexFleet47476' dir=in action=allow protocol=TCP localport=47476 | Out-Null; Write-Output 'firewall_preflight_done';\"".to_string();
+    }
+
+    "sh -lc 'if command -v ufw >/dev/null 2>&1; then sudo -n ufw allow 47476/tcp >/dev/null 2>&1 || ufw allow 47476/tcp >/dev/null 2>&1 || true; fi; if command -v firewall-cmd >/dev/null 2>&1; then sudo -n firewall-cmd --add-port=47476/tcp --permanent >/dev/null 2>&1 || firewall-cmd --add-port=47476/tcp --permanent >/dev/null 2>&1 || true; sudo -n firewall-cmd --reload >/dev/null 2>&1 || firewall-cmd --reload >/dev/null 2>&1 || true; fi; echo firewall_preflight_done'".to_string()
+}
+
+fn build_windows_execution_hardening_command(remote_binary: &str) -> String {
+    let exe_ps = wakeup_powershell_single_quote(remote_binary);
+    format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Continue'; $bin='{exe_ps}'; if (Test-Path -LiteralPath $bin) {{ Unblock-File -LiteralPath $bin -ErrorAction SilentlyContinue; }}\""
+    )
+}
+
 pub(crate) fn redact_sensitive(input: &str, secrets: &[String]) -> String {
     let mut tokens: Vec<String> = Vec::new();
     for secret in secrets {
@@ -573,6 +708,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
     let register_url = fleet_register_url();
     let env_var_pairs = parse_env_var_pairs(profile.env_vars.as_ref());
 
+    let cache_warm = cortex_sync::fleet_binary_provider::warm_local_binary_cache();
+
     // Phase 95 — Smart Skip: if node is already online in the in-process registry,
     // return success immediately without uploading a binary or restarting anything.
     if crate::fleet::NODE_REGISTRY.contains_key(&profile.node_name) {
@@ -622,6 +759,71 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
     let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
         .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
 
+    let mut effective_auth_method = profile.auth_method.clone();
+    let mut effective_auth_secret = auth_secret_plain.clone();
+    let mut key_provisioning_note: Option<String> = None;
+
+    if profile.auth_method.eq_ignore_ascii_case("ssh_key") {
+        let configured_path = if auth_secret_plain.trim().is_empty() {
+            None
+        } else {
+            Some(auth_secret_plain.as_str())
+        };
+        let key_path = ensure_local_ssh_keypair(configured_path)?;
+
+        // If the profile uses ssh_key, try to provision authorized_keys automatically.
+        // Use optional bootstrap password if provided, otherwise attempt key-based idempotent copy.
+        let bootstrap_password = std::env::var("CORTEX_FLEET_BOOTSTRAP_PASSWORD")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let provision_method = if bootstrap_password.is_some() {
+            "password"
+        } else {
+            "ssh_key"
+        };
+        let provision_secret = if let Some(password) = bootstrap_password.as_deref() {
+            password.to_string()
+        } else {
+            key_path.display().to_string()
+        };
+
+        let _ = copy_public_key_to_remote(
+            &profile.username,
+            &profile.ip_address,
+            provision_method,
+            &provision_secret,
+            &key_path,
+        );
+
+        effective_auth_method = "ssh_key".to_string();
+        effective_auth_secret = key_path.display().to_string();
+        key_provisioning_note = Some(format!(
+            "ssh_key auth active; using key '{}'",
+            key_path.display()
+        ));
+    }
+
+    let mut preflight = json!({
+        "firewall_attempted": false,
+        "firewall_ok": false,
+        "firewall_stdout": "",
+        "firewall_stderr": "",
+    });
+
+    let firewall_cmd = build_remote_firewall_preflight_command(&os_type);
+    let (fw_ok, fw_stdout, fw_stderr) = execute_ssh_wakeup(
+        &profile.username,
+        &profile.ip_address,
+        &effective_auth_method,
+        &effective_auth_secret,
+        &firewall_cmd,
+    )?;
+    preflight["firewall_attempted"] = json!(true);
+    preflight["firewall_ok"] = json!(fw_ok);
+    preflight["firewall_stdout"] = json!(fw_stdout.clone());
+    preflight["firewall_stderr"] = json!(fw_stderr.clone());
+
     let prepare_command = build_bootstrap_prepare_command(
         &os_type,
         &profile.default_workspace_path,
@@ -631,8 +833,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
     let (prepare_ok, prepare_stdout, prepare_stderr) = execute_ssh_wakeup(
         &profile.username,
         &profile.ip_address,
-        &profile.auth_method,
-        &auth_secret_plain,
+        &effective_auth_method,
+        &effective_auth_secret,
         &prepare_command,
     )?;
 
@@ -658,8 +860,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         execute_scp_transfer(
             &profile.username,
             &profile.ip_address,
-            &profile.auth_method,
-            &auth_secret_plain,
+            &effective_auth_method,
+            &effective_auth_secret,
             &asset.path,
             &remote_transfer_path,
         )?
@@ -674,6 +876,27 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
             redact_sensitive(&copy_stderr, &secrets_to_redact),
             redact_sensitive(&copy_stdout, &secrets_to_redact)
         ));
+    }
+
+    let mut windows_hardening = json!({
+        "attempted": false,
+        "ok": false,
+        "stdout": "",
+        "stderr": "",
+    });
+    if os_type.eq_ignore_ascii_case("windows") {
+        let hardening_cmd = build_windows_execution_hardening_command(&remote_binary);
+        let (ok, stdout, stderr) = execute_ssh_wakeup(
+            &profile.username,
+            &profile.ip_address,
+            &effective_auth_method,
+            &effective_auth_secret,
+            &hardening_cmd,
+        )?;
+        windows_hardening["attempted"] = json!(true);
+        windows_hardening["ok"] = json!(ok);
+        windows_hardening["stdout"] = json!(stdout);
+        windows_hardening["stderr"] = json!(stderr);
     }
 
     let binary_info = if let Some(asset) = local_asset.as_ref() {
@@ -718,8 +941,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
     let (start_ok, start_stdout, start_stderr) = execute_ssh_wakeup(
         &profile.username,
         &profile.ip_address,
-        &profile.auth_method,
-        &auth_secret_plain,
+        &effective_auth_method,
+        &effective_auth_secret,
         &start_command,
     )?;
 
@@ -740,6 +963,10 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         "register_url": register_url,
         "binary": binary_info,
         "binary_provider_error": binary_provider_error,
+        "host_binary_cache": cache_warm,
+        "preflight_remote": preflight,
+        "windows_execution_hardening": windows_hardening,
+        "ssh_key_provisioning": key_provisioning_note,
         "steps": steps,
         "stdout": {
             "prepare": redact_sensitive(&prepare_stdout, &secrets_to_redact),

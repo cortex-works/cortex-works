@@ -1,8 +1,13 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
+
+const SUPPORTED_CACHE_OSES: [&str; 3] = ["linux", "macos", "windows"];
+const CHECKSUM_CANDIDATE_FILES: [&str; 3] = ["checksums.txt", "SHA256SUMS", "sha256sums.txt"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FleetBinaryAsset {
@@ -18,6 +23,14 @@ pub struct FleetBinaryLookup {
     pub asset: Option<FleetBinaryAsset>,
     pub searched_dirs: Vec<String>,
     pub expected_filenames: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FleetBinaryCacheWarmEntry {
+    pub os_type: String,
+    pub ok: bool,
+    pub path: Option<String>,
+    pub error: Option<String>,
 }
 
 pub fn expected_filenames(os_type: &str) -> Vec<String> {
@@ -61,6 +74,27 @@ pub fn resolve_binary_for_os(os_type: &str) -> Result<FleetBinaryAsset, String> 
             ));
         }
     }
+}
+
+pub fn warm_local_binary_cache() -> Vec<FleetBinaryCacheWarmEntry> {
+    let mut out = Vec::new();
+    for os_type in SUPPORTED_CACHE_OSES {
+        match resolve_binary_for_os(os_type) {
+            Ok(asset) => out.push(FleetBinaryCacheWarmEntry {
+                os_type: os_type.to_string(),
+                ok: true,
+                path: Some(asset.path),
+                error: None,
+            }),
+            Err(error) => out.push(FleetBinaryCacheWarmEntry {
+                os_type: os_type.to_string(),
+                ok: false,
+                path: None,
+                error: Some(error),
+            }),
+        }
+    }
+    out
 }
 
 pub fn lookup_binary_for_os(os_type: &str) -> FleetBinaryLookup {
@@ -207,6 +241,7 @@ fn download_latest_binary_for_os(os_type: &str) -> Result<FleetBinaryAsset, Stri
     let normalized_os = normalize_os_type(os_type);
     let expected = expected_filenames(&normalized_os);
     let base = release_download_base_url();
+    let checksums = fetch_release_checksums(&base)?;
     let target_dir = standardized_bin_dir();
     std::fs::create_dir_all(&target_dir).map_err(|e| {
         format!(
@@ -217,11 +252,35 @@ fn download_latest_binary_for_os(os_type: &str) -> Result<FleetBinaryAsset, Stri
 
     let mut errors = Vec::new();
     for filename in expected {
+        let expected_sha = checksums.get(&filename).ok_or_else(|| {
+            format!(
+                "checksum entry missing for '{}' in release checksum file",
+                filename
+            )
+        })?;
+
         let url = format!("{}/{}", base.trim_end_matches('/'), filename);
         let destination = target_dir.join(&filename);
 
         match download_to_path(&url, &destination) {
             Ok(()) => {
+                match compute_sha256_hex(&destination) {
+                    Ok(actual_sha) if actual_sha.eq_ignore_ascii_case(expected_sha) => {}
+                    Ok(actual_sha) => {
+                        let _ = std::fs::remove_file(&destination);
+                        errors.push(format!(
+                            "{} checksum mismatch (expected {}, got {})",
+                            url, expected_sha, actual_sha
+                        ));
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&destination);
+                        errors.push(format!("{} checksum read error ({})", url, error));
+                        continue;
+                    }
+                }
+
                 if !binary_matches_os(&destination, &normalized_os) {
                     let _ = std::fs::remove_file(&destination);
                     errors.push(format!(
@@ -297,6 +356,94 @@ fn download_to_path(url: &str, destination: &PathBuf) -> Result<(), String> {
     })?;
 
     Ok(())
+}
+
+fn fetch_release_checksums(base_url: &str) -> Result<HashMap<String, String>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("http client init failed: {e}"))?;
+
+    let mut errors = Vec::new();
+    for checksum_file in CHECKSUM_CANDIDATE_FILES {
+        let url = format!("{}/{}", base_url.trim_end_matches('/'), checksum_file);
+        let response = client
+            .get(&url)
+            .header(reqwest::header::USER_AGENT, "cortex-sync/1.0 (+fleet-binary-provider)")
+            .send();
+
+        let Ok(resp) = response else {
+            errors.push(format!("{} (request failed)", url));
+            continue;
+        };
+
+        if !resp.status().is_success() {
+            errors.push(format!("{} (http status {})", url, resp.status()));
+            continue;
+        }
+
+        let text = resp
+            .text()
+            .map_err(|e| format!("failed reading checksum body from '{}': {e}", url))?;
+        let parsed = parse_checksum_map(&text);
+        if parsed.is_empty() {
+            errors.push(format!("{} (no parseable checksum entries)", url));
+            continue;
+        }
+        return Ok(parsed);
+    }
+
+    Err(format!(
+        "unable to fetch release checksum file from '{}': {}",
+        base_url,
+        errors.join("; ")
+    ))
+}
+
+fn parse_checksum_map(content: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let mut parts = trimmed.split_whitespace();
+        let Some(sha) = parts.next() else {
+            continue;
+        };
+        let Some(name_raw) = parts.next() else {
+            continue;
+        };
+        let filename = name_raw.trim_start_matches('*').to_string();
+        if filename.is_empty() {
+            continue;
+        }
+
+        out.insert(filename, sha.to_ascii_lowercase());
+    }
+
+    out
+}
+
+fn compute_sha256_hex(path: &PathBuf) -> Result<String, String> {
+    let mut file = File::open(path)
+        .map_err(|e| format!("opening '{}' for sha256: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("reading '{}' for sha256: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(test)]

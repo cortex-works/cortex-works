@@ -966,7 +966,9 @@ fn validate_fleet_profile_payload(payload: &FleetProfileCreate) -> Result<(), St
     if payload.auth_method.trim().is_empty() {
         return Err("auth_method is required".to_string());
     }
-    if payload.auth_secret.trim().is_empty() {
+    if payload.auth_secret.trim().is_empty()
+        && !payload.auth_method.trim().eq_ignore_ascii_case("ssh_key")
+    {
         return Err("auth_secret is required".to_string());
     }
     if let Some(env_vars) = &payload.env_vars
@@ -1370,10 +1372,10 @@ async fn handle_edit_memory(
 
 /// Absolute path to the tracked-codebases config file.
 fn tracked_codebases_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("tracked_codebases.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::tracked_codebases_path(),
+        crate::config::legacy_tracked_codebases_path(),
+    )
 }
 
 /// Read the list of tracked codebase paths from disk.
@@ -1879,10 +1881,10 @@ fn llm_config_paths() -> (PathBuf, PathBuf) {
     let local = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".cortex_llm_config.json");
-    let global = dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortex")
-        .join("llm_config.json");
+    let global = crate::config::prefer_primary_or_legacy_path(
+        crate::config::llm_config_path(),
+        crate::config::legacy_llm_config_path(),
+    );
     (local, global)
 }
 
@@ -2009,17 +2011,11 @@ async fn handle_set_llm_config(Json(payload): Json<LlmConfigWritePayload>) -> im
 // ─── File-path helpers ────────────────────────────────────────────────────────
 
 fn inference_settings_path() -> std::path::PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".cortex")
-        .join("inference_settings.json")
+    crate::config::inference_settings_path()
 }
 
 fn pending_queue_path() -> std::path::PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".cortex")
-        .join("pending_queue.json")
+    crate::config::pending_queue_path()
 }
 
 // ─── Inference Settings handlers ─────────────────────────────────────────────
@@ -2819,10 +2815,7 @@ async fn handle_normalize_benchmark(
 // ─── Chat History handlers ─────────────────────────────────────────────────────
 
 fn chat_history_path() -> std::path::PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".cortex")
-        .join("chat_history.json")
+    crate::config::cortex_home_dir().join("chat_history.json")
 }
 
 fn load_chat_history() -> Vec<ChatHistoryEntry> {
