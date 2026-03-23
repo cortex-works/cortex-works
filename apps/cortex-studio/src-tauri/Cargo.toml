@@ -30,4 +30,5 @@ chrono     = { version = "0.4", features = ["serde"] }
 rusqlite.workspace = true
 rfd        = "0.15"
 ureq       = { workspace = true }
+mdns-sd    = "0.11"
 # [profile.*] sections are defined at the workspace root Cargo.toml.

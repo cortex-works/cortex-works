@@ -19,11 +19,17 @@
 //! `/message` endpoint in passive mode.  No envelope wrapper is applied.
 
 use std::process::Command;
+use std::net::UdpSocket;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use mdns_sd::{ServiceDaemon, ServiceInfo};
 use sysinfo::System;
+#[cfg(target_os = "windows")]
+use std::ffi::OsStr;
+#[cfg(target_os = "windows")]
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
 use tokio_tungstenite::tungstenite::{
     Error as WsError,
     Message,
@@ -380,7 +386,7 @@ fn telemetry_notification(system: &mut System, include_static: bool) -> serde_js
             "vram_used_bytes": vram_used_bytes,
             "memory_total_bytes": memory_total_bytes,
             "memory_available_bytes": memory_available_bytes,
-            "service_status": get_service_status(),
+            "service_status": get_service_status(system),
             "agent_version": if include_static { Some(env!("CARGO_PKG_VERSION")) } else { None },
         }
     })
@@ -399,7 +405,10 @@ fn unix_ms_now() -> u64 {
 /// if so, whether it is currently running.
 ///
 /// Returns one of: "active", "inactive", "failed", "unknown".
-fn get_service_status() -> &'static str {
+fn get_service_status(system: &mut System) -> &'static str {
+    #[cfg(not(target_os = "windows"))]
+    let _ = system;
+
     #[cfg(target_os = "linux")]
     {
         // systemd --user unit installed by cortex_fleet_install_service
@@ -443,23 +452,26 @@ fn get_service_status() -> &'static str {
 
     #[cfg(target_os = "windows")]
     {
-        let output = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "if (Get-Process -Name 'cortex-remote' -ErrorAction SilentlyContinue) { 'active' } else { 'inactive' }",
-            ])
-            .output();
-        if let Ok(out) = output {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
-            match s.as_str() {
-                "active" => return "active",
-                "inactive" => return "inactive",
-                _ => {}
-            }
+        // Phase 103: native process detection (no PowerShell shell-out).
+        // Check running process list for cortex-remote(.exe) with low overhead.
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+
+        if system
+            .processes_by_name(OsStr::new("cortex-remote"))
+            .next()
+            .is_some()
+            || system
+                .processes_by_name(OsStr::new("cortex-remote.exe"))
+                .next()
+                .is_some()
+        {
+            return "active";
         }
-        return "unknown";
+        return "inactive";
     }
 
     #[allow(unreachable_code)]
@@ -595,6 +607,7 @@ async fn request_fleet_config(
 /// This function only returns if the process is killed; it is designed to be
 /// the sole task running when the agent is started with `--connect`.
 pub async fn run(url: &str) -> anyhow::Result<()> {
+    let _mdns = start_mdns_advertisement(url);
     let token = auth_token()?;
     let mut auth_reject_count: u32 = 0;
     let mut orphan_count: u32 = 0;
@@ -667,4 +680,71 @@ pub async fn run(url: &str) -> anyhow::Result<()> {
 
         tokio::time::sleep(RECONNECT_DELAY).await;
     }
+}
+
+fn start_mdns_advertisement(connect_url: &str) -> Option<ServiceDaemon> {
+    let service_type = "_cortex-remote._tcp.local.";
+    let hostname = std::env::var("CORTEX_NODE_NAME")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| whoami::fallible::hostname().unwrap_or_else(|_| "cortex-remote".to_string()));
+    let instance_name = hostname.clone();
+    let host_label = hostname
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect::<String>();
+    let host_name = format!("{host_label}.local.");
+    let username = whoami::username();
+    let service_port: u16 = std::env::var("CORTEX_REMOTE_MDNS_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(47475);
+
+    let ip = local_ipv4_guess().unwrap_or_else(|| "127.0.0.1".to_string());
+    let props = vec![
+        ("node", hostname.as_str()),
+        ("user", username.as_str()),
+        ("os", std::env::consts::OS),
+        ("arch", std::env::consts::ARCH),
+        ("version", env!("CARGO_PKG_VERSION")),
+        ("connect", connect_url),
+    ];
+
+    let daemon = match ServiceDaemon::new() {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(error = %error, "mDNS init failed; continuing without discovery broadcast");
+            return None;
+        }
+    };
+
+    let info = match ServiceInfo::new(
+        service_type,
+        &instance_name,
+        &host_name,
+        &ip,
+        service_port,
+        props.as_slice(),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(error = %error, "mDNS service registration payload invalid");
+            return None;
+        }
+    };
+
+    if let Err(error) = daemon.register(info) {
+        tracing::warn!(error = %error, "mDNS register failed; continuing without discovery broadcast");
+        return None;
+    }
+
+    tracing::info!(service = service_type, host = %host_name, ip = %ip, port = service_port, "mDNS discovery broadcast enabled");
+    Some(daemon)
+}
+
+fn local_ipv4_guess() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let _ = socket.connect("8.8.8.8:80");
+    socket.local_addr().ok().map(|addr| addr.ip().to_string())
 }

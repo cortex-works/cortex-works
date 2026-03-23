@@ -55,6 +55,7 @@ enigo         = "0.2"
 
 # ── Reverse WebSocket tunnel ───────────────────────────────────────────────
 tokio-tungstenite = { workspace = true }
+mdns-sd          = "0.11"
 
 # ── Observability ─────────────────────────────────────────────────────────
 tracing            = { workspace = true }

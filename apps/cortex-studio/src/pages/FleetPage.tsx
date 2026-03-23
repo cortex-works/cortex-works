@@ -61,6 +61,17 @@ interface ArtifactEntry {
   download_url: string;
 }
 
+interface DiscoveredFleetNode {
+  instance_name: string;
+  hostname: string;
+  ip_address: string;
+  port: number;
+  os?: string | null;
+  arch?: string | null;
+  version?: string | null;
+  username?: string | null;
+}
+
 // Helpers
 function osIcon(os: string): string {
   switch (os.toLowerCase()) {
@@ -515,6 +526,9 @@ export default function FleetPage () {
   const [editingProfile, setEditingProfile] = useState<FleetProfile | null>(null);
   const [deployState, setDeployState] = useState<Record<number, string>>({});
   const [killInProgress, setKillInProgress] = useState<Record<number, boolean>>({});
+  const [discovering, setDiscovering] = useState(false);
+  const [discovered, setDiscovered] = useState<DiscoveredFleetNode[]>([]);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
 
   const clusterStore = useClusterStore(null);
 
@@ -540,22 +554,67 @@ export default function FleetPage () {
     }
   };
 
+  const fetchDiscoveredNodes = async () => {
+    setDiscovering(true);
+    try {
+      const rows = await invoke<DiscoveredFleetNode[]>("discover_fleet_nodes", { timeoutMs: 1600 });
+      setDiscovered(rows);
+      setDiscoverError(null);
+    } catch (err) {
+      setDiscoverError(String(err));
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     fetchData();
     fetchArtifacts();
+    fetchDiscoveredNodes();
     clusterStore.fetchProfiles().catch(() => {});
     const id = setInterval(() => {
       if (active) {
         fetchData();
         fetchArtifacts();
+        fetchDiscoveredNodes();
       }
-    }, 5000);
+    }, 12000);
     return () => {
       active = false;
       clearInterval(id);
     };
   }, []);
+
+  const handleAddDiscovered = async (node: DiscoveredFleetNode) => {
+    const rawOs = (node.os || "linux").toLowerCase();
+    const osType: "windows" | "linux" | "macos" = rawOs.includes("win")
+      ? "windows"
+      : rawOs.includes("darwin") || rawOs.includes("mac")
+      ? "macos"
+      : "linux";
+    const defaultWorkspacePath = osType === "windows"
+      ? "C:\\Users\\Public\\cortex-workspace"
+      : "~/cortex-workspace";
+
+    const nodeName = (node.hostname || node.instance_name || node.ip_address)
+      .replace(/\.local$/i, "")
+      .trim();
+
+    const payload: FleetProfileCreate = {
+      node_name: nodeName || `node-${node.ip_address.replace(/\./g, "-")}`,
+      ip_address: node.ip_address,
+      os_type: osType,
+      username: node.username?.trim() || (osType === "windows" ? "Administrator" : "root"),
+      auth_method: "ssh_key",
+      auth_secret: "~/.ssh/id_ed25519",
+      default_workspace_path: defaultWorkspacePath,
+      env_vars: undefined,
+    };
+
+    await clusterStore.createProfile(payload);
+    await clusterStore.fetchProfiles();
+  };
 
   const handleSaveProfile = async (payload: Partial<FleetProfileCreate>, id?: number) => {
     try {
@@ -760,6 +819,72 @@ export default function FleetPage () {
           </button>
         </div>
       </div>
+
+      {/* Phase 103: LAN auto-discovery via mDNS */}
+      <section>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-[13px] font-semibold text-zinc-300">
+            Discovered Nodes (mDNS)
+            <span className="ml-2 text-[11px] text-zinc-600 font-normal">({discovered.length})</span>
+          </h2>
+          <button
+            onClick={fetchDiscoveredNodes}
+            disabled={discovering}
+            className="px-2.5 py-1 rounded border border-border text-zinc-400 text-[11px] hover:bg-surface-3 transition-colors disabled:opacity-50"
+          >
+            {discovering ? "Scanning…" : "Scan LAN"}
+          </button>
+        </div>
+
+        {discoverError ? (
+          <div className="px-4 py-3 rounded-lg border border-red-500/25 bg-red-500/10 text-red-300 text-[12px]">
+            {discoverError}
+          </div>
+        ) : discovered.length === 0 ? (
+          <div className="px-4 py-3 rounded-lg border border-dashed border-zinc-800 bg-surface-2 text-zinc-600 text-[12px]">
+            No `_cortex-remote._tcp.local` services found on this network.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border overflow-hidden">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-surface-3">
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Host</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">IP</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">OS/Arch</th>
+                  <th className="px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Version</th>
+                  <th className="px-4 py-2 text-right text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {discovered.map((node, index) => {
+                  const exists = clusterStore.profiles.some((p) => p.ip_address === node.ip_address);
+                  return (
+                    <tr key={`${node.ip_address}-${node.instance_name}`} className={index % 2 === 0 ? "bg-surface-2 text-[12px]" : "bg-surface-1 text-[12px]"}>
+                      <td className="px-4 py-2.5 text-zinc-200 font-medium">{node.hostname.replace(/\.local$/i, "")}</td>
+                      <td className="px-4 py-2.5 text-zinc-400 font-mono text-[11px]">{node.ip_address}</td>
+                      <td className="px-4 py-2.5 text-zinc-400 font-mono text-[11px]">{node.os || "unknown"} / {node.arch || "?"}</td>
+                      <td className="px-4 py-2.5 text-zinc-500 font-mono text-[11px]">{node.version || "-"}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        {exists ? (
+                          <span className="text-[11px] text-emerald-400">Already in Fleet Vault</span>
+                        ) : (
+                          <button
+                            onClick={() => handleAddDiscovered(node)}
+                            className="px-2.5 py-1 rounded border border-accent/30 text-accent text-[11px] hover:bg-accent/10 transition-colors"
+                          >
+                            Add to Fleet Vault
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Offline Machine Profiles Section */}
       <section>

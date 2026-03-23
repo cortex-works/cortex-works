@@ -20,10 +20,12 @@ use std::{
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
 use cortex_sync::schema::SourceIde;
+use mdns_sd::{ServiceDaemon, ServiceEvent};
 use rusqlite::{Connection, OpenFlags, params};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt;
@@ -95,6 +97,18 @@ pub struct ChronosCheckpointPayload {
     pub file_path: String,
     pub symbol_name: String,
     pub created_at: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct DiscoveredFleetNodePayload {
+    pub instance_name: String,
+    pub hostname: String,
+    pub ip_address: String,
+    pub port: u16,
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub version: Option<String>,
+    pub username: Option<String>,
 }
 
 const CORTEX_SYNC_API_BASE: &str = "http://127.0.0.1:47474";
@@ -721,7 +735,8 @@ fn multilingual_agent_rule_defaults() -> [(&'static str, &'static str); 3] {
 // Tauri commands
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Read memory entries from ~/.cortexast/global_memory.jsonl.
+/// Read memory entries from the resolved Cortex Sync journal path
+/// (primary config path with legacy fallback).
 ///
 /// - `since`: RFC 3339 timestamp — only returns entries **strictly after** this
 ///   time. Used by the frontend for incremental polls so it never re-fetches
@@ -2330,6 +2345,69 @@ fn get_fleet_network_map() -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Failed to parse fleet response: {e}"))
 }
 
+/// Phase 103: Discover Fleet nodes via mDNS (_cortex-remote._tcp.local).
+#[tauri::command]
+fn discover_fleet_nodes(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredFleetNodePayload>, String> {
+    const SERVICE_TYPE: &str = "_cortex-remote._tcp.local.";
+
+    let daemon = ServiceDaemon::new()
+        .map_err(|e| format!("mDNS daemon init failed: {e}"))?;
+    let receiver = daemon
+        .browse(SERVICE_TYPE)
+        .map_err(|e| format!("mDNS browse failed: {e}"))?;
+
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(1800).clamp(400, 8000));
+    let start = Instant::now();
+    let mut discovered: HashMap<String, DiscoveredFleetNodePayload> = HashMap::new();
+
+    while start.elapsed() < timeout {
+        let remain = timeout.saturating_sub(start.elapsed());
+        let poll = remain.min(Duration::from_millis(250));
+        match receiver.recv_timeout(poll) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                let hostname = info.get_hostname().trim_end_matches('.').to_string();
+                let instance_name = info.get_fullname().to_string();
+                let os = info.get_property_val_str("os").map(|s| s.to_string());
+                let arch = info.get_property_val_str("arch").map(|s| s.to_string());
+                let version = info.get_property_val_str("version").map(|s| s.to_string());
+                let username = info.get_property_val_str("user").map(|s| s.to_string());
+
+                for addr in info.get_addresses() {
+                    if addr.is_ipv4() {
+                        let ip = addr.to_string();
+                        discovered.insert(
+                            ip.clone(),
+                            DiscoveredFleetNodePayload {
+                                instance_name: instance_name.clone(),
+                                hostname: hostname.clone(),
+                                ip_address: ip,
+                                port: info.get_port(),
+                                os: os.clone(),
+                                arch: arch.clone(),
+                                version: version.clone(),
+                                username: username.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(ServiceEvent::SearchStopped(_)) => break,
+            Ok(_) => {}
+            Err(_) => {
+                // Timeout and transient receiver states are normal during
+                // browse windows; keep polling until deadline.
+            }
+        }
+    }
+
+    let _ = daemon.stop_browse(SERVICE_TYPE);
+    let _ = daemon.shutdown();
+
+    let mut rows: Vec<DiscoveredFleetNodePayload> = discovered.into_values().collect();
+    rows.sort_by(|a, b| a.hostname.cmp(&b.hostname).then(a.ip_address.cmp(&b.ip_address)));
+    Ok(rows)
+}
+
 /// Phase 101: Fetch the last N log lines from a Fleet Vault node.
 ///
 /// Calls `POST http://127.0.0.1:47476/fleet/get-logs` with `{ node_name, lines }`.
@@ -2443,6 +2521,7 @@ fn main() {
             install_dependencies,
             reset_adapter_states,
             get_fleet_network_map,
+            discover_fleet_nodes,
             get_artifacts,
             trigger_ota_update,
             trigger_fleet_multi_bootstrap,

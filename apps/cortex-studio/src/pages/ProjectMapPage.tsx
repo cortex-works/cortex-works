@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 
 const API_BASE = "http://127.0.0.1:47474";
 
@@ -60,6 +60,16 @@ function shortPath(path: string): string {
   return `.../${parts.slice(-3).join("/")}`;
 }
 
+function moduleKey(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length === 0) return path;
+  if (parts[0].includes(":")) {
+    // Windows drive path, e.g. C:/repo/app
+    return parts.slice(0, Math.min(3, parts.length)).join("/");
+  }
+  return parts.slice(0, Math.min(2, parts.length)).join("/");
+}
+
 function computeLayout(nodes: GraphNode[], width: number, height: number): PositionedNode[] {
   if (nodes.length === 0) return [];
 
@@ -99,7 +109,9 @@ export default function ProjectMapPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [filter, setFilter] = useState<"all" | "pinned" | "auto">("all");
+  const [viewMode, setViewMode] = useState<"module" | "full">("module");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -125,26 +137,53 @@ export default function ProjectMapPage() {
     return () => controller.abort();
   }, [refreshKey]);
 
-  const filteredNodes = useMemo(() => {
+  const viewNodes = useMemo(() => {
     const nodes = graph?.nodes ?? [];
+    if (viewMode === "full") return nodes;
+
+    const map = new Map<string, GraphNode>();
+    for (const node of nodes) {
+      const key = moduleKey(node.path);
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          id: `module:${key}`,
+          name: key.split("/").filter(Boolean).slice(-1)[0] || key,
+          path: key,
+          is_manual: node.is_manual,
+          last_scanned_at: node.last_scanned_at,
+          group: node.is_manual ? "pinned" : "auto",
+          radius: 19,
+        });
+      } else {
+        existing.is_manual = existing.is_manual || node.is_manual;
+        existing.group = existing.is_manual ? "pinned" : "auto";
+      }
+    }
+    return [...map.values()];
+  }, [graph, viewMode]);
+
+  const filteredNodes = useMemo(() => {
+    const nodes = viewNodes;
     return nodes.filter((node) => {
       const matchesFilter =
         filter === "all" || (filter === "pinned" ? node.is_manual : !node.is_manual);
       if (!matchesFilter) return false;
-      if (!query.trim()) return true;
-      const q = query.toLowerCase();
+      if (!deferredQuery.trim()) return true;
+      const q = deferredQuery.toLowerCase();
       return node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q);
     });
-  }, [graph, filter, query]);
+  }, [viewNodes, filter, deferredQuery]);
 
   const filteredNodeSet = useMemo(() => new Set(filteredNodes.map((node) => node.id)), [filteredNodes]);
 
   const filteredEdges = useMemo(() => {
+    if (viewMode === "module") return [] as GraphEdge[];
     const edges = graph?.edges ?? [];
     return edges.filter(
       (edge) => filteredNodeSet.has(edge.source) && filteredNodeSet.has(edge.target)
-    );
-  }, [graph, filteredNodeSet]);
+    ).slice(0, 1800);
+  }, [graph, filteredNodeSet, viewMode]);
 
   const positioned = useMemo(
     () => computeLayout(filteredNodes, 940, 540),
@@ -180,6 +219,22 @@ export default function ProjectMapPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="flex items-center border border-border rounded-lg overflow-hidden">
+            {(["module", "full"] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => setViewMode(mode)}
+                className={[
+                  "px-2.5 py-1.5 text-[11px] font-medium capitalize transition",
+                  viewMode === mode
+                    ? "bg-accent/20 text-accent"
+                    : "text-zinc-500 hover:text-zinc-300 hover:bg-surface-3",
+                ].join(" ")}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
           {!loading && graph && (
             <>
               <div className="px-2.5 py-1.5 rounded-lg bg-accent/10 border border-accent/20 text-[12px] text-accent">
