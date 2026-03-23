@@ -124,6 +124,8 @@ pub fn fleet_handler(
         // Phase 35: Scheduler Fix & Fleet Orchestrator
         "cortex_fleet_cancel_schedule" => cancel_schedule(args),
         "cortex_fleet_run_pipeline" => run_pipeline(args),
+        // Phase 101: Observability
+        "cortex_fleet_get_logs" => fleet_get_logs(args),
         _ => Err(format!("unknown fleet tool: {name}")),
     }
 }
@@ -909,6 +911,86 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
+// ── cortex_fleet_get_logs (Phase 101) ────────────────────────────────────────
+
+/// Tail the last N lines of the cortex-remote log on a Fleet Vault node over SSH.
+pub(crate) fn fleet_get_logs_direct(args: &Value) -> Result<String, String> {
+    fleet_get_logs(args)
+}
+
+fn fleet_get_logs(args: &Value) -> Result<String, String> {
+    let node_name = args["node_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("'node_name' is required")?
+        .trim();
+
+    let lines: usize = args["lines"]
+        .as_u64()
+        .map(|n| (n.min(1000) as usize).max(1))
+        .unwrap_or(100);
+
+    let profile = cortex_sync::db_util::get_fleet_profile_by_name(node_name)
+        .map_err(|e| format!("failed to query Fleet Vault: {e}"))?
+        .ok_or_else(|| format!("fleet profile '{}' not found", node_name))?;
+
+    let os_type = normalize_os_type(&profile.os_type);
+    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+
+    // Build OS-appropriate tail command
+    let log_path: String;
+    let remote_cmd: String;
+    if os_type == "windows" {
+        log_path = r"$env:USERPROFILE\.cortex\logs\cortex-remote.log".to_string();
+        remote_cmd = format!(
+            "powershell -NoProfile -NonInteractive -Command \
+            \"Get-Content '{log_path}' -Tail {lines} -ErrorAction SilentlyContinue 2>&1\"",
+            log_path = log_path,
+            lines = lines
+        );
+    } else {
+        // Linux / macOS
+        log_path = "~/.cortex/logs/cortex-remote.log".to_string();
+        remote_cmd = format!(
+            "tail -n {lines} {log_path} 2>/dev/null || echo '[LOG_NOT_FOUND]'",
+            lines = lines,
+            log_path = log_path
+        );
+    }
+
+    let (ok, stdout, stderr) = execute_ssh_wakeup(
+        &profile.username,
+        &profile.ip_address,
+        &profile.auth_method,
+        &auth_secret_plain,
+        &remote_cmd,
+    )?;
+
+    let redacted_stdout = redact_sensitive(&stdout, &[auth_secret_plain.clone()]);
+    let redacted_stderr = redact_sensitive(&stderr, &[auth_secret_plain.clone()]);
+
+    let log_lines: Vec<&str> = redacted_stdout.lines().collect();
+    let line_count = log_lines.len();
+
+    if !ok && line_count == 0 {
+        return Err(format!(
+            "SSH log fetch failed for node='{}': {}",
+            node_name,
+            if redacted_stderr.is_empty() { "no output" } else { &redacted_stderr }
+        ));
+    }
+
+    serde_json::to_string_pretty(&json!({
+        "node_name": node_name,
+        "log_path": log_path,
+        "lines_requested": lines,
+        "line_count": line_count,
+        "log_content": redacted_stdout,
+    }))
+    .map_err(|e| e.to_string())
+}
+
 pub(crate) fn fleet_bootstrap_direct(node_name: &str) -> Result<String, String> {
     fleet_bootstrap(&json!({ "node_name": node_name }))
 }
@@ -1626,6 +1708,10 @@ fn fleet_network_map() -> Result<String, String> {
                     "vram_total_bytes": entry.telemetry.vram_total_bytes,
                     "vram_used_bytes": entry.telemetry.vram_used_bytes,
                     "vram_pressure": vram_pressure,
+                    "memory_total_bytes": entry.telemetry.memory_total_bytes,
+                    "memory_available_bytes": entry.telemetry.memory_available_bytes,
+                    "service_status": entry.telemetry.service_status,
+                    "agent_version": entry.telemetry.agent_version,
                 }
             })
         })
@@ -3143,6 +3229,36 @@ cortex_fleet_list_schedules. Use cortex_fleet_list_schedules to find the job_id.
             handler: ToolHandler::Sync(fleet_handler),
             is_rules_reader: false,
             is_mutation: true,
+        },
+        // ── Phase 101: cortex_fleet_get_logs ────────────────────────────────
+        CortexTool {
+            name: "cortex_fleet_get_logs".to_string(),
+            schema: json!({
+                "name": "cortex_fleet_get_logs",
+                "description": "Retrieve the last N lines of the cortex-remote agent log from a Fleet Vault node over SSH. \
+Useful for diagnosing agent crashes, connection failures, or deployment issues. \
+Automatically selects the correct log path for Linux/macOS (~/.cortex/logs/cortex-remote.log) and Windows.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node_name": {
+                            "type": "string",
+                            "description": "Fleet profile name of the target node."
+                        },
+                        "lines": {
+                            "type": "integer",
+                            "description": "Number of log lines to fetch (default: 100, max: 1000).",
+                            "default": 100,
+                            "minimum": 1,
+                            "maximum": 1000
+                        }
+                    },
+                    "required": ["node_name"]
+                }
+            }),
+            handler: ToolHandler::Sync(fleet_handler),
+            is_rules_reader: false,
+            is_mutation: false,
         },
     ]
 }

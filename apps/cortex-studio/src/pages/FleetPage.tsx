@@ -12,6 +12,9 @@ interface NodeTelemetry {
   vram_used_bytes?:      number | null;
   vram_total_bytes?:     number | null;
   vram_pressure?:        number | null;
+  // Phase 101: observability fields pushed by every heartbeat
+  service_status?:       string | null;  // "active" | "inactive" | "failed" | "unknown"
+  agent_version?:        string | null;  // semver, e.g. "1.0.0-rc.1"
 }
 
 interface FleetNode {
@@ -110,6 +113,9 @@ function TelemetryBar({
 
 // Sub-components
 function NodeCard({ node }: { node: FleetNode }) {
+  const [showLogs, setShowLogs] = useState(false);
+  const [bootstrapping, setBootstrapping] = useState(false);
+
   const t = node.telemetry;
   const cpuPct = t?.cpu_usage_percent ?? null;
   const memPct =
@@ -123,32 +129,103 @@ function NodeCard({ node }: { node: FleetNode }) {
       ? (t.vram_used_bytes / t.vram_total_bytes) * 100
       : null;
 
-  return (
-    <div className="flex flex-col gap-2 p-4 rounded-xl border border-border bg-surface-2 hover:bg-surface-3 transition-colors duration-150">
-      <div className="flex items-start gap-3">
-        <span className="text-2xl leading-none mt-0.5 select-none">{osIcon(node.os)}</span>
-        <div className="flex flex-col gap-1 min-w-0 flex-1">
-          <p className="text-[12px] font-semibold text-zinc-100 truncate">{node.hostname}</p>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
-              {node.os}
-            </span>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
-              {node.arch}
-            </span>
-          </div>
-        </div>
-        <span className="mt-1 w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(52,211,153,0.6)] flex-shrink-0" />
-      </div>
+  // Phase 101: service status badge config
+  const serviceStatus = t?.service_status ?? null;
+  const serviceBadge = (() => {
+    switch (serviceStatus) {
+      case "active":   return { dot: "bg-emerald-500", text: "text-emerald-400", label: "service active" };
+      case "inactive": return { dot: "bg-yellow-400", text: "text-yellow-400", label: "service inactive" };
+      case "failed":   return { dot: "bg-red-500 animate-pulse", text: "text-red-400", label: "service failed" };
+      default:         return null;
+    }
+  })();
 
-      {(cpuPct != null || memPct != null || vramPct != null) && (
-        <div className="flex flex-col gap-1 mt-0.5">
-          {cpuPct  != null && <TelemetryBar label="CPU" pct={cpuPct}  colorClass="bg-blue-400" />}
-          {memPct  != null && <TelemetryBar label="MEM" pct={memPct}  colorClass="bg-violet-400" />}
-          {vramPct != null && <TelemetryBar label="GPU" pct={vramPct} colorClass="bg-amber-400" />}
+  // Phase 101: version mismatch detection
+  const agentVersion = t?.agent_version ?? null;
+  const versionMismatch = agentVersion != null && agentVersion !== APP_VERSION;
+
+  const handleRebootstrap = async () => {
+    setBootstrapping(true);
+    try {
+      await invoke("trigger_fleet_bootstrap", { nodeName: node.hostname });
+    } finally {
+      setBootstrapping(false);
+    }
+  };
+
+  return (
+    <>
+      {showLogs && <LogViewerModal nodeName={node.hostname} onClose={() => setShowLogs(false)} />}
+      <div className="flex flex-col gap-2 p-4 rounded-xl border border-border bg-surface-2 hover:bg-surface-3 transition-colors duration-150">
+        <div className="flex items-start gap-3">
+          <span className="text-2xl leading-none mt-0.5 select-none">{osIcon(node.os)}</span>
+          <div className="flex flex-col gap-1 min-w-0 flex-1">
+            <p className="text-[12px] font-semibold text-zinc-100 truncate">{node.hostname}</p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
+                {node.os}
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
+                {node.arch}
+              </span>
+              {/* Phase 101: service health */}
+              {serviceBadge && (
+                <span className={`inline-flex items-center gap-1 text-[10px] font-mono ${serviceBadge.text}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${serviceBadge.dot}`} />
+                  {serviceBadge.label}
+                </span>
+              )}
+              {/* Phase 101: agent version */}
+              {agentVersion && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-500 border border-zinc-700 font-mono">
+                  v{agentVersion}
+                </span>
+              )}
+            </div>
+          </div>
+          <span className="mt-1 w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(52,211,153,0.6)] flex-shrink-0" />
         </div>
-      )}
-    </div>
+
+        {/* Phase 101: version mismatch warning */}
+        {versionMismatch && (
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-orange-500/10 border border-orange-500/25">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-orange-400 text-[11px]">⚠</span>
+              <span className="text-[11px] text-orange-300 font-medium truncate">
+                Update Required — agent v{agentVersion} ≠ hub v{APP_VERSION}
+              </span>
+            </div>
+            <button
+              onClick={handleRebootstrap}
+              disabled={bootstrapping}
+              className="flex-shrink-0 text-[10px] px-2 py-0.5 rounded bg-orange-500/20 hover:bg-orange-500/35 border border-orange-500/40 text-orange-300 font-semibold transition-colors disabled:opacity-50"
+            >
+              {bootstrapping ? "…" : "Re-deploy"}
+            </button>
+          </div>
+        )}
+
+        {(cpuPct != null || memPct != null || vramPct != null) && (
+          <div className="flex flex-col gap-1 mt-0.5">
+            {cpuPct  != null && <TelemetryBar label="CPU" pct={cpuPct}  colorClass="bg-blue-400" />}
+            {memPct  != null && <TelemetryBar label="MEM" pct={memPct}  colorClass="bg-violet-400" />}
+            {vramPct != null && <TelemetryBar label="GPU" pct={vramPct} colorClass="bg-amber-400" />}
+          </div>
+        )}
+
+        {/* Phase 101: View Logs button */}
+        <button
+          onClick={() => setShowLogs(true)}
+          className="mt-0.5 self-start flex items-center gap-1 text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors"
+          title="View agent log"
+        >
+          <svg className="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 4h12M2 8h8M2 12h5" />
+          </svg>
+          View Logs
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -233,8 +310,97 @@ function ArtifactRow({ artifact, index }: { artifact: ArtifactEntry; index: numb
   );
 }
 
+// Phase 101: local app version used for remote agent version comparison
+const APP_VERSION = "1.0.0-rc.1";
+
 // OTA Dialog
 const DEFAULT_OTA_TEMPLATE = "https://github.com/your-org/cortex-remote/releases/latest/download/cortex-remote-{os}-{arch}.tar.gz";
+
+// Phase 101: Log viewer modal — shows last N lines of cortex-remote.log for a node
+function LogViewerModal({
+  nodeName,
+  onClose,
+}: {
+  nodeName: string;
+  onClose: () => void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [logContent, setLogContent] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [lineCount, setLineCount] = useState<number>(0);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const result = await invoke<{
+          log_content: string;
+          line_count: number;
+          log_path: string;
+        }>("get_fleet_node_logs", { nodeName, lines: 100 });
+        setLogContent(result.log_content);
+        setLineCount(result.line_count);
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [nodeName]);
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="bg-surface-1 border border-border rounded-2xl p-5 w-[700px] max-w-[95vw] max-h-[80vh] flex flex-col gap-3 shadow-2xl">
+        <div className="flex items-start justify-between gap-3 flex-shrink-0">
+          <div>
+            <h3 className="text-[14px] font-semibold text-zinc-100 font-mono">{nodeName} — agent log</h3>
+            {!loading && !error && (
+              <p className="text-[11px] text-zinc-500 mt-0.5">{lineCount} lines · ~/.cortex/logs/cortex-remote.log</p>
+            )}
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1 rounded text-zinc-600 hover:text-zinc-300 hover:bg-surface-3 transition-colors flex-shrink-0"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 3l10 10M13 3L3 13" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-auto min-h-0">
+          {loading && (
+            <div className="flex items-center justify-center h-32 gap-2 text-zinc-500">
+              <span className="w-4 h-4 rounded-full border-2 border-zinc-500 border-t-transparent animate-spin" />
+              <span className="text-[12px]">Fetching log…</span>
+            </div>
+          )}
+          {error && (
+            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30">
+              <p className="text-[12px] text-red-400 font-mono break-all">{error}</p>
+            </div>
+          )}
+          {!loading && !error && (
+            <pre className="text-[11px] font-mono text-zinc-300 bg-zinc-950 border border-zinc-800 rounded-lg p-3 whitespace-pre-wrap break-all leading-relaxed overflow-auto max-h-[calc(80vh-130px)]">
+              {logContent || "(empty log)"}
+            </pre>
+          )}
+        </div>
+
+        <div className="flex justify-end flex-shrink-0">
+          <button
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-lg border border-border text-zinc-400 text-[12px] font-medium hover:bg-surface-3 transition-colors"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function OtaDialog({ onClose }: { onClose: () => void }) {
   const [template, setTemplate] = useState(DEFAULT_OTA_TEMPLATE);

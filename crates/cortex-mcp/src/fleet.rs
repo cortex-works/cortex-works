@@ -100,6 +100,13 @@ pub struct NodeTelemetry {
     pub memory_total_bytes: Option<u64>,
     #[serde(default)]
     pub memory_available_bytes: Option<u64>,
+    /// Phase 101: Current cortex-remote service health reported by the node.
+    /// Possible values: "active", "inactive", "failed", "unknown".
+    #[serde(default)]
+    pub service_status: Option<String>,
+    /// Phase 101: cortex-remote semver string reported by the node agent.
+    #[serde(default)]
+    pub agent_version: Option<String>,
 }
 
 impl NodeTelemetry {
@@ -482,6 +489,14 @@ struct FleetBatchBootstrapRequest {
     node_names: Vec<String>,
 }
 
+/// Phase 101: request body for `POST /fleet/get-logs`.
+#[derive(serde::Deserialize)]
+struct FleetGetLogsRequest {
+    node_name: String,
+    #[serde(default)]
+    lines: Option<u64>,
+}
+
 #[derive(serde::Deserialize)]
 struct FleetVerifyRequest {
     #[serde(default)]
@@ -517,6 +532,46 @@ fn classify_ssh_failure(stderr: &str) -> (&'static str, &'static str) {
         "ssh_failed",
         "SSH probe failed before workspace path validation completed.",
     )
+}
+
+/// Phase 101: `POST /fleet/get-logs`
+///
+/// Tails the cortex-remote log on a Fleet Vault node over SSH and returns the
+/// last N lines. Read-only; does not modify any remote state.
+async fn fleet_get_logs_rest_handler(
+    Json(body): Json<FleetGetLogsRequest>,
+) -> impl IntoResponse {
+    if body.node_name.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "'node_name' must not be empty").into_response();
+    }
+
+    let node_name = body.node_name.trim().to_string();
+    let args = serde_json::json!({
+        "node_name": node_name,
+        "lines": body.lines.unwrap_or(100),
+    });
+
+    match tokio::task::spawn_blocking(move || {
+        crate::tools::fleet::fleet_get_logs_direct(&args)
+    })
+    .await
+    {
+        Ok(Ok(value)) => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&value).unwrap_or(serde_json::json!({ "raw": value }));
+            Json(parsed).into_response()
+        }
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn fleet_verify_rest_handler(
@@ -971,6 +1026,7 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/verify", post(fleet_verify_rest_handler))
         .route("/fleet/execute", post(fleet_execute_rest_handler))
         .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))
+        .route("/fleet/get-logs", post(fleet_get_logs_rest_handler))
         .nest_service("/artifacts", ServeDir::new(artifacts_dir.clone()))
         .with_state(state);
 
@@ -1032,6 +1088,8 @@ async fn network_map_handler() -> impl IntoResponse {
                     "vram_pressure": vram_pressure,
                     "memory_total_bytes": e.telemetry.memory_total_bytes,
                     "memory_available_bytes": e.telemetry.memory_available_bytes,
+                    "service_status": e.telemetry.service_status,
+                    "agent_version": e.telemetry.agent_version,
                 },
             })
         })

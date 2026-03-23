@@ -2330,6 +2330,35 @@ fn get_fleet_network_map() -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Failed to parse fleet response: {e}"))
 }
 
+/// Phase 101: Fetch the last N log lines from a Fleet Vault node.
+///
+/// Calls `POST http://127.0.0.1:47476/fleet/get-logs` with `{ node_name, lines }`.
+#[tauri::command]
+fn get_fleet_node_logs(
+    node_name: String,
+    lines: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    const LOGS_URL: &str = "http://127.0.0.1:47476/fleet/get-logs";
+
+    ureq::post(LOGS_URL)
+        .set("Content-Type", "application/json")
+        .send_json(serde_json::json!({
+            "node_name": node_name,
+            "lines": lines.unwrap_or(100),
+        }))
+        .map_err(|e| match e {
+            ureq::Error::Transport(t) => {
+                format!("Fleet server unavailable (is cortex-mcp running?): {t}")
+            }
+            ureq::Error::Status(code, response) => {
+                let body = response.into_string().unwrap_or_default();
+                format!("get-logs failed ({code}): {body}")
+            }
+        })?
+        .into_json::<serde_json::Value>()
+        .map_err(|e| format!("Failed to parse get-logs response: {e}"))
+}
+
 /// Force-kill all tracked long-running jobs in cortex-mcp.
 ///
 /// Calls `cortex-mcp job kill-all` and returns command stdout/stderr for UI feedback.
@@ -2418,6 +2447,7 @@ fn main() {
             trigger_ota_update,
             trigger_fleet_multi_bootstrap,
             trigger_fleet_bootstrap,
+            get_fleet_node_logs,
             force_kill_all_jobs,
         ])
         // ── Setup: tray icon + embedded daemon ──────────────────────────────

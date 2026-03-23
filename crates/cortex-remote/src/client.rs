@@ -329,6 +329,7 @@ fn looks_unreachable_text(text: &str) -> bool {
 
 fn telemetry_notification(system: &mut System) -> serde_json::Value {
     system.refresh_cpu_usage();
+    system.refresh_memory();
 
     let cpu_usage_percent = {
         let usage = system.global_cpu_usage();
@@ -337,6 +338,15 @@ fn telemetry_notification(system: &mut System) -> serde_json::Value {
         } else {
             None
         }
+    };
+
+    let memory_total_bytes = {
+        let v = system.total_memory();
+        if v > 0 { Some(v) } else { None }
+    };
+    let memory_available_bytes = {
+        let v = system.available_memory();
+        if v > 0 { Some(v) } else { None }
     };
 
     let (vram_total_bytes, vram_used_bytes) = read_vram_bytes();
@@ -358,6 +368,10 @@ fn telemetry_notification(system: &mut System) -> serde_json::Value {
             "low_priority": low_priority,
             "vram_total_bytes": vram_total_bytes,
             "vram_used_bytes": vram_used_bytes,
+            "memory_total_bytes": memory_total_bytes,
+            "memory_available_bytes": memory_available_bytes,
+            "service_status": get_service_status(),
+            "agent_version": env!("CARGO_PKG_VERSION"),
         }
     })
 }
@@ -368,6 +382,78 @@ fn unix_ms_now() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
+}
+
+/// Phase 101: Query the native service manager to determine whether
+/// cortex-remote is registered as a persistent background service and,
+/// if so, whether it is currently running.
+///
+/// Returns one of: "active", "inactive", "failed", "unknown".
+fn get_service_status() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        // systemd --user unit installed by cortex_fleet_install_service
+        let ok = Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", "cortex-remote.service"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return "active";
+        }
+        // Distinguish "service not installed" from an explicit failure state
+        let output = Command::new("systemctl")
+            .args(["--user", "is-active", "cortex-remote.service"])
+            .output();
+        if let Ok(out) = output {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            match s.as_str() {
+                "failed" => return "failed",
+                "inactive" => return "inactive",
+                _ => {}
+            }
+        }
+        return "unknown";
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("launchctl")
+            .args(["list", "com.cortex.remote"])
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                // "PID" present => running
+                let text = String::from_utf8_lossy(&out.stdout);
+                return if text.contains("\"PID\"") { "active" } else { "inactive" };
+            }
+        }
+        return "unknown";
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-Service CortexRemoteAgent -ErrorAction SilentlyContinue).Status",
+            ])
+            .output();
+        if let Ok(out) = output {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+            match s.as_str() {
+                "running" => return "active",
+                "stopped" => return "inactive",
+                _ => {}
+            }
+        }
+        return "unknown";
+    }
+
+    #[allow(unreachable_code)]
+    "unknown"
 }
 
 fn read_vram_bytes() -> (Option<u64>, Option<u64>) {
