@@ -1,7 +1,8 @@
 use serde::Serialize;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FleetBinaryAsset {
@@ -47,12 +48,19 @@ pub fn resolve_binary_for_os(os_type: &str) -> Result<FleetBinaryAsset, String> 
         return Ok(asset);
     }
 
-    Err(format!(
-        "no local cortex-remote binary found for os_type='{}'. searched_dirs=[{}], expected_filenames=[{}]",
-        normalize_os_type(os_type),
-        lookup.searched_dirs.join(", "),
-        lookup.expected_filenames.join(", ")
-    ))
+    match download_latest_binary_for_os(os_type) {
+        Ok(asset) => return Ok(asset),
+        Err(download_error) => {
+            return Err(format!(
+                "no local cortex-remote binary found for os_type='{}'. searched_dirs=[{}], expected_filenames=[{}], download_error={}"
+                ,
+                normalize_os_type(os_type),
+                lookup.searched_dirs.join(", "),
+                lookup.expected_filenames.join(", "),
+                download_error,
+            ));
+        }
+    }
 }
 
 pub fn lookup_binary_for_os(os_type: &str) -> FleetBinaryLookup {
@@ -175,11 +183,120 @@ fn candidate_dirs() -> Vec<PathBuf> {
         }
     }
 
-    if let Some(home) = dirs::home_dir() {
-        push_candidate(&mut out, home.join(".cortex").join("bin"));
-    }
+    push_candidate(&mut out, crate::config::cortex_home_dir().join("bin"));
+    push_candidate(&mut out, crate::config::legacy_cortex_home_dir().join("bin"));
 
     out
+}
+
+fn release_download_base_url() -> String {
+    std::env::var("CORTEX_FLEET_BINARY_RELEASE_BASE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            "https://github.com/DevsHero/cortex-works/releases/latest/download".to_string()
+        })
+}
+
+fn standardized_bin_dir() -> PathBuf {
+    crate::config::cortex_home_dir().join("bin")
+}
+
+fn download_latest_binary_for_os(os_type: &str) -> Result<FleetBinaryAsset, String> {
+    let normalized_os = normalize_os_type(os_type);
+    let expected = expected_filenames(&normalized_os);
+    let base = release_download_base_url();
+    let target_dir = standardized_bin_dir();
+    std::fs::create_dir_all(&target_dir).map_err(|e| {
+        format!(
+            "failed creating fleet binary directory '{}': {e}",
+            target_dir.display()
+        )
+    })?;
+
+    let mut errors = Vec::new();
+    for filename in expected {
+        let url = format!("{}/{}", base.trim_end_matches('/'), filename);
+        let destination = target_dir.join(&filename);
+
+        match download_to_path(&url, &destination) {
+            Ok(()) => {
+                if !binary_matches_os(&destination, &normalized_os) {
+                    let _ = std::fs::remove_file(&destination);
+                    errors.push(format!(
+                        "{} downloaded but magic/header does not match target os '{}'",
+                        url, normalized_os
+                    ));
+                    continue;
+                }
+
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(meta) = std::fs::metadata(&destination) {
+                        let mut perms = meta.permissions();
+                        perms.set_mode(0o755);
+                        let _ = std::fs::set_permissions(&destination, perms);
+                    }
+                }
+
+                let size_bytes = std::fs::metadata(&destination)
+                    .map(|m| m.len())
+                    .unwrap_or_default();
+
+                return Ok(FleetBinaryAsset {
+                    os_type: normalized_os,
+                    filename,
+                    path: destination.display().to_string(),
+                    source_dir: target_dir.display().to_string(),
+                    size_bytes,
+                });
+            }
+            Err(e) => errors.push(format!("{} ({e})", url)),
+        }
+    }
+
+    Err(format!(
+        "failed to download any matching release asset from '{}': {}",
+        base,
+        errors.join("; ")
+    ))
+}
+
+fn download_to_path(url: &str, destination: &PathBuf) -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("http client init failed: {e}"))?;
+
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::USER_AGENT, "cortex-sync/1.0 (+fleet-binary-provider)")
+        .send()
+        .map_err(|e| format!("request failed: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("http status {}", response.status()));
+    }
+
+    let tmp_path = destination.with_extension("download.tmp");
+    let mut file = File::create(&tmp_path)
+        .map_err(|e| format!("create temp file '{}': {e}", tmp_path.display()))?;
+    std::io::copy(&mut response, &mut file)
+        .map_err(|e| format!("writing temp file '{}': {e}", tmp_path.display()))?;
+    file.flush()
+        .map_err(|e| format!("flushing temp file '{}': {e}", tmp_path.display()))?;
+
+    std::fs::rename(&tmp_path, destination).map_err(|e| {
+        format!(
+            "moving '{}' to '{}': {e}",
+            tmp_path.display(),
+            destination.display()
+        )
+    })?;
+
+    Ok(())
 }
 
 #[cfg(test)]
