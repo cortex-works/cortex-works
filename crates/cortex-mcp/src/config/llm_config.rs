@@ -94,7 +94,7 @@ fn read_file() -> Option<LlmConfig> {
             }
         }
     }
-    let global = dirs::home_dir()?.join(".cortex").join("llm_config.json");
+    let global = crate::config::paths::llm_config_path();
     let s = std::fs::read_to_string(&global).ok()?;
     serde_json::from_str::<LlmConfig>(&s).ok()
 }

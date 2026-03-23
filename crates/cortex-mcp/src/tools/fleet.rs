@@ -274,10 +274,7 @@ fn build_remote_start_command(
 /// Returns a per-host SSH ControlMaster socket path under `~/.cortex/ssh-mux/`.
 /// The socket path is deterministic and safe (no spaces, max ~80 chars).
 fn ssh_control_path(username: &str, ip_address: &str) -> String {
-    let base = dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".cortex")
-        .join("ssh-mux");
+    let base = crate::config::paths::ssh_mux_dir();
     // Best-effort: ignore errors — if mkdir fails the socket path is simply
     // unused and SSH falls back to a fresh connection transparently.
     let _ = std::fs::create_dir_all(&base);
@@ -617,10 +614,7 @@ fn default_remote_install_path(os_type: &str, workspace_path: &str) -> String {
 }
 
 fn default_fleet_ssh_key_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".ssh")
-        .join("cortex_fleet_ed25519")
+    crate::config::paths::default_fleet_ssh_private_key()
 }
 
 fn ensure_local_ssh_keypair(explicit_private_key_path: Option<&str>) -> Result<PathBuf, String> {
@@ -845,8 +839,8 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            dirs::home_dir()
-                .and_then(|home| std::fs::read_to_string(home.join(".cortex/fleet_secret")).ok())
+            std::fs::read_to_string(crate::config::paths::fleet_secret_path())
+                .ok()
                 .map(|s| s.trim().to_string())
         })
         .filter(|s| !s.is_empty())
@@ -875,9 +869,9 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         &remote_command,
     )?;
 
-    let master_key_path = dirs::home_dir()
-        .map(|home| home.join(".cortex/master.key").display().to_string())
-        .unwrap_or_else(|| "~/.cortex/master.key".to_string());
+    let master_key_path = crate::config::paths::master_key_path()
+        .display()
+        .to_string();
     let mut secrets_to_redact = vec![auth_secret_plain.clone(), fleet_secret.clone(), master_key_path];
     secrets_to_redact.extend(env_var_pairs.iter().map(|(_, value)| value.clone()));
     let redacted_stdout = redact_sensitive(&stdout, &secrets_to_redact);
@@ -1029,8 +1023,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            dirs::home_dir()
-                .and_then(|home| std::fs::read_to_string(home.join(".cortex/fleet_secret")).ok())
+            std::fs::read_to_string(crate::config::paths::fleet_secret_path())
+                .ok()
                 .map(|s| s.trim().to_string())
         })
         .filter(|s| !s.is_empty())
@@ -1467,8 +1461,8 @@ fn fleet_install_service(args: &Value) -> Result<String, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            dirs::home_dir()
-                .and_then(|home| std::fs::read_to_string(home.join(".cortex/fleet_secret")).ok())
+            std::fs::read_to_string(crate::config::paths::fleet_secret_path())
+                .ok()
                 .map(|s| s.trim().to_string())
         })
         .filter(|s| !s.is_empty())

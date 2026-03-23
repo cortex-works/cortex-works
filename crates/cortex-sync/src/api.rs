@@ -20,9 +20,11 @@
 
 use std::{
     convert::Infallible,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
+        RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -71,6 +73,18 @@ use crate::writer::JournalWriter;
 /// The dashboard HTML, embedded into the binary at compile time.
 /// Serving it as a `&'static str` costs zero heap allocation at runtime.
 static DASHBOARD_HTML: &str = include_str!("../assets/dashboard.html");
+
+#[derive(Clone)]
+struct ProjectGraphCacheEntry {
+    fingerprint: u64,
+    payload: serde_json::Value,
+}
+
+static PROJECT_GRAPH_CACHE: OnceLock<RwLock<Option<ProjectGraphCacheEntry>>> = OnceLock::new();
+
+fn project_graph_cache() -> &'static RwLock<Option<ProjectGraphCacheEntry>> {
+    PROJECT_GRAPH_CACHE.get_or_init(|| RwLock::new(None))
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Dashboard port
@@ -1430,51 +1444,29 @@ fn shared_prefix_depth(a: &str, b: &str) -> usize {
     depth
 }
 
-/// `GET /api/ast/project-graph` — node/edge graph for project map visualization.
-async fn handle_get_project_graph() -> impl IntoResponse {
-    let db = match cortex_db::LanceDb::open_default_sync() {
-        Ok(db) => db,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "error": format!("failed to open project store: {error}"),
-                })),
-            )
-                .into_response();
-        }
-    };
+fn fingerprint_project_map(project_map: &serde_json::Value) -> u64 {
+    let canonical = serde_json::to_string(project_map).unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    canonical.hash(&mut hasher);
+    hasher.finish()
+}
 
-    let project_map = match cortex_db::project_store::list_all(&db) {
-        Ok(value) => value,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "error": format!("failed to load project map: {error}"),
-                })),
-            )
-                .into_response();
+fn empty_project_graph_payload() -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "nodes": [],
+        "edges": [],
+        "stats": {
+            "node_count": 0,
+            "edge_count": 0,
+            "pinned_count": 0,
         }
-    };
+    })
+}
 
+fn build_project_graph_payload(project_map: &serde_json::Value) -> serde_json::Value {
     let Some(projects) = project_map.get("projects").and_then(|value| value.as_array()) else {
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "nodes": [],
-                "edges": [],
-                "stats": {
-                    "node_count": 0,
-                    "edge_count": 0,
-                    "pinned_count": 0,
-                }
-            })),
-        )
-            .into_response();
+        return empty_project_graph_payload();
     };
 
     let mut nodes: Vec<serde_json::Value> = Vec::new();
@@ -1548,20 +1540,64 @@ async fn handle_get_project_graph() -> impl IntoResponse {
         }
     }
 
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "ok": true,
-            "nodes": nodes,
-            "edges": edges,
-            "stats": {
-                "node_count": nodes.len(),
-                "edge_count": edges.len(),
-                "pinned_count": pinned_count,
+    serde_json::json!({
+        "ok": true,
+        "nodes": nodes,
+        "edges": edges,
+        "stats": {
+            "node_count": nodes.len(),
+            "edge_count": edges.len(),
+            "pinned_count": pinned_count,
+        }
+    })
+}
+
+/// `GET /api/ast/project-graph` — node/edge graph for project map visualization.
+async fn handle_get_project_graph() -> impl IntoResponse {
+    let task = tokio::task::spawn_blocking(|| -> Result<serde_json::Value, String> {
+        let db = cortex_db::LanceDb::open_default_sync()
+            .map_err(|error| format!("failed to open project store: {error}"))?;
+        let project_map = cortex_db::project_store::list_all(&db)
+            .map_err(|error| format!("failed to load project map: {error}"))?;
+
+        let fingerprint = fingerprint_project_map(&project_map);
+        if let Ok(guard) = project_graph_cache().read() {
+            if let Some(entry) = &*guard {
+                if entry.fingerprint == fingerprint {
+                    return Ok(entry.payload.clone());
+                }
             }
-        })),
-    )
-        .into_response()
+        }
+
+        let payload = build_project_graph_payload(&project_map);
+        if let Ok(mut guard) = project_graph_cache().write() {
+            *guard = Some(ProjectGraphCacheEntry {
+                fingerprint,
+                payload: payload.clone(),
+            });
+        }
+        Ok(payload)
+    });
+
+    match task.await {
+        Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": error,
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("project graph worker failed: {error}"),
+            })),
+        )
+            .into_response(),
+    }
 }
 
 /// `POST /api/codebases` — Add an absolute path to the tracked list.

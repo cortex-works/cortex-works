@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -76,8 +76,7 @@ pub struct GeminiWatcher {
 
 impl GeminiWatcher {
     pub fn new(tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
-        let home = dirs::home_dir().context("cannot resolve $HOME")?;
-        let storage_root = home.join(".gemini").join("tmp");
+        let storage_root = crate::config::gemini_tmp_dir();
         Ok(Self {
             storage_root,
             tx,

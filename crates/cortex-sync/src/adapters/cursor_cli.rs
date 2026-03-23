@@ -165,8 +165,7 @@ fn compute_hash(intent: &str, decision: &str) -> String {
 
 /// Returns `~/.cursor/chats` — the root of Cursor's per-project chat storage.
 pub fn cursor_chats_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("cannot resolve $HOME")?;
-    Ok(home.join(".cursor").join("chats"))
+    Ok(crate::config::cursor_chats_dir())
 }
 
 /// Compute the MD5 hex digest of `canonical_path` — the directory name that

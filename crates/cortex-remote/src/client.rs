@@ -152,6 +152,10 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
             HeaderName::from_static("x-node-arch"),
             HeaderValue::from_static(std::env::consts::ARCH),
         );
+        hdrs.insert(
+            HeaderName::from_static("x-node-version"),
+            HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+        );
     }
 
     let (mut ws_stream, _response) = tokio_tungstenite::connect_async(req)
@@ -168,6 +172,7 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
     let mut telemetry_tick = tokio::time::interval(TELEMETRY_INTERVAL);
     let mut system = System::new_all();
     let mut last_tool_call_at = std::time::Instant::now();
+    let mut sent_static_telemetry = false;
 
     loop {
         tokio::select! {
@@ -180,7 +185,9 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
                     std::process::exit(0);
                 }
 
-                let notification = telemetry_notification(&mut system);
+                // Phase 102: send static telemetry fields only once per WS
+                // session to reduce recurring heartbeat payload size.
+                let notification = telemetry_notification(&mut system, !sent_static_telemetry);
                 let encoded = serde_json::to_string(&notification)
                     .map_err(|e| {
                         SessionFailure::other(format!(
@@ -191,6 +198,7 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
                 sink.send(Message::Text(encoded.into()))
                     .await
                     .map_err(classify_connect_error)?;
+                sent_static_telemetry = true;
             }
             msg_result = stream.next() => {
                 let Some(msg_result) = msg_result else {
@@ -327,7 +335,7 @@ fn looks_unreachable_text(text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn telemetry_notification(system: &mut System) -> serde_json::Value {
+fn telemetry_notification(system: &mut System, include_static: bool) -> serde_json::Value {
     system.refresh_cpu_usage();
     system.refresh_memory();
 
@@ -340,9 +348,11 @@ fn telemetry_notification(system: &mut System) -> serde_json::Value {
         }
     };
 
-    let memory_total_bytes = {
+    let memory_total_bytes = if include_static {
         let v = system.total_memory();
         if v > 0 { Some(v) } else { None }
+    } else {
+        None
     };
     let memory_available_bytes = {
         let v = system.available_memory();
@@ -371,7 +381,7 @@ fn telemetry_notification(system: &mut System) -> serde_json::Value {
             "memory_total_bytes": memory_total_bytes,
             "memory_available_bytes": memory_available_bytes,
             "service_status": get_service_status(),
-            "agent_version": env!("CARGO_PKG_VERSION"),
+            "agent_version": if include_static { Some(env!("CARGO_PKG_VERSION")) } else { None },
         }
     })
 }
@@ -438,14 +448,14 @@ fn get_service_status() -> &'static str {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "(Get-Service CortexRemoteAgent -ErrorAction SilentlyContinue).Status",
+                "if (Get-Process -Name 'cortex-remote' -ErrorAction SilentlyContinue) { 'active' } else { 'inactive' }",
             ])
             .output();
         if let Ok(out) = output {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
             match s.as_str() {
-                "running" => return "active",
-                "stopped" => return "inactive",
+                "active" => return "active",
+                "inactive" => return "inactive",
                 _ => {}
             }
         }

@@ -8,9 +8,8 @@ pub struct ResolvedLlm {
 }
 
 pub fn resolve_llm_endpoint() -> Option<ResolvedLlm> {
-    if let Some(settings_path) =
-        dirs::home_dir().map(|h| h.join(".cortex").join("inference_settings.json"))
     {
+        let settings_path = crate::config::paths::inference_settings_path();
         if let Ok(raw) = std::fs::read_to_string(&settings_path) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 let base = v["url"]

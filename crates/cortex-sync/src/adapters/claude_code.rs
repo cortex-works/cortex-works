@@ -53,8 +53,7 @@ use crate::schema::SourceIde;
 
 /// Returns `~/.claude/projects` — the root of Claude Code's session storage.
 pub fn claude_projects_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("cannot resolve $HOME")?;
-    Ok(home.join(".claude").join("projects"))
+    Ok(crate::config::claude_projects_dir())
 }
 
 /// Encode a canonical absolute filesystem path into the directory name that
@@ -219,8 +218,7 @@ impl ClaudeWatcher {
         let project_dir = claude_project_dir(project_path).unwrap_or_else(|_| {
             // Directory may not exist yet — that's fine, we'll create it
             // when Claude Code first writes to it.
-            let home = dirs::home_dir().unwrap_or_default();
-            home.join(".claude").join("projects").join("__pending")
+            crate::config::claude_projects_dir().join("__pending")
         });
 
         tracing::info!(

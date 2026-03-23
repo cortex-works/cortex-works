@@ -370,10 +370,7 @@ fn resolve_fleet_secret() -> Result<String> {
         return Ok(secret.to_string());
     }
 
-    let secret_path = dirs::home_dir()
-        .ok_or_else(|| anyhow::anyhow!("Could not resolve home directory for fleet secret"))?
-        .join(".cortex")
-        .join("fleet_secret");
+    let secret_path = crate::config::paths::fleet_secret_path();
 
     if let Ok(raw) = std::fs::read_to_string(&secret_path) {
         let secret = raw.trim();
@@ -409,8 +406,7 @@ fn resolve_fleet_secret() -> Result<String> {
 }
 
 fn artifacts_root() -> Result<std::path::PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Could not resolve home directory"))?;
-    let root = home.join(".cortex-works").join("workspaces");
+    let root = crate::config::paths::workspaces_root();
     std::fs::create_dir_all(&root)?;
     Ok(root)
 }
@@ -1179,8 +1175,9 @@ async fn register_handler(
     let hostname = header_str(&headers, "x-node-hostname").unwrap_or_else(|| "unknown".into());
     let os = header_str(&headers, "x-node-os").unwrap_or_else(|| "unknown".into());
     let arch = header_str(&headers, "x-node-arch").unwrap_or_else(|| "unknown".into());
+    let version = header_str(&headers, "x-node-version").filter(|value| !value.trim().is_empty());
 
-    ws.on_upgrade(move |socket| handle_node(socket, hostname, os, arch))
+    ws.on_upgrade(move |socket| handle_node(socket, hostname, os, arch, version))
 }
 
 fn maybe_log_invalid_bearer_warning() {
@@ -1223,13 +1220,20 @@ fn sync_fleet_profile_state(
 // ── Per-node socket driver ────────────────────────────────────────────────────
 
 /// Registers the node, drives its WebSocket, then deregisters on disconnect.
-async fn handle_node(socket: WebSocket, hostname: String, os: String, arch: String) {
+async fn handle_node(
+    socket: WebSocket,
+    hostname: String,
+    os: String,
+    arch: String,
+    version: Option<String>,
+) {
     let (tx, rx) = mpsc::channel::<String>(64);
 
     let initial_specs = serde_json::json!({
         "hostname": hostname.clone(),
         "os": os.clone(),
         "arch": arch.clone(),
+        "agent_version": version.clone(),
         "status": "online",
         "connected_at_ms": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1247,7 +1251,10 @@ async fn handle_node(socket: WebSocket, hostname: String, os: String, arch: Stri
             arch: arch.clone(),
             tx,
             last_seen: Instant::now(),
-            telemetry: NodeTelemetry::default(),
+            telemetry: NodeTelemetry {
+                agent_version: version.clone(),
+                ..NodeTelemetry::default()
+            },
         },
     );
 

@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -76,8 +76,7 @@ pub struct CodexWatcher {
 
 impl CodexWatcher {
     pub fn new(tx: mpsc::Sender<AdapterEvent>) -> Result<Self> {
-        let home = dirs::home_dir().context("cannot resolve $HOME")?;
-        let storage_root = home.join(".codex").join("sessions");
+        let storage_root = crate::config::codex_sessions_dir();
         Ok(Self {
             storage_root,
             tx,

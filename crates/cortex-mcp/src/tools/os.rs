@@ -66,8 +66,7 @@ fn workspace_manager(args: &Value) -> Result<String, String> {
 // ── Tool implementation ───────────────────────────────────────────────────────
 
 fn workspaces_root() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or("Could not resolve home directory")?;
-    Ok(home.join(".cortex-works").join("workspaces"))
+    Ok(crate::config::paths::workspaces_root())
 }
 
 fn validated_workspace_path(absolute_path: &str) -> Result<PathBuf, String> {

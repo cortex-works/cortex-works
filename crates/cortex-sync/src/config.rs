@@ -57,6 +57,34 @@ fn default_true() -> bool {
     true
 }
 
+fn home_dir_fallback() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn user_home_dir() -> PathBuf {
+    home_dir_fallback()
+}
+
+fn config_base_dir() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| home_dir_fallback().join(".config"))
+}
+
+fn cortex_home_override() -> Option<PathBuf> {
+    std::env::var("CORTEX_HOME")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn prefer_primary_or_legacy_path(primary: PathBuf, legacy: PathBuf) -> PathBuf {
+    if primary.exists() || !legacy.exists() {
+        primary
+    } else {
+        legacy
+    }
+}
+
 fn default_debounce_seconds() -> u64 {
     3
 }
@@ -112,11 +140,24 @@ impl CortexastConfig {
 // Directory helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// `~/.cortexast/` — root directory for all cortex-sync/CortexAST state.
+/// Portable replacement for the legacy `~/.cortex` runtime directory.
+pub fn cortex_home_dir() -> PathBuf {
+    cortex_home_override().unwrap_or_else(|| config_base_dir().join("CortexWorks"))
+}
+
+/// Previous runtime location retained for compatibility reads.
+pub fn legacy_cortex_home_dir() -> PathBuf {
+    cortex_home_override().unwrap_or_else(|| home_dir_fallback().join(".cortex"))
+}
+
+/// Portable replacement for the legacy `~/.cortexast/` state directory.
 pub fn cortexast_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
+    cortex_home_dir().join("sync")
+}
+
+/// Previous Cortex Sync state location retained for compatibility reads.
+pub fn legacy_cortexast_dir() -> PathBuf {
+    home_dir_fallback().join(".cortexast")
 }
 
 /// `~/.cortexast/cluster/` — where synced team rule payloads live.
@@ -125,20 +166,121 @@ pub fn cortexast_cluster_dir() -> PathBuf {
     cortexast_dir().join("cluster")
 }
 
+pub fn memory_journal_path() -> PathBuf {
+    cortexast_dir().join("global_memory.jsonl")
+}
+
+pub fn legacy_memory_journal_path() -> PathBuf {
+    legacy_cortexast_dir().join("global_memory.jsonl")
+}
+
+pub fn topics_journal_path() -> PathBuf {
+    cortexast_dir().join("global_topics.jsonl")
+}
+
+pub fn legacy_topics_journal_path() -> PathBuf {
+    legacy_cortexast_dir().join("global_topics.jsonl")
+}
+
 pub fn studio_settings_path() -> PathBuf {
     cortexast_dir().join("studio_settings.json")
+}
+
+pub fn legacy_studio_settings_path() -> PathBuf {
+    legacy_cortexast_dir().join("studio_settings.json")
 }
 
 pub fn rules_engine_state_path() -> PathBuf {
     cortexast_dir().join("rules_engine_state.json")
 }
 
+pub fn legacy_rules_engine_state_path() -> PathBuf {
+    legacy_cortexast_dir().join("rules_engine_state.json")
+}
+
 pub fn adapter_state_dir() -> PathBuf {
     cortexast_dir().join("state")
 }
 
+pub fn legacy_adapter_state_dir() -> PathBuf {
+    legacy_cortexast_dir().join("state")
+}
+
+pub fn tracked_codebases_path() -> PathBuf {
+    cortexast_dir().join("tracked_codebases.json")
+}
+
+pub fn legacy_tracked_codebases_path() -> PathBuf {
+    legacy_cortexast_dir().join("tracked_codebases.json")
+}
+
+pub fn rules_bootstrap_settings_path() -> PathBuf {
+    cortexast_dir().join("rules_bootstrap_settings.json")
+}
+
+pub fn legacy_rules_bootstrap_settings_path() -> PathBuf {
+    legacy_cortexast_dir().join("rules_bootstrap_settings.json")
+}
+
+pub fn sync_state_path() -> PathBuf {
+    cortexast_dir().join("sync_state.json")
+}
+
+pub fn legacy_sync_state_path() -> PathBuf {
+    legacy_cortexast_dir().join("sync_state.json")
+}
+
+pub fn daemon_preflight_path() -> PathBuf {
+    cortex_home_dir().join("daemon_preflight.json")
+}
+
+pub fn legacy_daemon_preflight_path() -> PathBuf {
+    legacy_cortex_home_dir().join("daemon_preflight.json")
+}
+
+pub fn llm_config_path() -> PathBuf {
+    cortex_home_dir().join("llm_config.json")
+}
+
+pub fn legacy_llm_config_path() -> PathBuf {
+    legacy_cortex_home_dir().join("llm_config.json")
+}
+
+pub fn inference_settings_path() -> PathBuf {
+    cortex_home_dir().join("inference_settings.json")
+}
+
+pub fn pending_queue_path() -> PathBuf {
+    cortex_home_dir().join("pending_queue.json")
+}
+
+pub fn tmp_dir() -> PathBuf {
+    cortex_home_dir().join("tmp")
+}
+
+// External IDE/agent storage roots (used by adapters)
+pub fn codex_sessions_dir() -> PathBuf {
+    user_home_dir().join(".codex").join("sessions")
+}
+
+pub fn gemini_tmp_dir() -> PathBuf {
+    user_home_dir().join(".gemini").join("tmp")
+}
+
+pub fn droid_sessions_dir() -> PathBuf {
+    user_home_dir().join(".factory").join("sessions")
+}
+
+pub fn claude_projects_dir() -> PathBuf {
+    user_home_dir().join(".claude").join("projects")
+}
+
+pub fn cursor_chats_dir() -> PathBuf {
+    user_home_dir().join(".cursor").join("chats")
+}
+
 pub fn load_studio_settings() -> StudioSettings {
-    let path = studio_settings_path();
+    let path = prefer_primary_or_legacy_path(studio_settings_path(), legacy_studio_settings_path());
     std::fs::read_to_string(&path)
         .ok()
         .and_then(|content| serde_json::from_str::<StudioSettings>(&content).ok())
@@ -155,7 +297,7 @@ pub fn save_studio_settings(settings: &StudioSettings) -> std::io::Result<()> {
 }
 
 pub fn reset_adapter_state_files() -> std::io::Result<usize> {
-    let dir = adapter_state_dir();
+    let dir = prefer_primary_or_legacy_path(adapter_state_dir(), legacy_adapter_state_dir());
     if !dir.exists() {
         return Ok(0);
     }
