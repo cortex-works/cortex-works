@@ -115,6 +115,7 @@ pub fn fleet_handler(
         "cortex_fleet_unlink_mirror" => unlink_mirror_tool(args),
         "cortex_fleet_wormhole" => fleet_wormhole(args),
         "cortex_fleet_network_map" => fleet_network_map(),
+        "cortex_fleet_batch_bootstrap" => fleet_batch_bootstrap(args),
         // Phase 34: Distributed Cron Engine
         "cortex_fleet_schedule_task" => schedule_task(args),
         "cortex_fleet_list_schedules" => list_schedules(),
@@ -566,6 +567,43 @@ fn build_windows_execution_hardening_command(remote_binary: &str) -> String {
     )
 }
 
+/// Build an SSH command that prints the SHA-256 hex digest of `remote_path`,
+/// or `MISSING` when the file doesn't exist, or `UNSUPPORTED` when no known
+/// checksum utility is available on the remote host.
+fn build_remote_binary_sha256_check_command(os_type: &str, remote_path: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        let path_ps = wakeup_powershell_single_quote(remote_path);
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (Test-Path -LiteralPath '{path_ps}') {{ (Get-FileHash -LiteralPath '{path_ps}' -Algorithm SHA256).Hash.ToLower() }} else {{ Write-Output 'MISSING' }}\""
+        );
+    }
+    let path_sh = wakeup_shell_single_quote(remote_path);
+    format!(
+        "sh -lc 'if [ ! -f {path} ]; then echo MISSING; elif command -v sha256sum >/dev/null 2>&1; then sha256sum {path} | cut -d\" \" -f1; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 {path} | cut -d\" \" -f1; else echo UNSUPPORTED; fi'",
+        path = path_sh,
+    )
+}
+
+/// Build a command that atomically promotes `tmp_path` to `final_path`.
+/// On POSIX this is `chmod +x {tmp} && mv {tmp} {final}` — a single syscall
+/// rename(2) that is atomic within the same filesystem.  On Windows we use
+/// `Move-Item -Force` which is the closest available equivalent.
+fn build_atomic_mv_command(os_type: &str, tmp_path: &str, final_path: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        let tmp_ps   = wakeup_powershell_single_quote(tmp_path);
+        let final_ps = wakeup_powershell_single_quote(final_path);
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; Move-Item -LiteralPath '{tmp_ps}' -Destination '{final_ps}' -Force\""
+        );
+    }
+    format!(
+        "sh -lc 'chmod +x {} && mv {} {}'",
+        wakeup_shell_single_quote(tmp_path),
+        wakeup_shell_single_quote(tmp_path),
+        wakeup_shell_single_quote(final_path),
+    )
+}
+
 pub(crate) fn redact_sensitive(input: &str, secrets: &[String]) -> String {
     let mut tokens: Vec<String> = Vec::new();
     for secret in secrets {
@@ -856,15 +894,69 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         remote_binary.clone()
     };
 
+    let mut scp_skipped_idempotent = false;
     let (copy_ok, copy_stdout, copy_stderr) = if let Some(asset) = local_asset.as_ref() {
-        execute_scp_transfer(
-            &profile.username,
-            &profile.ip_address,
-            &effective_auth_method,
-            &effective_auth_secret,
-            &asset.path,
-            &remote_transfer_path,
-        )?
+        // Phase 98 — Idempotency: skip SCP if the remote binary already has the
+        // identical SHA-256, preventing redundant multi-MB transfers on re-deploy.
+        let should_skip = cortex_sync::fleet_binary_provider::compute_sha256_hex(
+            &std::path::PathBuf::from(&asset.path),
+        )
+        .ok()
+        .and_then(|local_sha| {
+            let sha_check_cmd =
+                build_remote_binary_sha256_check_command(&os_type, &remote_transfer_path);
+            execute_ssh_wakeup(
+                &profile.username,
+                &profile.ip_address,
+                &effective_auth_method,
+                &effective_auth_secret,
+                &sha_check_cmd,
+            )
+            .ok()
+            .filter(|(ok, _, _)| *ok)
+            .map(|(_, out, _)| {
+                let remote_sha = out.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                !remote_sha.is_empty()
+                    && remote_sha != "missing"
+                    && remote_sha != "unsupported"
+                    && remote_sha == local_sha.to_ascii_lowercase()
+            })
+        })
+        .unwrap_or(false);
+
+        if should_skip {
+            scp_skipped_idempotent = true;
+            (true, String::new(), String::new())
+        } else {
+            // Phase 98 — Atomic update: transfer to a `.tmp` side-car first, then
+            // promote atomically via `mv` / `Move-Item`.  A mid-transfer crash or
+            // network drop therefore leaves the existing binary intact.
+            let tmp_transfer_path = format!("{}.tmp", remote_transfer_path);
+            let (scp_ok, scp_out, scp_err) = execute_scp_transfer(
+                &profile.username,
+                &profile.ip_address,
+                &effective_auth_method,
+                &effective_auth_secret,
+                &asset.path,
+                &tmp_transfer_path,
+            )?;
+            if scp_ok {
+                let mv_cmd = build_atomic_mv_command(
+                    &os_type,
+                    &tmp_transfer_path,
+                    &remote_transfer_path,
+                );
+                execute_ssh_wakeup(
+                    &profile.username,
+                    &profile.ip_address,
+                    &effective_auth_method,
+                    &effective_auth_secret,
+                    &mv_cmd,
+                )?
+            } else {
+                (false, scp_out, scp_err)
+            }
+        }
     } else {
         (true, String::new(), String::new())
     };
@@ -906,7 +998,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
             "remote_path": remote_binary,
             "source_dir": asset.source_dir,
             "size_bytes": asset.size_bytes,
-            "upload_skipped": false,
+            "upload_skipped": scp_skipped_idempotent,
+            "upload_skip_reason": if scp_skipped_idempotent { Some("remote_sha256_matches_local") } else { None::<&str> },
         })
     } else {
         json!({
@@ -922,7 +1015,11 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
 
     let mut steps = vec!["prepared_remote_workspace".to_string()];
     if local_asset.is_some() {
-        steps.push("uploaded_binary".to_string());
+        if scp_skipped_idempotent {
+            steps.push("skipped_binary_upload_sha256_match".to_string());
+        } else {
+            steps.push("uploaded_binary_atomic".to_string());
+        }
     } else {
         steps.push("skipped_binary_upload_using_existing_remote_binary".to_string());
     }
@@ -978,6 +1075,63 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
             "copy": redact_sensitive(&copy_stderr, &secrets_to_redact),
             "start": redact_sensitive(&start_stderr, &secrets_to_redact),
         }
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Idempotent parallel bootstrap for multiple nodes.
+///
+/// Spawns one OS thread per node so a slow SSH handshake on node A never
+/// delays node B.  All threads run concurrently; results are collected once
+/// every thread finishes.  Partial failures are surfaced per-node — the caller
+/// can inspect `results[*].ok` to determine which nodes need a manual retry.
+fn fleet_batch_bootstrap(args: &Value) -> Result<String, String> {
+    let node_names: Vec<String> = args["node_names"]
+        .as_array()
+        .ok_or("'node_names' must be a JSON array")?
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+
+    if node_names.is_empty() {
+        return Err("'node_names' must contain at least one entry".to_string());
+    }
+
+    use std::sync::{Arc, Mutex};
+    let results: Arc<Mutex<Vec<Value>>> =
+        Arc::new(Mutex::new(Vec::with_capacity(node_names.len())));
+
+    std::thread::scope(|scope| {
+        for name in &node_names {
+            let name = name.clone();
+            let results = Arc::clone(&results);
+            scope.spawn(move || {
+                let entry = match fleet_bootstrap_direct(&name) {
+                    Ok(output) => {
+                        let parsed = serde_json::from_str::<Value>(&output)
+                            .unwrap_or_else(|_| json!({ "raw": output }));
+                        json!({ "node_name": name, "ok": true,  "result": parsed })
+                    }
+                    Err(error) => json!({ "node_name": name, "ok": false, "error": error }),
+                };
+                results.lock().unwrap().push(entry);
+            });
+        }
+    });
+
+    let results = Arc::try_unwrap(results)
+        .expect("all threads done before scope exits")
+        .into_inner()
+        .expect("mutex not poisoned");
+
+    let total     = results.len();
+    let succeeded = results.iter().filter(|r| r["ok"].as_bool().unwrap_or(false)).count();
+
+    serde_json::to_string_pretty(&json!({
+        "total":     total,
+        "succeeded": succeeded,
+        "failed":    total - succeeded,
+        "results":   results,
     }))
     .map_err(|e| e.to_string())
 }

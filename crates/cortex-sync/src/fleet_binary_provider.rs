@@ -427,7 +427,7 @@ fn parse_checksum_map(content: &str) -> HashMap<String, String> {
     out
 }
 
-fn compute_sha256_hex(path: &PathBuf) -> Result<String, String> {
+pub fn compute_sha256_hex(path: &PathBuf) -> Result<String, String> {
     let mut file = File::open(path)
         .map_err(|e| format!("opening '{}' for sha256: {e}", path.display()))?;
     let mut hasher = Sha256::new();

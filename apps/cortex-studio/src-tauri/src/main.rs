@@ -2245,6 +2245,34 @@ fn trigger_ota_update(template: String) -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Failed to parse OTA response: {e}"))
 }
 
+/// Trigger concurrent zero-touch deploy for multiple Fleet Vault nodes.
+///
+/// Calls `POST http://127.0.0.1:47476/fleet/batch-bootstrap` with `{ node_names }`.
+/// One node failing does not block the others — per-node results are returned.
+#[tauri::command]
+fn trigger_fleet_multi_bootstrap(node_names: Vec<String>) -> Result<serde_json::Value, String> {
+    const BATCH_URL: &str = "http://127.0.0.1:47476/fleet/batch-bootstrap";
+
+    ureq::post(BATCH_URL)
+        .set("Content-Type", "application/json")
+        .send_json(serde_json::json!({ "node_names": node_names }))
+        .map_err(|e| match e {
+            ureq::Error::Transport(t) => {
+                format!("Fleet server unavailable (is cortex-mcp running?): {t}")
+            }
+            ureq::Error::Status(code, response) => {
+                let body = response.into_string().ok().unwrap_or_default();
+                if body.is_empty() {
+                    format!("Fleet batch-bootstrap request failed with status code {code}")
+                } else {
+                    format!("Fleet batch-bootstrap request failed ({code}): {body}")
+                }
+            }
+        })?
+        .into_json::<serde_json::Value>()
+        .map_err(|e| format!("Failed to parse batch-bootstrap response: {e}"))
+}
+
 /// Trigger zero-touch deploy + start for one Fleet Vault node.
 ///
 /// Calls `POST http://127.0.0.1:47476/fleet/bootstrap` with `{ node_name }`.
@@ -2388,6 +2416,7 @@ fn main() {
             get_fleet_network_map,
             get_artifacts,
             trigger_ota_update,
+            trigger_fleet_multi_bootstrap,
             trigger_fleet_bootstrap,
             force_kill_all_jobs,
         ])

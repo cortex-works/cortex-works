@@ -4,10 +4,22 @@ import { useClusterStore, FleetProfile, FleetProfileCreate } from "./fleet/useCl
 import AddMachineModal from "./fleet/AddMachineModal";
 
 // Types
+interface NodeTelemetry {
+  cpu_usage_percent?:    number | null;
+  cpu_temp_celsius?:     number | null;
+  memory_total_bytes?:   number | null;
+  memory_available_bytes?: number | null;
+  vram_used_bytes?:      number | null;
+  vram_total_bytes?:     number | null;
+  vram_pressure?:        number | null;
+}
+
 interface FleetNode {
-  hostname: string;
-  os: string;
-  arch: string;
+  hostname:        string;
+  os:              string;
+  arch:            string;
+  heartbeat_ms_ago?: number;
+  telemetry?:      NodeTelemetry;
 }
 
 interface ActiveMirror {
@@ -69,23 +81,71 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function TelemetryBar({
+  label, pct, colorClass,
+}: {
+  label: string;
+  pct: number;
+  colorClass: string;
+}) {
+  const clamped = Math.min(100, Math.max(0, pct));
+  const danger  = clamped >= 90;
+  return (
+    <div className="flex items-center gap-1.5 w-full">
+      <span className="text-[9px] text-zinc-500 w-7 flex-shrink-0">{label}</span>
+      <div className="flex-1 h-[3px] bg-zinc-800 rounded-full overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all ${danger ? 'bg-red-400' : colorClass}`}
+          style={{ width: `${clamped}%` }}
+        />
+      </div>
+      <span className="text-[9px] font-mono text-zinc-500 w-7 text-right flex-shrink-0">
+        {clamped.toFixed(0)}%
+      </span>
+    </div>
+  );
+}
+
 // Sub-components
 function NodeCard({ node }: { node: FleetNode }) {
+  const t = node.telemetry;
+  const cpuPct = t?.cpu_usage_percent ?? null;
+  const memPct =
+    t?.memory_total_bytes && t.memory_available_bytes != null
+      ? (1 - t.memory_available_bytes / t.memory_total_bytes) * 100
+      : null;
+  const vramPct =
+    t?.vram_pressure != null
+      ? t.vram_pressure * 100
+      : t?.vram_used_bytes && t.vram_total_bytes
+      ? (t.vram_used_bytes / t.vram_total_bytes) * 100
+      : null;
+
   return (
-    <div className="flex items-start gap-3 p-4 rounded-xl border border-border bg-surface-2 hover:bg-surface-3 transition-colors duration-150">
-      <span className="text-2xl leading-none mt-0.5 select-none">{osIcon(node.os)}</span>
-      <div className="flex flex-col gap-1 min-w-0 flex-1">
-        <p className="text-[12px] font-semibold text-zinc-100 truncate">{node.hostname}</p>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
-            {node.os}
-          </span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
-            {node.arch}
-          </span>
+    <div className="flex flex-col gap-2 p-4 rounded-xl border border-border bg-surface-2 hover:bg-surface-3 transition-colors duration-150">
+      <div className="flex items-start gap-3">
+        <span className="text-2xl leading-none mt-0.5 select-none">{osIcon(node.os)}</span>
+        <div className="flex flex-col gap-1 min-w-0 flex-1">
+          <p className="text-[12px] font-semibold text-zinc-100 truncate">{node.hostname}</p>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
+              {node.os}
+            </span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700 font-mono">
+              {node.arch}
+            </span>
+          </div>
         </div>
+        <span className="mt-1 w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(52,211,153,0.6)] flex-shrink-0" />
       </div>
-      <span className="mt-1 w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(52,211,153,0.6)] flex-shrink-0" />
+
+      {(cpuPct != null || memPct != null || vramPct != null) && (
+        <div className="flex flex-col gap-1 mt-0.5">
+          {cpuPct  != null && <TelemetryBar label="CPU" pct={cpuPct}  colorClass="bg-blue-400" />}
+          {memPct  != null && <TelemetryBar label="MEM" pct={memPct}  colorClass="bg-violet-400" />}
+          {vramPct != null && <TelemetryBar label="GPU" pct={vramPct} colorClass="bg-amber-400" />}
+        </div>
+      )}
     </div>
   );
 }

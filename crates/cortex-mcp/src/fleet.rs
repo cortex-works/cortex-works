@@ -96,6 +96,10 @@ pub struct NodeTelemetry {
     pub vram_total_bytes: Option<u64>,
     #[serde(default)]
     pub vram_used_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_available_bytes: Option<u64>,
 }
 
 impl NodeTelemetry {
@@ -474,6 +478,11 @@ struct FleetBootstrapRequest {
 }
 
 #[derive(serde::Deserialize)]
+struct FleetBatchBootstrapRequest {
+    node_names: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
 struct FleetVerifyRequest {
     #[serde(default)]
     profile_id: Option<i64>,
@@ -759,6 +768,63 @@ async fn fleet_bootstrap_rest_handler(
     }
 }
 
+/// `POST /fleet/batch-bootstrap`
+///
+/// Runs zero-touch provisioning concurrently for multiple Fleet Vault nodes.
+/// One slow or failing node does not block the others — each bootstrap runs in
+/// a separate OS thread and results are collected once all threads finish.
+async fn fleet_batch_bootstrap_rest_handler(
+    Json(body): Json<FleetBatchBootstrapRequest>,
+) -> impl IntoResponse {
+    if body.node_names.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "node_names must not be empty" })),
+        )
+            .into_response();
+    }
+
+    // Spawn one blocking task per node — they run concurrently in the tokio
+    // blocking thread pool, so a slow SSH handshake on node A does not delay node B.
+    let tasks: Vec<_> = body
+        .node_names
+        .into_iter()
+        .map(|name| {
+            tokio::task::spawn_blocking(move || {
+                let result = crate::tools::fleet::fleet_bootstrap_direct(&name);
+                (name, result)
+            })
+        })
+        .collect();
+
+    let mut results = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        match task.await {
+            Ok((name, Ok(output))) => {
+                let parsed = serde_json::from_str::<serde_json::Value>(&output)
+                    .unwrap_or_else(|_| serde_json::json!({ "raw": output }));
+                results.push(serde_json::json!({ "node_name": name, "ok": true,  "result": parsed }));
+            }
+            Ok((name, Err(error))) => {
+                results.push(serde_json::json!({ "node_name": name, "ok": false, "error": error }));
+            }
+            Err(join_error) => {
+                results.push(serde_json::json!({ "node_name": "(unknown)", "ok": false, "error": join_error.to_string() }));
+            }
+        }
+    }
+
+    let total = results.len();
+    let succeeded = results.iter().filter(|r| r["ok"].as_bool().unwrap_or(false)).count();
+    Json(serde_json::json!({
+        "total":     total,
+        "succeeded": succeeded,
+        "failed":    total - succeeded,
+        "results":   results,
+    }))
+    .into_response()
+}
+
 /// `POST /fleet/execute`
 ///
 /// Dispatches a single tool call to a connected remote node and waits for the
@@ -901,6 +967,7 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/artifacts", get(artifacts_list_handler))
         .route("/fleet/ota", post(ota_rest_handler))
         .route("/fleet/bootstrap", post(fleet_bootstrap_rest_handler))
+        .route("/fleet/batch-bootstrap", post(fleet_batch_bootstrap_rest_handler))
         .route("/fleet/verify", post(fleet_verify_rest_handler))
         .route("/fleet/execute", post(fleet_execute_rest_handler))
         .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))
@@ -963,6 +1030,8 @@ async fn network_map_handler() -> impl IntoResponse {
                     "vram_total_bytes": e.telemetry.vram_total_bytes,
                     "vram_used_bytes": e.telemetry.vram_used_bytes,
                     "vram_pressure": vram_pressure,
+                    "memory_total_bytes": e.telemetry.memory_total_bytes,
+                    "memory_available_bytes": e.telemetry.memory_available_bytes,
                 },
             })
         })
