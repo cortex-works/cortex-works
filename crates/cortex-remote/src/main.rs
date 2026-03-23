@@ -65,6 +65,156 @@ struct Args {
     inject: Option<String>,
 }
 
+
+// ── Log helpers ───────────────────────────────────────────────────────────────
+
+struct RotatingFileState {
+    dir: std::path::PathBuf,
+    file_name: String,
+    max_bytes: u64,
+    max_files: usize,
+    lock: std::sync::Mutex<()>,
+}
+
+impl RotatingFileState {
+    fn base_path(&self) -> std::path::PathBuf {
+        self.dir.join(&self.file_name)
+    }
+
+    fn indexed_path(&self, idx: usize) -> std::path::PathBuf {
+        self.dir.join(format!("{}.{}", self.file_name, idx))
+    }
+
+    fn rotate_if_needed(&self, next_write_len: usize) {
+        let base = self.base_path();
+        let current_len = std::fs::metadata(&base).map(|m| m.len()).unwrap_or(0);
+        if current_len.saturating_add(next_write_len as u64) <= self.max_bytes {
+            return;
+        }
+
+        if self.max_files > 1 {
+            let oldest = self.indexed_path(self.max_files - 1);
+            let _ = std::fs::remove_file(oldest);
+
+            for i in (1..self.max_files - 1).rev() {
+                let src = self.indexed_path(i);
+                let dst = self.indexed_path(i + 1);
+                if src.exists() {
+                    let _ = std::fs::rename(src, dst);
+                }
+            }
+
+            if base.exists() {
+                let _ = std::fs::rename(base.clone(), self.indexed_path(1));
+            }
+        } else {
+            let _ = std::fs::remove_file(base.clone());
+        }
+    }
+
+    fn write_line(&self, buf: &[u8]) -> std::io::Result<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| std::io::Error::other("rotating logger mutex poisoned"))?;
+
+        let _ = std::fs::create_dir_all(&self.dir);
+        self.rotate_if_needed(buf.len());
+
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.base_path())?;
+        std::io::Write::write_all(&mut file, buf)?;
+        std::io::Write::flush(&mut file)
+    }
+}
+
+#[derive(Clone)]
+struct RotatingMakeWriter {
+    state: std::sync::Arc<RotatingFileState>,
+}
+
+impl RotatingMakeWriter {
+    fn new(dir: std::path::PathBuf, file_name: &str, max_bytes: u64, max_files: usize) -> Self {
+        Self {
+            state: std::sync::Arc::new(RotatingFileState {
+                dir,
+                file_name: file_name.to_string(),
+                max_bytes,
+                max_files: max_files.max(1),
+                lock: std::sync::Mutex::new(()),
+            }),
+        }
+    }
+}
+
+struct RotatingWriter {
+    state: std::sync::Arc<RotatingFileState>,
+}
+
+impl std::io::Write for RotatingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.state.write_line(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RotatingMakeWriter {
+    type Writer = RotatingWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RotatingWriter {
+            state: self.state.clone(),
+        }
+    }
+}
+
+/// A [`tracing_subscriber::fmt::MakeWriter`] that writes each log line to
+/// both a file appender and stderr simultaneously.
+struct DualWriter<F, S> {
+    file: F,
+    stderr: S,
+}
+
+impl<F, S> std::io::Write for DualWriterInstance<F, S>
+where
+    F: std::io::Write,
+    S: std::io::Write,
+{
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = self.file.write_all(buf);
+        self.stderr.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = self.file.flush();
+        self.stderr.flush()
+    }
+}
+
+struct DualWriterInstance<F, S> {
+    file: F,
+    stderr: S,
+}
+
+impl<'a, F, S> tracing_subscriber::fmt::MakeWriter<'a> for DualWriter<F, S>
+where
+    F: tracing_subscriber::fmt::MakeWriter<'a> + 'a,
+    S: tracing_subscriber::fmt::MakeWriter<'a> + 'a,
+{
+    type Writer = DualWriterInstance<F::Writer, S::Writer>;
+    fn make_writer(&'a self) -> Self::Writer {
+        DualWriterInstance {
+            file: self.file.make_writer(),
+            stderr: self.stderr.make_writer(),
+        }
+    }
+}
+
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 #[tokio::main]
@@ -75,14 +225,34 @@ async fn main() -> anyhow::Result<()> {
         "cortex_remote=warn".into()
     };
 
-    // ── Tracing (stderr only — stdout is reserved for future stdio mode)
+    // ── Log directory: $CORTEX_REMOTE_LOG_DIR or ~/.cortex/logs ──────────
+    let log_dir = std::env::var("CORTEX_REMOTE_LOG_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            dirs::home_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+                .join(".cortex/logs")
+        });
+    let rotating_file = RotatingMakeWriter::new(
+        log_dir,
+        "cortex-remote.log",
+        10 * 1024 * 1024,
+        5,
+    );
+
+    // ── Dual writer: file + stderr ────────────────────────────────────────
+    let dual_writer = DualWriter {
+        file: rotating_file,
+        stderr: std::io::stderr,
+    };
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or(default_filter),
         )
         .with_target(false)
-        .with_writer(std::io::stderr)
+        .with_writer(dual_writer)
         .init();
 
     let args = Args::parse();

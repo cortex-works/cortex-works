@@ -1124,9 +1124,29 @@ export default function SettingsPage() {
               <span className="text-[12px] text-zinc-500">Version</span>
               <span className="text-[11px] font-mono text-zinc-600">v{APP_VERSION}</span>
             </div>
+            {/* Release tier */}
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-zinc-500">Release tier</span>
+              <span className="text-[11px] font-mono text-emerald-500/80">Production-Grade RC.1</span>
+            </div>
+
+            {/* Phase label */}
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-zinc-500">Phase</span>
+              <span className="text-[11px] font-mono text-zinc-500">Phase 99 — Native Resilience &amp; Lifecycle</span>
+            </div>
+
+            {/* Component summary */}
+            <div className="flex items-start justify-between gap-4">
+              <span className="text-[12px] text-zinc-500 shrink-0">Components</span>
+              <div className="text-right space-y-0.5">
+                <div className="text-[10px] font-mono text-zinc-600">cortex-mcp · cortex-sync</div>
+                <div className="text-[10px] font-mono text-zinc-600">cortex-proxy · cortex-remote</div>
+                <div className="text-[10px] font-mono text-zinc-600">cortex-scout · cortex-studio</div>
+              </div>
+            </div>
           </div>
         </Section>
-
         {/* ── Danger Zone ──────────────────────────────────────────────────── */}
         <Section icon={<IconDatabase />} title="Danger Zone" danger>
           <SettingRow
