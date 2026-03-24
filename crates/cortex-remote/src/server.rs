@@ -82,6 +82,31 @@ fn resolve_auth_token() -> Result<String> {
 pub async fn run_passive_server(addr: &str) -> Result<()> {
     let auth_token = resolve_auth_token()?;
 
+    // Get system information for mDNS broadcast
+    let hostname = whoami::hostname();
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let version = env!("CARGO_PKG_VERSION");
+    let username = whoami::username();
+
+    // Publish on mDNS before starting the server
+    let _mdns = crate::mdns_publisher::MdnsPublisher::publish(
+        addr,
+        &hostname,
+        Some(os),
+        Some(arch),
+        Some(version),
+        Some(&username),
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!("Failed to publish on mDNS (discovery disabled): {e}");
+        // Don't fail the entire server if mDNS publish fails — the server can still work
+        // but won't be auto-discoverable
+        e
+    })
+    .ok();
+
     // Capture the token for the middleware closure.
     let token_cap = auth_token.clone();
     let auth_layer = axum::middleware::from_fn(move |req: Request<Body>, next: Next| {

@@ -32,6 +32,7 @@
 
 mod client;
 mod fleet_config;
+mod mdns_publisher;
 mod server;
 mod tools;
 
