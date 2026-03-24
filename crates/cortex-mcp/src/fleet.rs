@@ -652,6 +652,13 @@ async fn fleet_verify_rest_handler(
     let ip_address = body.ip_address.trim().to_string();
     let auth_method = body.auth_method.trim().to_string();
 
+    // Retain copies so we can re-use the connection for a mkdir step if needed.
+    let username2 = username.clone();
+    let ip_address2 = ip_address.clone();
+    let auth_method2 = auth_method.clone();
+    let os_type2 = os_type.clone();
+    let workspace_path2 = workspace_path.clone();
+
     let command = crate::tools::fleet::build_workspace_probe_command(&os_type, &workspace_path);
 
     let probe_result = tokio::task::spawn_blocking(move || {
@@ -693,7 +700,7 @@ async fn fleet_verify_rest_handler(
     };
 
     let redacted_stdout = crate::tools::fleet::redact_sensitive(&stdout, &[auth_secret.clone()]);
-    let redacted_stderr = crate::tools::fleet::redact_sensitive(&stderr, &[auth_secret]);
+    let redacted_stderr = crate::tools::fleet::redact_sensitive(&stderr, &[auth_secret.clone()]);
     let merged = format!("{}\n{}", stdout, stderr).to_ascii_uppercase();
 
     if merged.contains("PATH_OK") {
@@ -711,6 +718,38 @@ async fn fleet_verify_rest_handler(
     }
 
     if merged.contains("PATH_NOT_FOUND") {
+        // The directory does not exist yet — try to create it automatically.
+        let mkdir_cmd = crate::tools::fleet::build_mkdir_command(&os_type2, &workspace_path2);
+        let auth_secret_mkdir = auth_secret.clone();
+        let mkdir_result = tokio::task::spawn_blocking(move || {
+            crate::tools::fleet::execute_ssh_wakeup(
+                &username2,
+                &ip_address2,
+                &auth_method2,
+                &auth_secret_mkdir,
+                &mkdir_cmd,
+            )
+        })
+        .await;
+
+        let mkdir_ok = matches!(mkdir_result, Ok(Ok((true, _, _))));
+        if mkdir_ok {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "status": "path_created",
+                    "message": format!(
+                        "Connected successfully. Workspace directory '{}' was created on the remote host.",
+                        workspace_path2
+                    ),
+                    "stdout": redacted_stdout,
+                    "stderr": redacted_stderr,
+                })),
+            )
+                .into_response();
+        }
+
         return (
             StatusCode::OK,
             Json(serde_json::json!({

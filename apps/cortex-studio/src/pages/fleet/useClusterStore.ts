@@ -163,8 +163,14 @@ export function useClusterStore(snapshot: ClusterTelemetryPoint | null): Cluster
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const text = await res.text().catch(() => res.statusText);
-      throw new Error(`Failed to create profile: ${text}`);
+      let message = res.statusText;
+      try {
+        const body = await res.json();
+        message = body?.error ?? body?.message ?? JSON.stringify(body);
+      } catch {
+        message = await res.text().catch(() => res.statusText);
+      }
+      throw new Error(message);
     }
     await fetchProfiles();
   }, [fetchProfiles]);

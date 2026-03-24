@@ -1046,11 +1046,22 @@ async fn handle_create_fleet_profile(Json(payload): Json<FleetProfileCreate>) ->
 
     match db_util::create_fleet_profile(&payload) {
         Ok(profile) => (StatusCode::CREATED, Json(profile)).into_response(),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": error.to_string() })),
-        )
-            .into_response(),
+        Err(error) => {
+            let msg = error.to_string();
+            let friendly = if msg.to_lowercase().contains("unique constraint") {
+                format!(
+                    "A machine named '{}' already exists. Use the Edit action to update it.",
+                    payload.node_name
+                )
+            } else {
+                msg
+            };
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": friendly })),
+            )
+                .into_response()
+        }
     }
 }
 

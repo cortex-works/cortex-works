@@ -161,6 +161,18 @@ pub(crate) fn wakeup_powershell_single_quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
+/// Build a remote command that creates the workspace directory (and parents) if it does not exist.
+pub(crate) fn build_mkdir_command(os_type: &str, workspace_path: &str) -> String {
+    if os_type.eq_ignore_ascii_case("windows") {
+        let path = wakeup_powershell_single_quote(workspace_path);
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"New-Item -ItemType Directory -Force -Path '{path}' | Out-Null\""
+        );
+    }
+    let path = wakeup_shell_single_quote(workspace_path);
+    format!("mkdir -p {path}")
+}
+
 pub(crate) fn build_workspace_probe_command(os_type: &str, workspace_path: &str) -> String {
     if os_type.eq_ignore_ascii_case("windows") {
         let path = wakeup_powershell_single_quote(workspace_path);
