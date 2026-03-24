@@ -170,6 +170,32 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
         }
     });
 
+    // Fleet availability should not be gated on storage/model warmup. On
+    // slower Linux hosts the gRPC service can take minutes to become ready,
+    // which made the Studio UI report "Fleet server unreachable" even though
+    // the daemon process was alive.
+    std::thread::Builder::new()
+        .name("cortex-fleet".into())
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("fleet-worker")
+                .enable_all()
+                .build()
+                .expect("failed to create tokio runtime for fleet server")
+                .block_on(async {
+                    fleet::spawn_health_watchdog();
+                    fleet::init_scheduler();
+                    tokio::spawn(async {
+                        if let Err(e) = fleet::run_fleet_server().await {
+                            tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
+                        }
+                    });
+                    std::future::pending::<()>().await;
+                });
+        })
+        .expect("failed to spawn cortex-fleet thread");
+
     wait_for_grpc_storage_ready();
 
     // ── 2b. cortex-sync daemon (Leader mode only) ─────────────────────────
@@ -211,31 +237,6 @@ fn run_worker_stdio_server() -> anyhow::Result<()> {
     // By then the gRPC server above will be bound (startup takes ~100-500 ms
     // for model loading; first MCP tool call arrives well after that).
     let _ = memory::memory();
-    std::thread::Builder::new()
-        .name("cortex-fleet".into())
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("fleet-worker")
-                .enable_all()
-                .build()
-                .expect("failed to create tokio runtime for fleet server")
-                .block_on(async {
-                    // Phase 32: start the watchdog before accepting connections
-                    // so the timer baseline is established on day 0.
-                    fleet::spawn_health_watchdog();
-                    // Phase 34: initialize the distributed cron scheduler so
-                    // that schedule_task registrations can be dispatched.
-                    fleet::init_scheduler();
-                    tokio::spawn(async {
-                        if let Err(e) = fleet::run_fleet_server().await {
-                            tracing::error!(target: "cortex_fleet", "fleet server exited: {e}");
-                        }
-                    });
-                    std::future::pending::<()>().await;
-                });
-        })
-        .expect("failed to spawn cortex-fleet thread");
 
     // ── 2c. Wire cortex_fs_manage → cortex-sync tombstone/re-index bridge ──────
     // The callbacks are registered here (once) and invoked from the synchronous
