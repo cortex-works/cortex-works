@@ -25,6 +25,7 @@ mod llm;
 mod responder;
 
 use std::collections::HashMap;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -515,25 +516,43 @@ fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, Stri
         Err(_) => return,
     };
     let tool_name_copy = name.to_string();
-    std::thread::spawn(move || {
-        match crate::fleet::send_to_node(&remote_node, &request_id, &payload_str) {
-            Ok(rx) => {
-                // Drain the response so PENDING_REQUESTS never leaks.
-                let _ = rx.recv_timeout(Duration::from_secs(30));
+    crate::GLOBAL_RUNTIME.spawn(async move {
+        let remote_node_for_log = remote_node.clone();
+        let tool_for_log = tool_name_copy.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            crate::fleet::send_to_node(&remote_node, &request_id, &payload_str)
+                .map(|rx| {
+                    // Drain the response so PENDING_REQUESTS never leaks.
+                    let _ = rx.recv_timeout(Duration::from_secs(30));
+                })
+        })
+        .await;
+
+        match task {
+            Ok(Ok(())) => {
                 tracing::debug!(
                     target: "cortex_fleet",
-                    tool = %tool_name_copy,
-                    remote_node = %remote_node,
+                    tool = %tool_for_log,
+                    remote_node = %remote_node_for_log,
                     "Mirror broadcast delivered"
+                );
+            }
+            Ok(Err(e)) => {
+                tracing::debug!(
+                    target: "cortex_fleet",
+                    tool = %tool_for_log,
+                    remote_node = %remote_node_for_log,
+                    error = %e,
+                    "Mirror broadcast failed (non-fatal)"
                 );
             }
             Err(e) => {
                 tracing::debug!(
                     target: "cortex_fleet",
-                    tool = %tool_name_copy,
-                    remote_node = %remote_node,
+                    tool = %tool_for_log,
+                    remote_node = %remote_node_for_log,
                     error = %e,
-                    "Mirror broadcast failed (non-fatal)"
+                    "Mirror broadcast task join failure (non-fatal)"
                 );
             }
         }
@@ -1085,14 +1104,25 @@ fn execute_tool_with_timeout(
     let timeout_secs = resolve_tool_timeout_secs(name, args);
     let timeout_duration = Duration::from_secs(timeout_secs);
 
-    match crate::GLOBAL_RUNTIME.block_on(tokio::time::timeout(timeout_duration, async {
-        execute_tool(ast_state, name, args)
-    })) {
-        Ok(result) => result,
-        Err(_) => Err(format!(
-            "{TOOL_TIMEOUT_ERROR}: tool '{name}' exceeded {timeout_secs}s and was aborted"
-        )),
+    let started = std::time::Instant::now();
+    let result = execute_tool(ast_state, name, args);
+    if started.elapsed() > timeout_duration {
+        Err(format!(
+            "{TOOL_TIMEOUT_ERROR}: tool '{name}' exceeded {timeout_secs}s"
+        ))
+    } else {
+        result
     }
+}
+
+fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        return (*message).to_string();
+    }
+    if let Some(message) = payload.downcast_ref::<String>() {
+        return message.clone();
+    }
+    "tool panicked with non-string payload".to_string()
 }
 
 // ─── Top-level MCP dispatcher ─────────────────────────────────────────────────
@@ -1108,123 +1138,253 @@ fn execute_tool_with_timeout(
 /// All other requests — including every AST, act, mesh, scout, and in-process
 /// tool — are handled by a single `execute_tool` → `make_rpc` pipeline.
 pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value {
-    let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-    let args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let panic_id = id.clone();
+    match panic::catch_unwind(AssertUnwindSafe(|| {
+        let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
 
-    // ── cortex_act_batch_execute ──────────────────────────────────────────
-    if name == "cortex_act_batch_execute" {
-        use cortex_act::act::batch_executor::{BatchOp, BatchSummary, OpResult};
+        // ── cortex_act_batch_execute ──────────────────────────────────────────
+        if name == "cortex_act_batch_execute" {
+            use cortex_act::act::batch_executor::{BatchOp, BatchSummary, OpResult};
 
-        let id2 = id.clone();
-        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
-        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
-        let ops = match args.get("operations").and_then(|v| v.as_array()) {
-            Some(a) => a.clone(),
-            None => return err("'operations' array required".into()),
-        };
-        let fail_fast = args
-            .get("fail_fast")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let max_chars = args
-            .get("max_chars_per_op")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
-            .unwrap_or(DEFAULT_MAX_OUTPUT_CHARS);
-        let mut operations: Vec<BatchOp> = Vec::with_capacity(ops.len());
-        for op in &ops {
-            let tname = op.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
-            if tname.is_empty() {
-                return err("Each operation must have a 'tool_name'".into());
+            let id2 = id.clone();
+            let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
+            let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
+            let ops = match args.get("operations").and_then(|v| v.as_array()) {
+                Some(a) => a.clone(),
+                None => return err("'operations' array required".into()),
+            };
+            let fail_fast = args
+                .get("fail_fast")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let max_chars = args
+                .get("max_chars_per_op")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(DEFAULT_MAX_OUTPUT_CHARS);
+            let mut operations: Vec<BatchOp> = Vec::with_capacity(ops.len());
+            for op in &ops {
+                let tname = op.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
+                if tname.is_empty() {
+                    return err("Each operation must have a 'tool_name'".into());
+                }
+                operations.push(BatchOp {
+                    tool_name: tname.to_string(),
+                    parameters: op.get("parameters").cloned().unwrap_or_else(|| json!({})),
+                });
             }
-            operations.push(BatchOp {
-                tool_name: tname.to_string(),
-                parameters: op.get("parameters").cloned().unwrap_or_else(|| json!({})),
-            });
-        }
-        let total = operations.len();
-        let mut results = Vec::with_capacity(total);
+            let total = operations.len();
+            let mut results = Vec::with_capacity(total);
 
-        for (index, op) in operations.into_iter().enumerate() {
-            if op.tool_name == "cortex_act_batch_execute" {
-                let msg = "Nested cortex_act_batch_execute is not allowed".to_string();
-                let chars = msg.chars().count();
+            for (index, op) in operations.into_iter().enumerate() {
+                if op.tool_name == "cortex_act_batch_execute" {
+                    let msg = "Nested cortex_act_batch_execute is not allowed".to_string();
+                    let chars = msg.chars().count();
+                    results.push(OpResult {
+                        index,
+                        tool_name: op.tool_name,
+                        success: false,
+                        output: msg,
+                        output_chars: chars,
+                        truncated: false,
+                    });
+                    if fail_fast {
+                        break;
+                    }
+                    continue;
+                }
+
+                let outcome = execute_tool_with_timeout(ast_state, &op.tool_name, &op.parameters);
+                let success = outcome.is_ok();
+                let (output, truncated, output_chars) =
+                    truncate_batch_output(outcome.unwrap_or_else(|e| e), max_chars);
+
                 results.push(OpResult {
                     index,
                     tool_name: op.tool_name,
-                    success: false,
-                    output: msg,
-                    output_chars: chars,
-                    truncated: false,
+                    success,
+                    output,
+                    output_chars,
+                    truncated,
                 });
-                if fail_fast {
+
+                if fail_fast && !success {
                     break;
                 }
-                continue;
             }
 
-            let outcome = execute_tool_with_timeout(ast_state, &op.tool_name, &op.parameters);
-            let success = outcome.is_ok();
-            let (output, truncated, output_chars) =
-                truncate_batch_output(outcome.unwrap_or_else(|e| e), max_chars);
+            let passed = results.iter().filter(|result| result.success).count();
+            let failed = results.iter().filter(|result| !result.success).count();
+            let skipped = total - results.len();
+            let summary = BatchSummary {
+                total,
+                passed,
+                failed,
+                skipped,
+                results,
+            };
+            return ok(serde_json::to_string(&summary).unwrap_or_default());
+        }
 
-            results.push(OpResult {
-                index,
-                tool_name: op.tool_name,
-                success,
-                output,
-                output_chars,
-                truncated,
-            });
+        // ── cortex_mesh_remote_tool_call ──────────────────────────────────────
+        // ── cortex_mesh_coordinator remote_call ──────────────────────────────
+        if name == "cortex_mesh_coordinator" && args.get("action").and_then(|v| v.as_str()) == Some("remote_call") {
+            let id2 = id.clone();
+            let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
+            let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
+            let target = match args["target_project_path"].as_str() {
+                Some(t) if !t.is_empty() => t.to_string(),
+                _ => return err("'target_project_path' is required".into()),
+            };
+            let tool_name = match args["tool_name"].as_str() {
+                Some(t) if !t.is_empty() => t.to_string(),
+                _ => return err("'tool_name' is required".into()),
+            };
+            let mut enriched = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if let Some(obj) = enriched.as_object_mut() {
+                obj.entry("repoPath")
+                    .or_insert_with(|| Value::String(target.clone()));
+                obj.entry("target_project")
+                    .or_insert_with(|| Value::String(target.clone()));
+            }
+            return match execute_tool_with_timeout(ast_state, &tool_name, &enriched) {
+                Ok(t) => ok(t),
+                Err(e) => err(format!("[remote:{target}] {e}")),
+            };
+        }
 
-            if fail_fast && !success {
-                break;
+        // ── All other tools: registry → execute_tool → JSON-RPC envelope ─────
+        make_rpc(id, execute_tool_with_timeout(ast_state, name, &args))
+    })) {
+        Ok(response) => response,
+        Err(payload) => {
+            let panic_message = panic_payload_to_string(payload);
+            json!({
+                "jsonrpc": "2.0",
+                "id": panic_id,
+                "result": {
+                    "content": [{
+                        "type": "text",
+                        "text": format!("TOOL_PANIC: {panic_message}")
+                    }],
+                    "isError": true
+                }
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_smoke_all_registered_tools_no_panic() {
+        let mut ast_state = ServerState::default();
+        let mut ordered_names: Vec<String> = all_schemas(&ast_state)
+            .into_iter()
+            .filter_map(|schema| schema.get("name").and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
+        ordered_names.sort();
+        ordered_names.dedup();
+        assert!(
+            ordered_names.len() >= 42,
+            "expected at least 42 tools from all_schemas(), found {}",
+            ordered_names.len()
+        );
+        let mut panic_tools: Vec<String> = Vec::new();
+
+        for name in &ordered_names {
+            let arguments = if name == "cortex_act_batch_execute" {
+                // Keep this safe/non-destructive while still taking the batch code path.
+                json!({ "operations": [] })
+            } else {
+                json!({})
+            };
+
+            let response = dispatch(
+                &mut ast_state,
+                json!(format!("smoke-{name}")),
+                &json!({
+                    "name": name,
+                    "arguments": arguments,
+                }),
+            );
+
+            assert!(
+                response.get("result").is_some(),
+                "dispatch did not return MCP result envelope for tool '{}'",
+                name
+            );
+
+            let text = response
+                .get("result")
+                .and_then(|v| v.get("content"))
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|v| v.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+
+            let is_error = response
+                .get("result")
+                .and_then(|v| v.get("isError"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            if is_error && text.starts_with("TOOL_PANIC:") {
+                panic_tools.push(name.clone());
             }
         }
 
-        let passed = results.iter().filter(|result| result.success).count();
-        let failed = results.iter().filter(|result| !result.success).count();
-        let skipped = total - results.len();
-        let summary = BatchSummary {
-            total,
-            passed,
-            failed,
-            skipped,
-            results,
-        };
-        return ok(serde_json::to_string(&summary).unwrap_or_default());
+        assert!(
+            panic_tools.is_empty(),
+            "tools triggered panic boundary: {:?}",
+            panic_tools
+        );
     }
 
-    // ── cortex_mesh_remote_tool_call ──────────────────────────────────────
-    // ── cortex_mesh_coordinator remote_call ──────────────────────────────
-    if name == "cortex_mesh_coordinator" && args.get("action").and_then(|v| v.as_str()) == Some("remote_call") {
-        let id2 = id.clone();
-        let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
-        let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
-        let target = match args["target_project_path"].as_str() {
-            Some(t) if !t.is_empty() => t.to_string(),
-            _ => return err("'target_project_path' is required".into()),
-        };
-        let tool_name = match args["tool_name"].as_str() {
-            Some(t) if !t.is_empty() => t.to_string(),
-            _ => return err("'tool_name' is required".into()),
-        };
-        let mut enriched = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        if let Some(obj) = enriched.as_object_mut() {
-            obj.entry("repoPath")
-                .or_insert_with(|| Value::String(target.clone()));
-            obj.entry("target_project")
-                .or_insert_with(|| Value::String(target.clone()));
-        }
-        return match execute_tool_with_timeout(ast_state, &tool_name, &enriched) {
-            Ok(t) => ok(t),
-            Err(e) => err(format!("[remote:{target}] {e}")),
-        };
+    #[test]
+    fn review_diff_execute_tool_no_panic() {
+        let mut ast_state = ServerState::default();
+        let _ = execute_tool(&mut ast_state, "cortex_review_diff", &json!({}));
     }
 
-    // ── All other tools: registry → execute_tool → JSON-RPC envelope ─────
-    make_rpc(id, execute_tool_with_timeout(ast_state, name, &args))
+    #[test]
+    fn review_diff_dispatch_no_panic_boundary() {
+        let mut ast_state = ServerState::default();
+        let response = dispatch(
+            &mut ast_state,
+            json!("review-diff-smoke"),
+            &json!({
+                "name": "cortex_review_diff",
+                "arguments": {},
+            }),
+        );
+
+        let text = response
+            .get("result")
+            .and_then(|v| v.get("content"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let is_error = response
+            .get("result")
+            .and_then(|v| v.get("isError"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        assert!(
+            !(is_error && text.starts_with("TOOL_PANIC:")),
+            "review_diff hit panic boundary: {text}"
+        );
+    }
 }

@@ -1384,32 +1384,63 @@ fn fleet_batch_bootstrap(args: &Value) -> Result<String, String> {
         return Err("'node_names' must contain at least one entry".to_string());
     }
 
-    use std::sync::{Arc, Mutex};
-    let results: Arc<Mutex<Vec<Value>>> =
-        Arc::new(Mutex::new(Vec::with_capacity(node_names.len())));
+    let mut results = crate::GLOBAL_RUNTIME.block_on(async move {
+        let mut join_set = tokio::task::JoinSet::new();
 
-    std::thread::scope(|scope| {
-        for name in &node_names {
-            let name = name.clone();
-            let results = Arc::clone(&results);
-            scope.spawn(move || {
-                let entry = match fleet_bootstrap_direct(&name, None) {
-                    Ok(output) => {
-                        let parsed = serde_json::from_str::<Value>(&output)
-                            .unwrap_or_else(|_| json!({ "raw": output }));
-                        json!({ "node_name": name, "ok": true,  "result": parsed })
+        for name in node_names {
+            join_set.spawn(async move {
+                let node_name = name.clone();
+                let node_name_for_panic = node_name.clone();
+                let task = tokio::task::spawn_blocking(move || {
+                    match fleet_bootstrap_direct(&name, None) {
+                        Ok(output) => {
+                            let parsed = serde_json::from_str::<Value>(&output)
+                                .unwrap_or_else(|_| json!({ "raw": output }));
+                            json!({ "node_name": node_name, "ok": true, "result": parsed })
+                        }
+                        Err(error) => {
+                            json!({ "node_name": node_name, "ok": false, "error": error })
+                        }
                     }
-                    Err(error) => json!({ "node_name": name, "ok": false, "error": error }),
-                };
-                results.lock().unwrap().push(entry);
+                })
+                .await;
+
+                match task {
+                    Ok(value) => value,
+                    Err(error) => json!({
+                        "node_name": node_name_for_panic,
+                        "ok": false,
+                        "error": format!("bootstrap task panicked: {error}"),
+                    }),
+                }
             });
         }
+
+        let mut completed = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(value) => completed.push(value),
+                Err(error) => completed.push(json!({
+                    "node_name": "(unknown)",
+                    "ok": false,
+                    "error": format!("join error: {error}"),
+                })),
+            }
+        }
+        completed
     });
 
-    let results = Arc::try_unwrap(results)
-        .expect("all threads done before scope exits")
-        .into_inner()
-        .expect("mutex not poisoned");
+    results.sort_by(|a, b| {
+        let an = a
+            .get("node_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bn = b
+            .get("node_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        an.cmp(bn)
+    });
 
     let total     = results.len();
     let succeeded = results.iter().filter(|r| r["ok"].as_bool().unwrap_or(false)).count();
@@ -1919,76 +1950,99 @@ struct DispatchSpec {
 /// This is the shared core of both `fleet_batch_execute` and `fleet_broadcast`.
 fn fan_out(pre_errors: Vec<(usize, Value)>, specs: Vec<DispatchSpec>) -> Vec<Value> {
     let mut results: Vec<(usize, Value)> = pre_errors;
-    let mut handles: Vec<(usize, std::thread::JoinHandle<Value>)> =
-        Vec::with_capacity(specs.len());
+    let completed = crate::GLOBAL_RUNTIME.block_on(async move {
+        let mut join_set = tokio::task::JoinSet::new();
 
-    for spec in specs {
-        let idx = spec.idx;
-        let target = spec.target.clone();
-        let tool_name = spec.tool_name.clone();
-        let request_id = spec.request_id.clone();
-        let payload_str = spec.payload_str.clone();
+        for spec in specs {
+            join_set.spawn(async move {
+                let idx = spec.idx;
+                let target = spec.target;
+                let tool_name = spec.tool_name;
+                let request_id = spec.request_id;
+                let payload_str = spec.payload_str;
 
-        let handle = std::thread::spawn(move || {
-            match fleet::send_to_node(&target, &request_id, &payload_str) {
-                Err(e) => json!({
-                    "index":       idx,
-                    "target_node": target,
-                    "tool_name":   tool_name,
-                    "ok":          false,
-                    "error":       e,
-                }),
-                Ok(rx) => {
-                    tracing::debug!(
-                        target_node = %target,
-                        tool = %tool_name,
-                        request_id = %request_id,
-                        "fleet fan_out: awaiting op[{idx}]"
-                    );
-                    match rx.recv_timeout(EXECUTE_TIMEOUT) {
-                        Ok(response) => json!({
+                let task = tokio::task::spawn_blocking(move || {
+                    match fleet::send_to_node(&target, &request_id, &payload_str) {
+                        Err(e) => (idx, json!({
                             "index":       idx,
                             "target_node": target,
                             "tool_name":   tool_name,
-                            "ok":          true,
-                            "response":    response,
-                        }),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            fleet::PENDING_REQUESTS.remove(&request_id);
-                            json!({
-                                "index":       idx,
-                                "target_node": target,
-                                "tool_name":   tool_name,
-                                "ok":          false,
-                                "error":       format!("timeout after {}s", EXECUTE_TIMEOUT.as_secs()),
-                            })
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            fleet::PENDING_REQUESTS.remove(&request_id);
-                            json!({
-                                "index":       idx,
-                                "target_node": target,
-                                "tool_name":   tool_name,
-                                "ok":          false,
-                                "error":       "node disconnected before responding",
-                            })
+                            "ok":          false,
+                            "error":       e,
+                        })),
+                        Ok(rx) => {
+                            tracing::debug!(
+                                target_node = %target,
+                                tool = %tool_name,
+                                request_id = %request_id,
+                                "fleet fan_out: awaiting op[{idx}]"
+                            );
+                            match rx.recv_timeout(EXECUTE_TIMEOUT) {
+                                Ok(response) => (idx, json!({
+                                    "index":       idx,
+                                    "target_node": target,
+                                    "tool_name":   tool_name,
+                                    "ok":          true,
+                                    "response":    response,
+                                })),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    fleet::PENDING_REQUESTS.remove(&request_id);
+                                    (idx, json!({
+                                        "index":       idx,
+                                        "target_node": target,
+                                        "tool_name":   tool_name,
+                                        "ok":          false,
+                                        "error":       format!("timeout after {}s", EXECUTE_TIMEOUT.as_secs()),
+                                    }))
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                    fleet::PENDING_REQUESTS.remove(&request_id);
+                                    (idx, json!({
+                                        "index":       idx,
+                                        "target_node": target,
+                                        "tool_name":   tool_name,
+                                        "ok":          false,
+                                        "error":       "node disconnected before responding",
+                                    }))
+                                }
+                            }
                         }
                     }
-                }
-            }
-        });
-        handles.push((idx, handle));
-    }
+                })
+                .await;
 
-    for (idx, handle) in handles {
-        let op_result = match handle.join() {
-            Ok(v) => v,
-            Err(_) => json!({
-                "index": idx, "ok": false, "error": "operation thread panicked",
-            }),
-        };
-        results.push((idx, op_result));
-    }
+                match task {
+                    Ok(pair) => pair,
+                    Err(error) => (
+                        idx,
+                        json!({
+                            "index": idx,
+                            "ok": false,
+                            "error": format!("operation task panicked: {error}"),
+                        }),
+                    ),
+                }
+            });
+        }
+
+        let mut out = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(pair) => out.push(pair),
+                Err(error) => out.push((
+                    usize::MAX,
+                    json!({
+                        "index": usize::MAX,
+                        "ok": false,
+                        "error": format!("join error: {error}"),
+                    }),
+                )),
+            }
+        }
+        out
+    });
+
+    results.extend(completed);
 
     results.sort_by_key(|(i, _)| *i);
     results.into_iter().map(|(_, v)| v).collect()
