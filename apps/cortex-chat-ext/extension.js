@@ -7,6 +7,7 @@ try {
 const childProcess = require('child_process');
 const fs = require('fs');
 const http = require('http');
+const path = require('path');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CORTEX CHAT EXTENSION — Thin Client
@@ -86,35 +87,73 @@ function getActiveEditorContext() {
 
 function cliCandidatesForCurrentIde() {
   const appName = ((vscode && vscode.env && vscode.env.appName) || '').toLowerCase();
+  const platform = process.platform;
+  const platformPaths = (cliName, macPath, linuxPaths = [], windowsPaths = []) => {
+    const candidates = [cliName];
+    if (platform === 'darwin' && macPath) candidates.push(macPath);
+    if (platform === 'linux') candidates.push(...linuxPaths);
+    if (platform === 'win32') candidates.push(...windowsPaths);
+    return candidates;
+  };
+
   if (appName.includes('cursor')) {
-    return ['cursor', '/Applications/Cursor.app/Contents/Resources/app/bin/cursor'];
+    return platformPaths(
+      'cursor',
+      '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
+      ['/usr/bin/cursor', '/opt/cursor/bin/cursor', '/opt/Cursor/resources/app/bin/cursor'],
+      ['C:/Users/' + process.env.USERNAME + '/AppData/Local/Programs/Cursor/resources/app/bin/cursor.cmd', 'C:/Program Files/Cursor/resources/app/bin/cursor.cmd']
+    );
   }
   if (appName.includes('windsurf')) {
-    return ['windsurf', '/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf'];
+    return platformPaths(
+      'windsurf',
+      '/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf',
+      ['/usr/bin/windsurf', '/opt/windsurf/bin/windsurf', '/opt/Windsurf/resources/app/bin/windsurf'],
+      ['C:/Users/' + process.env.USERNAME + '/AppData/Local/Programs/Windsurf/resources/app/bin/windsurf.cmd', 'C:/Program Files/Windsurf/resources/app/bin/windsurf.cmd']
+    );
   }
   if (appName.includes('codium')) {
-    return ['codium', '/Applications/VSCodium.app/Contents/Resources/app/bin/codium'];
+    return platformPaths(
+      'codium',
+      '/Applications/VSCodium.app/Contents/Resources/app/bin/codium',
+      ['/usr/bin/codium', '/opt/vscodium-bin/bin/codium', '/snap/bin/codium'],
+      ['C:/Program Files/VSCodium/bin/codium.cmd']
+    );
   }
   if (appName.includes('insiders')) {
-    return ['code-insiders', '/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders'];
+    return platformPaths(
+      'code-insiders',
+      '/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders',
+      ['/usr/bin/code-insiders', '/snap/bin/code-insiders'],
+      ['C:/Program Files/Microsoft VS Code Insiders/bin/code-insiders.cmd']
+    );
   }
   if (appName.includes('openvscode')) {
     return ['openvscode-server'];
   }
-  return ['code', '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'];
+  return platformPaths(
+    'code',
+    '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+    ['/usr/bin/code', '/snap/bin/code'],
+    ['C:/Program Files/Microsoft VS Code/bin/code.cmd']
+  );
 }
 
 function resolveCliBinary(candidates) {
+  const lookupCommand = process.platform === 'win32' ? 'where' : 'which';
   for (const candidate of candidates) {
     if (!candidate) {
       continue;
     }
-    if (candidate.includes('/') && fs.existsSync(candidate)) {
+    if (path.isAbsolute(candidate) && fs.existsSync(candidate)) {
       return candidate;
     }
-    const probe = childProcess.spawnSync('which', [candidate], { encoding: 'utf8' });
+    const probe = childProcess.spawnSync(lookupCommand, [candidate], { encoding: 'utf8' });
     if (probe.status === 0) {
-      const resolved = (probe.stdout || '').trim();
+      const resolved = (probe.stdout || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .find(Boolean);
       if (resolved) {
         return resolved;
       }

@@ -183,10 +183,10 @@ fn targets_for_ide(project_root: &Path, ide: Option<&str>) -> Vec<PathBuf> {
 }
 
 pub fn settings_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("rules_bootstrap_settings.json")
+    crate::config::prefer_primary_or_legacy_path(
+        crate::config::rules_bootstrap_settings_path(),
+        crate::config::legacy_rules_bootstrap_settings_path(),
+    )
 }
 
 pub fn read_bootstrap_payload() -> Result<String, Box<dyn std::error::Error>> {

@@ -6,10 +6,7 @@ pub const GC_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const GC_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 pub fn cortex_tmp_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortex")
-        .join("tmp")
+    crate::config::tmp_dir()
 }
 
 pub fn sweep_once(tmp_dir: &PathBuf) {

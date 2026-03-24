@@ -2290,9 +2290,12 @@ fn trigger_fleet_multi_bootstrap(node_names: Vec<String>) -> Result<serde_json::
 
 /// Trigger zero-touch deploy + start for one Fleet Vault node.
 ///
-/// Calls `POST http://127.0.0.1:47476/fleet/bootstrap` with `{ node_name }`.
+/// Calls `POST http://127.0.0.1:47476/fleet/bootstrap` with `{ node_name, auth_secret }`.
 #[tauri::command]
-fn trigger_fleet_bootstrap(node_name: String) -> Result<serde_json::Value, String> {
+fn trigger_fleet_bootstrap(
+    node_name: String,
+    auth_secret_override: Option<String>,
+) -> Result<serde_json::Value, String> {
     const BOOTSTRAP_URL: &str = "http://127.0.0.1:47476/fleet/bootstrap";
 
     fn extract_error_body(response: ureq::Response) -> Option<String> {
@@ -2305,7 +2308,13 @@ fn trigger_fleet_bootstrap(node_name: String) -> Result<serde_json::Value, Strin
 
     ureq::post(BOOTSTRAP_URL)
         .set("Content-Type", "application/json")
-        .send_json(serde_json::json!({ "node_name": node_name }))
+        .send_json(serde_json::json!({
+            "node_name": node_name,
+            "auth_secret": auth_secret_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|secret| !secret.is_empty()),
+        }))
         .map_err(|e| match e {
             ureq::Error::Transport(t) => {
                 format!("Fleet server unavailable (is cortex-mcp running?): {t}")

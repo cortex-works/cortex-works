@@ -661,10 +661,13 @@ export default function FleetPage () {
     }
   };
 
-  const handleDeployProfile = async (profile: FleetProfile) => {
+  const handleDeployProfile = async (profile: FleetProfile, authSecretOverride?: string) => {
     setDeployState((current) => ({ ...current, [profile.id]: "Deploying..." }));
     try {
-      await invoke("trigger_fleet_bootstrap", { nodeName: profile.node_name });
+      await invoke("trigger_fleet_bootstrap", {
+        nodeName: profile.node_name,
+        authSecretOverride,
+      });
 
       const startedAt = Date.now();
       const timeoutMs = 30000;

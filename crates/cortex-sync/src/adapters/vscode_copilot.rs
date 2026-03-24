@@ -698,6 +698,41 @@ impl VSCodeCopilotWatcher {
         })
     }
 
+    fn bootstrap_existing_sessions(&mut self) {
+        let entries = match std::fs::read_dir(&self.storage_root) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::info!(
+                    "[vscode_copilot] startup scan skipped for {}: {error}",
+                    self.storage_root.display()
+                );
+                return;
+            }
+        };
+
+        let mut scanned = 0usize;
+        for entry in entries.flatten() {
+            let storage_dir = entry.path();
+            if !storage_dir.is_dir() {
+                continue;
+            }
+
+            self.maybe_bootstrap_from_path(&storage_dir);
+
+            for session in list_chat_sessions(&storage_dir) {
+                scanned += 1;
+                self.handle_file_event(&session);
+            }
+        }
+
+        if scanned > 0 {
+            tracing::info!(
+                "[vscode_copilot] startup scan queued {} existing Copilot session(s)",
+                scanned
+            );
+        }
+    }
+
     /// Run the watcher synchronously.  Call from `tokio::task::spawn_blocking`.
     pub fn run_blocking(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
         let (notify_tx, notify_rx) = std::sync::mpsc::channel();
@@ -723,6 +758,8 @@ impl VSCodeCopilotWatcher {
         tracing::info!(
             "[vscode_copilot] Active — OS events only (kqueue/inotify). Zero CPU between writes."
         );
+
+        self.bootstrap_existing_sessions();
 
         loop {
             // Check shutdown before blocking on the channel.

@@ -478,6 +478,8 @@ struct OtaRequest {
 #[derive(serde::Deserialize)]
 struct FleetBootstrapRequest {
     node_name: String,
+    #[serde(default)]
+    auth_secret: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -800,8 +802,14 @@ async fn fleet_bootstrap_rest_handler(
     }
 
     let node_name = body.node_name.trim().to_string();
+    let auth_secret_override = body
+        .auth_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .map(str::to_string);
     match tokio::task::spawn_blocking(move || {
-        crate::tools::fleet::fleet_bootstrap_direct(&node_name)
+        crate::tools::fleet::fleet_bootstrap_direct(&node_name, auth_secret_override.as_deref())
     })
     .await
     {
@@ -842,7 +850,7 @@ async fn fleet_batch_bootstrap_rest_handler(
         .into_iter()
         .map(|name| {
             tokio::task::spawn_blocking(move || {
-                let result = crate::tools::fleet::fleet_bootstrap_direct(&name);
+                let result = crate::tools::fleet::fleet_bootstrap_direct(&name, None);
                 (name, result)
             })
         })

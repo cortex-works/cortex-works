@@ -43,6 +43,8 @@ require_cmd cargo
 require_cmd npm
 require_cmd vsce
 
+source "$REPO_ROOT/scripts/lib/common.sh"
+
 log "Building release artifacts for ${HOST_OS}/${HOST_ARCH}."
 
 rm -rf "$ARTIFACT_DIR"
@@ -63,8 +65,10 @@ log "Building Cortex Studio Tauri desktop app."
 (
   cd "$STUDIO_DIR"
   if [[ ! -d node_modules ]]; then
-    npm install
+    npm install --include=optional
   fi
+  cortex_ensure_linux_tauri_deps
+  cortex_ensure_rollup_native "$STUDIO_DIR"
   npm run tauri build
 )
 

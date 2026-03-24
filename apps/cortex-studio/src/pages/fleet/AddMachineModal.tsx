@@ -9,7 +9,7 @@ interface AddMachineModalProps {
   profile: FleetProfile | null;
   onClose: () => void;
   onSave: (payload: Partial<FleetProfileCreate>, id?: number) => Promise<void>;
-  onDeployStart?: (profile: FleetProfile) => Promise<void>;
+  onDeployStart?: (profile: FleetProfile, authSecretOverride?: string) => Promise<void>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -303,6 +303,7 @@ export default function AddMachineModal({ profile, onClose, onSave, onDeployStar
     try {
       const payload = buildProfilePayload(form, envRows, profile);
       await onSave(payload, profile.id);
+      const authSecretOverride = form.authSecret.trim() || undefined;
 
       await onDeployStart({
         ...profile,
@@ -312,7 +313,7 @@ export default function AddMachineModal({ profile, onClose, onSave, onDeployStar
         username: form.username.trim(),
         auth_method: form.authMethod,
         default_workspace_path: form.workspacePath.trim(),
-      });
+      }, authSecretOverride);
 
       setVerifyResult({
         ok: true,

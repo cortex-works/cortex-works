@@ -73,6 +73,24 @@ struct CompletedTask {
     label: String,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct DependencyCheck {
+    name: String,
+    required: bool,
+    found: bool,
+    path: Option<String>,
+    hint: String,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct DaemonPreflightReport {
+    checked_at_ms: u128,
+    ok: bool,
+    missing_required: Vec<String>,
+    missing_optional: Vec<String>,
+    dependencies: Vec<DependencyCheck>,
+}
+
 /// Registry of processes pending zombie-reaping.  Wrapped in Tauri state so
 /// the Housekeeper thread and the tray event-handler can both enqueue entries.
 /// Returns `true` if the given PID is still running in the OS process table.
@@ -130,18 +148,29 @@ fn toggle_label(label: &str, enabled: bool) -> String {
     }
 }
 
-fn sync_state_path() -> std::path::PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".cortexast")
-        .join("sync_state.json")
+fn sync_state_path() -> PathBuf {
+    cortex_sync::config::sync_state_path()
 }
 
-fn write_sync_state(running: bool) {
-    let path = sync_state_path();
+fn legacy_sync_state_path() -> PathBuf {
+    cortex_sync::config::legacy_sync_state_path()
+}
+
+fn write_json_file(path: &Path, payload: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let _ = std::fs::write(path, payload);
+}
+
+fn write_compat_json(primary: &Path, legacy: &Path, payload: &str) {
+    write_json_file(primary, payload);
+    if primary != legacy {
+        write_json_file(legacy, payload);
+    }
+}
+
+fn write_sync_state(running: bool) {
     let updated_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -151,7 +180,121 @@ fn write_sync_state(running: bool) {
         if running { "true" } else { "false" },
         updated_at_ms
     );
-    let _ = std::fs::write(path, payload);
+    write_compat_json(&sync_state_path(), &legacy_sync_state_path(), &payload);
+}
+
+fn executable_extensions() -> Vec<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        let pathext = std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let mut extensions: Vec<&'static str> = Vec::new();
+        for ext in pathext.split(';') {
+            match ext.trim().to_ascii_lowercase().as_str() {
+                ".com" => extensions.push(".com"),
+                ".exe" => extensions.push(".exe"),
+                ".bat" => extensions.push(".bat"),
+                ".cmd" => extensions.push(".cmd"),
+                _ => {}
+            }
+        }
+        if extensions.is_empty() {
+            vec![".exe", ".cmd", ".bat", ".com"]
+        } else {
+            extensions
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![""]
+    }
+}
+
+fn find_command_in_path(name: &str) -> Option<PathBuf> {
+    let candidate = PathBuf::from(name);
+    if candidate.components().count() > 1 && candidate.is_file() {
+        return Some(candidate);
+    }
+
+    let path_env = std::env::var_os("PATH")?;
+    let extensions = executable_extensions();
+    for dir in std::env::split_paths(&path_env) {
+        for extension in &extensions {
+            let path = if extension.is_empty() || name.ends_with(extension) {
+                dir.join(name)
+            } else {
+                dir.join(format!("{name}{extension}"))
+            };
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn collect_preflight_report() -> DaemonPreflightReport {
+    let dependencies = [
+        (
+            "ssh",
+            true,
+            "Install the OpenSSH client so fleet verification and remote commands can connect to nodes.",
+        ),
+        (
+            "scp",
+            true,
+            "Install the OpenSSH client so fleet artifact copies can reach remote nodes.",
+        ),
+        (
+            "sshpass",
+            false,
+            "Install sshpass when you need password-based bootstrap flows; key-based SSH can work without it.",
+        ),
+    ];
+
+    let mut checks = Vec::with_capacity(dependencies.len());
+    let mut missing_required = Vec::new();
+    let mut missing_optional = Vec::new();
+
+    for (name, required, hint) in dependencies {
+        let found_path = find_command_in_path(name);
+        let found = found_path.is_some();
+        if !found {
+            if required {
+                missing_required.push(name.to_string());
+            } else {
+                missing_optional.push(name.to_string());
+            }
+        }
+        checks.push(DependencyCheck {
+            name: name.to_string(),
+            required,
+            found,
+            path: found_path.map(|path| path.display().to_string()),
+            hint: hint.to_string(),
+        });
+    }
+
+    DaemonPreflightReport {
+        checked_at_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+        ok: missing_required.is_empty(),
+        missing_required,
+        missing_optional,
+        dependencies: checks,
+    }
+}
+
+fn write_preflight_report() {
+    if let Ok(payload) = serde_json::to_string_pretty(&collect_preflight_report()) {
+        write_compat_json(
+            &cortex_sync::config::daemon_preflight_path(),
+            &cortex_sync::config::legacy_daemon_preflight_path(),
+            &payload,
+        );
+    }
 }
 
 fn http_health_ready() -> bool {
@@ -251,9 +394,7 @@ fn wait_for_fleet_ready(max_wait: Duration, poll_every: Duration) -> Result<(), 
 }
 
 fn cortex_runtime_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortex")
+    cortex_sync::config::cortex_home_dir()
 }
 
 fn mcp_log_paths() -> (PathBuf, PathBuf) {
@@ -273,6 +414,64 @@ fn mcp_binary_name() -> &'static str {
     }
 }
 
+fn cortex_mcp_target_suffixes() -> &'static [&'static str] {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        &["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        &["aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"]
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        &["aarch64-apple-darwin"]
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        &["x86_64-apple-darwin"]
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        &[
+            "x86_64-pc-windows-msvc",
+            "x86_64-pc-windows-gnu",
+            "x86_64-pc-windows-gnullvm",
+        ]
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        &[
+            "aarch64-pc-windows-msvc",
+            "aarch64-pc-windows-gnu",
+            "aarch64-pc-windows-gnullvm",
+        ]
+    }
+}
+
+fn cortex_mcp_candidate_names() -> Vec<String> {
+    let mut names = vec![mcp_binary_name().to_string()];
+    for suffix in cortex_mcp_target_suffixes() {
+        names.push(format!("cortex-mcp-{suffix}"));
+        names.push(format!("cortex-mcp-{suffix}.exe"));
+    }
+    names
+}
+
+fn push_named_candidates(out: &mut Vec<PathBuf>, dir: &Path, names: &[String]) {
+    for name in names {
+        push_unique_path(out, dir.join(name));
+    }
+}
+
+fn push_path_env_candidates(out: &mut Vec<PathBuf>, names: &[String]) {
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            push_named_candidates(out, &dir, names);
+        }
+    }
+}
+
 fn push_unique_path(out: &mut Vec<PathBuf>, path: PathBuf) {
     if !out.iter().any(|existing| existing == &path) {
         out.push(path);
@@ -288,26 +487,35 @@ fn resolve_cortex_mcp_path() -> Result<PathBuf, String> {
     }
 
     let mut candidates = Vec::new();
-    let bin_name = mcp_binary_name();
+    let names = cortex_mcp_candidate_names();
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            push_unique_path(&mut candidates, dir.join(bin_name));
-            push_unique_path(&mut candidates, dir.join("bin").join(bin_name));
+            push_named_candidates(&mut candidates, dir, &names);
+            push_named_candidates(&mut candidates, &dir.join("bin"), &names);
+            push_named_candidates(&mut candidates, &dir.join("binaries"), &names);
             if let Some(parent) = dir.parent() {
-                push_unique_path(&mut candidates, parent.join("Resources").join(bin_name));
-                push_unique_path(&mut candidates, parent.join("MacOS").join(bin_name));
+                push_named_candidates(&mut candidates, &parent.join("Resources"), &names);
+                push_named_candidates(&mut candidates, &parent.join("Resources").join("binaries"), &names);
+                push_named_candidates(&mut candidates, &parent.join("MacOS"), &names);
+                push_named_candidates(&mut candidates, &parent.join("MacOS").join("binaries"), &names);
+            }
+            if let Some(root) = dir.parent().and_then(|parent| parent.parent()) {
+                push_named_candidates(&mut candidates, &root.join("lib").join("cortex-daemon"), &names);
+                push_named_candidates(&mut candidates, &root.join("lib").join("CortexDaemon"), &names);
+                push_named_candidates(&mut candidates, &root.join("lib").join("cortex_daemon"), &names);
             }
         }
     }
 
     if let Ok(cwd) = std::env::current_dir() {
-        push_unique_path(&mut candidates, cwd.join("target").join("release").join(bin_name));
-        push_unique_path(&mut candidates, cwd.join("target").join("debug").join(bin_name));
-        push_unique_path(&mut candidates, cwd.join("bin").join(bin_name));
+        push_named_candidates(&mut candidates, &cwd.join("target").join("release"), &names);
+        push_named_candidates(&mut candidates, &cwd.join("target").join("debug"), &names);
+        push_named_candidates(&mut candidates, &cwd.join("bin"), &names);
     }
 
-    push_unique_path(&mut candidates, cortex_runtime_dir().join("bin").join(bin_name));
+    push_named_candidates(&mut candidates, &cortex_runtime_dir().join("bin"), &names);
+    push_path_env_candidates(&mut candidates, &names);
 
     for candidate in candidates {
         if candidate.is_file() {
@@ -316,8 +524,7 @@ fn resolve_cortex_mcp_path() -> Result<PathBuf, String> {
     }
 
     Err(format!(
-        "Could not locate {}. Set CORTEX_MCP_BIN or install it under ~/.cortex/bin/{}",
-        bin_name, bin_name
+        "Could not locate cortex-mcp. Set CORTEX_MCP_BIN, install it under the shared Cortex data bin directory, or ship it with the desktop bundle"
     ))
 }
 
@@ -383,13 +590,13 @@ fn request_windows_startup_permissions(_mcp_path: &Path) {}
 
 #[cfg(target_os = "linux")]
 fn request_linux_startup_permissions() {
-    let pkexec_exists = Command::new("sh")
-        .args(["-lc", "command -v pkexec >/dev/null 2>&1"])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !pkexec_exists {
+    let marker = startup_prompt_marker("linux-firewall-hint-v1");
+    if marker.exists() {
         return;
+    }
+
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
 
     let firewalld_active = Command::new("sh")
@@ -398,13 +605,10 @@ fn request_linux_startup_permissions() {
         .map(|status| status.success())
         .unwrap_or(false);
     if firewalld_active {
-        let _ = Command::new("pkexec")
-            .args([
-                "sh",
-                "-lc",
-                "firewall-cmd --query-port=47476/tcp >/dev/null 2>&1 || (firewall-cmd --permanent --add-port=47476/tcp && firewall-cmd --reload)",
-            ])
-            .spawn();
+        tracing::warn!(
+            "[cortex_daemon] firewalld is active. If remote fleet nodes must reach this machine, open TCP port 47476 manually."
+        );
+        let _ = std::fs::write(marker, b"warned\n");
         return;
     }
 
@@ -414,9 +618,10 @@ fn request_linux_startup_permissions() {
         .map(|status| status.success())
         .unwrap_or(false);
     if ufw_active {
-        let _ = Command::new("pkexec")
-            .args(["sh", "-lc", "ufw allow 47476/tcp"])
-            .spawn();
+        tracing::warn!(
+            "[cortex_daemon] ufw is active. If remote fleet nodes must reach this machine, run 'sudo ufw allow 47476/tcp'."
+        );
+        let _ = std::fs::write(marker, b"warned\n");
     }
 }
 
@@ -446,6 +651,7 @@ fn spawn_cortex_mcp_child() -> Result<Child, String> {
         .map_err(|e| format!("failed to open cortex-mcp stderr log: {e}"))?;
 
     Command::new(&mcp_path)
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .spawn()
@@ -523,10 +729,6 @@ fn read_health() -> (Option<f32>, bool) {
 /// Called by the Housekeeper loop every 8 s so coordinators can detect
 /// thermal pressure and optionally delay heavy task scheduling.
 fn write_heartbeat(running: bool) {
-    let path = sync_state_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let updated_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -544,12 +746,16 @@ fn write_heartbeat(running: bool) {
 \"thermal_throttling\":{thermal_throttling},\
 \"low_priority\":{low_priority}}}"
     );
-    let _ = std::fs::write(path, payload);
+    write_compat_json(&sync_state_path(), &legacy_sync_state_path(), &payload);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LaunchAgent helpers (macOS only)
 // ─────────────────────────────────────────────────────────────────────────────
+
+fn launch_on_login_executable(default_name: &str) -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from(default_name))
+}
 
 #[cfg(target_os = "macos")]
 fn launch_agent_path() -> std::path::PathBuf {
@@ -569,7 +775,7 @@ fn is_launch_on_login() -> bool {
 fn set_launch_on_login(enable: bool) {
     let path = launch_agent_path();
     if enable {
-        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/cortex-daemon".into());
+        let exe = launch_on_login_executable("cortex_daemon");
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -613,11 +819,86 @@ fn set_launch_on_login(enable: bool) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn is_launch_on_login() -> bool {
-    false
+#[cfg(target_os = "linux")]
+fn linux_autostart_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from(".").join(".config"))
+        .join("autostart")
+        .join("cortex-daemon.desktop")
 }
+
+#[cfg(target_os = "linux")]
+fn is_launch_on_login() -> bool {
+    linux_autostart_path().exists()
+}
+
+#[cfg(target_os = "linux")]
+fn set_launch_on_login(enable: bool) {
+    let path = linux_autostart_path();
+    if enable {
+        let exe = launch_on_login_executable("cortex_daemon");
+        let desktop_entry = format!(
+            "[Desktop Entry]\nType=Application\nVersion=1.0\nName=CortexDaemon\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, desktop_entry);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_launch_on_login() -> bool {
+    Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "CortexDaemon",
+        ])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn set_launch_on_login(enable: bool) {
+    if enable {
+        let exe = launch_on_login_executable("cortex_daemon.exe");
+        let value = format!("\"{}\"", exe.display());
+        let _ = Command::new("reg")
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "CortexDaemon",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &value,
+                "/f",
+            ])
+            .status();
+    } else {
+        let _ = Command::new("reg")
+            .args([
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "CortexDaemon",
+                "/f",
+            ])
+            .status();
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn is_launch_on_login() -> bool { false }
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn set_launch_on_login(_enable: bool) {}
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -921,6 +1202,7 @@ fn main() {
     let daemon_storage: Arc<Mutex<Option<cortex_sync::DaemonHandle>>> = Arc::new(Mutex::new(None));
     let mcp_storage: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let task_registry: Arc<Mutex<Vec<CompletedTask>>> = Arc::new(Mutex::new(Vec::new()));
+    write_preflight_report();
 
     let (flag_setup, mods_setup, storage_setup, mcp_setup) = (
         sync_running.clone(),
@@ -988,6 +1270,7 @@ fn main() {
                             tracing::warn!("[housekeeper] cortex-mcp ensure failed: {error}");
                         }
                     }
+                    write_preflight_report();
                     write_heartbeat(hb_flag.load(Ordering::Relaxed));
                     std::thread::sleep(Duration::from_secs(8));
                 }
@@ -1061,7 +1344,19 @@ fn main() {
                                 );
                                 let _ = refresh_tray_menu(&app_handle);
                             }
-                            (Ok(Err(err)), _) | (_, Ok(Err(err))) => {
+                            (Ok(Ok(())), Ok(Err(err))) => {
+                                tracing::warn!(
+                                    "[cortex_daemon] fleet degraded during startup, but sync remains active: {err}"
+                                );
+                                write_sync_state(true);
+                                if let Some(tray) = app_handle.tray_by_id("main") {
+                                    let _ = tray.set_tooltip(Some(
+                                        "CortexDaemon — Sync Running, Fleet unavailable (see logs)",
+                                    ));
+                                }
+                                let _ = refresh_tray_menu(&app_handle);
+                            }
+                            (Ok(Err(err)), _) => {
                                 // Degraded mode: cortex-sync is unhealthy but keep the tray alive
                                 // so the user can see the error and quit cleanly rather than finding
                                 // a phantom system-tray with no app behind it.
@@ -1071,6 +1366,18 @@ fn main() {
                                 if let Some(tray) = app_handle.tray_by_id("main") {
                                     let _ = tray.set_tooltip(Some(
                                         "CortexDaemon ⚠ — sync unavailable (see logs)",
+                                    ));
+                                }
+                                let _ = refresh_tray_menu(&app_handle);
+                            }
+                            (_, Ok(Err(err))) => {
+                                tracing::warn!(
+                                    "[cortex_daemon] fleet readiness task reported degraded startup: {err}"
+                                );
+                                write_sync_state(true);
+                                if let Some(tray) = app_handle.tray_by_id("main") {
+                                    let _ = tray.set_tooltip(Some(
+                                        "CortexDaemon — Sync Running, Fleet unavailable (see logs)",
                                     ));
                                 }
                                 let _ = refresh_tray_menu(&app_handle);

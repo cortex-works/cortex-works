@@ -18,16 +18,14 @@ use std::{
 use anyhow::{Result, anyhow};
 use tokio::sync::broadcast;
 
+use crate::config;
 use crate::schema::MemoryEntry;
 use crate::storage_client::{client as storage_client, run_async};
 use crate::storage_client::proto::StoreJournalRequest;
 
 /// Default output path: `~/.cortexast/global_memory.jsonl`.
 pub fn default_output_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cortexast")
-        .join("global_memory.jsonl")
+    config::memory_journal_path()
 }
 
 /// Runtime configuration for `JournalWriter`.

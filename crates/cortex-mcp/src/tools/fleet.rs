@@ -985,8 +985,15 @@ fn fleet_get_logs(args: &Value) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-pub(crate) fn fleet_bootstrap_direct(node_name: &str) -> Result<String, String> {
-    fleet_bootstrap(&json!({ "node_name": node_name }))
+pub(crate) fn fleet_bootstrap_direct(
+    node_name: &str,
+    auth_secret_override: Option<&str>,
+) -> Result<String, String> {
+    let mut payload = json!({ "node_name": node_name });
+    if let Some(secret) = auth_secret_override.map(str::trim).filter(|secret| !secret.is_empty()) {
+        payload["auth_secret"] = json!(secret);
+    }
+    fleet_bootstrap(&payload)
 }
 
 fn fleet_bootstrap(args: &Value) -> Result<String, String> {
@@ -1052,8 +1059,18 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| default_remote_install_path(&os_type, &profile.default_workspace_path));
 
-    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+    let auth_secret_plain = if let Some(secret) = args["auth_secret"]
+        .as_str()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+    {
+        secret.to_string()
+    } else {
+        cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret).map_err(|_| {
+            "Fleet Vault auth_secret is unavailable. Re-enter the machine password/key path and deploy again."
+                .to_string()
+        })?
+    };
 
     let mut effective_auth_method = profile.auth_method.clone();
     let mut effective_auth_secret = auth_secret_plain.clone();
@@ -1364,7 +1381,7 @@ fn fleet_batch_bootstrap(args: &Value) -> Result<String, String> {
             let name = name.clone();
             let results = Arc::clone(&results);
             scope.spawn(move || {
-                let entry = match fleet_bootstrap_direct(&name) {
+                let entry = match fleet_bootstrap_direct(&name, None) {
                     Ok(output) => {
                         let parsed = serde_json::from_str::<Value>(&output)
                             .unwrap_or_else(|_| json!({ "raw": output }));
