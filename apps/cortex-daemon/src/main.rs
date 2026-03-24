@@ -403,6 +403,41 @@ fn mcp_log_paths() -> (PathBuf, PathBuf) {
     (dir.join("cortex-mcp.out.log"), dir.join("cortex-mcp.err.log"))
 }
 
+fn daemon_log_path() -> PathBuf {
+    let dir = cortex_runtime_dir().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("daemon.log")
+}
+
+fn append_daemon_log(message: &str) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(daemon_log_path())
+    {
+        let _ = writeln!(file, "[{ts}] {message}");
+    }
+}
+
+fn read_mcp_stderr_tail(max_chars: usize) -> String {
+    let (_, stderr_path) = mcp_log_paths();
+    let Ok(content) = std::fs::read_to_string(stderr_path) else {
+        return "(cortex-mcp stderr log is unavailable)".to_string();
+    };
+    let total_chars = content.chars().count();
+    if total_chars <= max_chars {
+        return content;
+    }
+    content
+        .chars()
+        .skip(total_chars.saturating_sub(max_chars))
+        .collect()
+}
+
 fn mcp_binary_name() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -637,6 +672,10 @@ fn request_platform_startup_permissions(mcp_path: &Path) {
 fn spawn_cortex_mcp_child() -> Result<Child, String> {
     let mcp_path = resolve_cortex_mcp_path()?;
     request_platform_startup_permissions(&mcp_path);
+    append_daemon_log(&format!(
+        "starting cortex-mcp sidecar from {}",
+        mcp_path.display()
+    ));
 
     let (stdout_path, stderr_path) = mcp_log_paths();
     let stdout = OpenOptions::new()
@@ -650,12 +689,35 @@ fn spawn_cortex_mcp_child() -> Result<Child, String> {
         .open(stderr_path)
         .map_err(|e| format!("failed to open cortex-mcp stderr log: {e}"))?;
 
-    Command::new(&mcp_path)
+    let mut child = Command::new(&mcp_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .spawn()
-        .map_err(|e| format!("failed to spawn cortex-mcp ({}): {e}", mcp_path.display()))
+        .map_err(|e| {
+            let reason = format!("failed to spawn cortex-mcp ({}): {e}", mcp_path.display());
+            append_daemon_log(&reason);
+            reason
+        })?;
+
+    // Catch immediate crash loops and mirror the root cause to daemon.log.
+    std::thread::sleep(Duration::from_millis(250));
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            let stderr_tail = read_mcp_stderr_tail(2000);
+            let reason = format!(
+                "cortex-mcp exited immediately with status {status}. stderr tail:\n{stderr_tail}"
+            );
+            append_daemon_log(&reason);
+            Err(reason)
+        }
+        Ok(None) => Ok(child),
+        Err(e) => {
+            let reason = format!("failed to poll cortex-mcp after spawn: {e}");
+            append_daemon_log(&reason);
+            Err(reason)
+        }
+    }
 }
 
 fn ensure_cortex_mcp_running(storage: &Arc<Mutex<Option<Child>>>) -> Result<bool, String> {
@@ -667,10 +729,17 @@ fn ensure_cortex_mcp_running(storage: &Arc<Mutex<Option<Child>>>) -> Result<bool
     if let Some(child) = guard.as_mut() {
         match child.try_wait() {
             Ok(None) => return Ok(false),
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
+                let stderr_tail = read_mcp_stderr_tail(2000);
+                append_daemon_log(&format!(
+                    "detected exited cortex-mcp child (status {status}); restarting. stderr tail:\n{stderr_tail}"
+                ));
                 guard.take();
             }
-            Err(error) => return Err(format!("failed to poll cortex-mcp child: {error}")),
+            Err(error) => {
+                append_daemon_log(&format!("failed to poll cortex-mcp child: {error}"));
+                return Err(format!("failed to poll cortex-mcp child: {error}"));
+            }
         }
     }
 
