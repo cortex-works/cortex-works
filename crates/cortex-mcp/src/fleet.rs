@@ -40,6 +40,7 @@
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use std::convert::Infallible;
 
 use anyhow::Result;
 use axum::{
@@ -572,6 +573,63 @@ async fn fleet_get_logs_rest_handler(
     }
 }
 
+/// `GET /fleet/stream-logs?node=<name>&lines=<n>`
+///
+/// Real-time log streaming via Server-Sent Events.
+/// Returns a streaming HTTP/SSE connection that sends log lines.
+async fn fleet_stream_logs_handler(
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let node_name = params.get("node").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let lines: Option<u64> = params
+        .get("lines")
+        .and_then(|s| s.parse().ok());
+
+    if let Some(node_name) = node_name {
+        use axum::response::sse::{Event, Sse};
+        use futures_util::stream;
+
+        let node_name = node_name.to_string();
+        
+        // Create an SSE stream that fetches and returns logs
+        let stream = stream::once(async move {
+            let args = serde_json::json!({
+                "node_name": node_name.clone(),
+                "lines": lines.unwrap_or(50),
+            });
+
+            match tokio::task::spawn_blocking(move || {
+                crate::tools::fleet::fleet_get_logs_direct(&args)
+            })
+            .await
+            {
+                Ok(Ok(logs_str)) => {
+                    // Emit the log content as an SSE event
+                    Ok::<_, Infallible>(
+                        Event::default()
+                            .event("logs")
+                            .data(logs_str)
+                    )
+                }
+                Ok(Err(e)) => {
+                    Ok(Event::default()
+                        .event("error")
+                        .data(format!("Failed to fetch logs: {e}")))
+                }
+                Err(e) => {
+                    Ok(Event::default()
+                        .event("error")
+                        .data(format!("Internal error: {e}")))
+                }
+            }
+        });
+
+        Ok(Sse::new(stream).into_response())
+    } else {
+        Err(StatusCode::BAD_REQUEST)
+    }
+}
+
 async fn fleet_verify_rest_handler(
     Json(body): Json<FleetVerifyRequest>,
 ) -> impl IntoResponse {
@@ -1070,6 +1128,7 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/execute", post(fleet_execute_rest_handler))
         .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))
         .route("/fleet/get-logs", post(fleet_get_logs_rest_handler))
+        .route("/fleet/stream-logs", get(fleet_stream_logs_handler))
         .nest_service("/artifacts", ServeDir::new(artifacts_dir.clone()))
         .with_state(state);
 
