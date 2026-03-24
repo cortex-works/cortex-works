@@ -89,6 +89,73 @@ pub struct FrontendEntry {
     pub is_manual: bool,
 }
 
+const UI_INTENT_MAX_CHARS: usize = 240;
+const UI_DECISION_MAX_CHARS: usize = 1200;
+
+fn truncate_for_ui(value: String, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let clipped: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{clipped}...")
+    } else {
+        clipped
+    }
+}
+
+fn ide_label(value: SourceIde) -> String {
+    match value {
+        SourceIde::Cursor => "cursor",
+        SourceIde::VSCode => "vscode",
+        SourceIde::Windsurf => "windsurf",
+        SourceIde::ClaudeCode => "claude",
+        SourceIde::Codex => "codex",
+        SourceIde::Droid => "droid",
+        SourceIde::Gemini => "gemini",
+        SourceIde::Antigravity => "antigravity",
+        SourceIde::ClaudeDesktop => "claudedesktop",
+        SourceIde::ChatGptWeb => "chatgpt",
+        SourceIde::GeminiWeb => "geminiweb",
+        SourceIde::Trae => "trae",
+        SourceIde::Unknown => "unknown",
+    }
+    .to_string()
+}
+
+fn frontend_entry_from_memory(
+    entry: cortex_sync::schema::MemoryEntry,
+    clip_payload: bool,
+) -> FrontendEntry {
+    let codebase = std::path::Path::new(&entry.project_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&entry.project_path)
+        .to_string();
+
+    FrontendEntry {
+        id: entry.id.to_string(),
+        session_id: entry.session_id.to_string(),
+        intent: if clip_payload {
+            truncate_for_ui(entry.intent, UI_INTENT_MAX_CHARS)
+        } else {
+            entry.intent
+        },
+        decision: if clip_payload {
+            truncate_for_ui(entry.decision, UI_DECISION_MAX_CHARS)
+        } else {
+            entry.decision
+        },
+        codebase,
+        ide: ide_label(entry.source_ide),
+        timestamp: entry.timestamp.to_rfc3339(),
+        tags: entry.tags,
+        files_touched: entry.files_touched,
+        machine_name: entry.machine_name,
+        os_user: entry.os_user,
+        agent_model: entry.agent_model,
+        is_manual: entry.is_manual,
+    }
+}
+
 #[derive(serde::Serialize, Clone)]
 pub struct ChronosCheckpointPayload {
     pub id: String,
@@ -775,46 +842,7 @@ fn get_memories(limit: Option<usize>, since: Option<String>) -> Vec<FrontendEntr
     all.into_iter()
         .rev()
         .take(cap)
-        .map(|e| {
-            let codebase = std::path::Path::new(&e.project_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&e.project_path)
-                .to_string();
-
-            let ide = match e.source_ide {
-                SourceIde::Cursor => "cursor",
-                SourceIde::VSCode => "vscode",
-                SourceIde::Windsurf => "windsurf",
-                SourceIde::ClaudeCode => "claude",
-                SourceIde::Codex => "codex",
-                SourceIde::Droid => "droid",
-                SourceIde::Gemini => "gemini",
-                SourceIde::Antigravity => "antigravity",
-                SourceIde::ClaudeDesktop => "claudedesktop",
-                SourceIde::ChatGptWeb => "chatgpt",
-                SourceIde::GeminiWeb => "geminiweb",
-                SourceIde::Trae => "trae",
-                SourceIde::Unknown => "unknown",
-            }
-            .to_string();
-
-            FrontendEntry {
-                id: e.id.to_string(),
-                session_id: e.session_id.to_string(),
-                intent: e.intent,
-                decision: e.decision,
-                codebase,
-                ide,
-                timestamp: e.timestamp.to_rfc3339(),
-                tags: e.tags,
-                files_touched: e.files_touched,
-                machine_name: e.machine_name,
-                os_user: e.os_user,
-                agent_model: e.agent_model,
-                is_manual: e.is_manual,
-            }
-        })
+        .map(|e| frontend_entry_from_memory(e, true))
         .collect()
 }
 
@@ -1771,51 +1799,16 @@ fn get_memory_timeline(limit: Option<usize>) -> Vec<FrontendEntry> {
     let Ok(pool) = cortex_db::LanceDb::open_default_sync() else {
         return vec![];
     };
-    let Ok(rows) = cortex_db::memory_store::load_all_json(&pool) else {
+    let cap = limit.unwrap_or(300);
+    let fetch_limit = cap.saturating_mul(4).max(cap);
+    let Ok(rows) = cortex_db::memory_store::load_recent_json(&pool, fetch_limit) else {
         return vec![];
     };
-    let cap = limit.unwrap_or(300);
     rows.into_iter()
-        .rev()
         .take(cap)
         .filter_map(|json_str| {
             let e: cortex_sync::schema::MemoryEntry = serde_json::from_str(&json_str).ok()?;
-            let codebase = std::path::Path::new(&e.project_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&e.project_path)
-                .to_string();
-            let ide = match e.source_ide {
-                SourceIde::Cursor => "cursor",
-                SourceIde::VSCode => "vscode",
-                SourceIde::Windsurf => "windsurf",
-                SourceIde::ClaudeCode => "claude",
-                SourceIde::Codex => "codex",
-                SourceIde::Droid => "droid",
-                SourceIde::Gemini => "gemini",
-                SourceIde::Antigravity => "antigravity",
-                SourceIde::ClaudeDesktop => "claudedesktop",
-                SourceIde::ChatGptWeb => "chatgpt",
-                SourceIde::GeminiWeb => "geminiweb",
-                SourceIde::Trae => "trae",
-                SourceIde::Unknown => "unknown",
-            }
-            .to_string();
-            Some(FrontendEntry {
-                id: e.id.to_string(),
-                session_id: e.session_id.to_string(),
-                intent: e.intent,
-                decision: e.decision,
-                codebase,
-                ide,
-                timestamp: e.timestamp.to_rfc3339(),
-                tags: e.tags,
-                files_touched: e.files_touched,
-                machine_name: e.machine_name,
-                os_user: e.os_user,
-                agent_model: e.agent_model,
-                is_manual: e.is_manual,
-            })
+            Some(frontend_entry_from_memory(e, true))
         })
         .collect()
 }

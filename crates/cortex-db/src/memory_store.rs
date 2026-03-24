@@ -267,6 +267,31 @@ pub fn load_all_json(db: &LanceDb) -> Result<Vec<String>> {
     })
 }
 
+/// Load a bounded number of recent entries as raw JSON strings.
+///
+/// The table append order tracks ingestion order, so taking a limited tail here
+/// avoids a full-table scan for dashboard-style views while still returning the
+/// newest rows first in practice.
+pub fn load_recent_json(db: &LanceDb, limit: usize) -> Result<Vec<String>> {
+    block(async {
+        let table = get_table(db).await?;
+        let batches: Vec<RecordBatch> = table.query().limit(limit).execute().await?.try_collect().await?;
+
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for batch in &batches {
+            for i in 0..batch.num_rows() {
+                let data = read_str(batch, "data", i);
+                let ts = read_str(batch, "ts", i);
+                if !data.is_empty() {
+                    rows.push((ts, data));
+                }
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(rows.into_iter().map(|(_, d)| d).collect())
+    })
+}
+
 /// Load entries for a specific project path, ordered by timestamp ascending.
 pub fn load_by_project(db: &LanceDb, project_path: &str) -> Result<Vec<String>> {
     block(async {
