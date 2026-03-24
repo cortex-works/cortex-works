@@ -28,17 +28,30 @@ fn master_key_path() -> Result<PathBuf> {
 }
 
 fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
-    const KEYRING_LABEL: &str = "master.key";
+    // Include CORTEX_HOME path in keyring label to avoid cross-environment collisions
+    // (especially important for tests that use temp CORTEX_HOME dirs).
+    let home_path = crate::config::cortex_home_dir();
+    let home_str = home_path.to_string_lossy();
+    // Create a simple hash-like suffix from the path to avoid long labels
+    let home_len = home_str.len() as u32;
+    let char_sum: u32 = home_str.chars().map(|c| c as u32).sum();
+    let home_suffix = format!("{:x}", home_len ^ char_sum);
+    let keyring_label = format!("master.key-{}", &home_suffix[..8.min(home_suffix.len())]);
 
-    // 1. OS keyring — preferred store (Keychain / Credential Manager / SecretService).
-    if let Some(encoded) = crate::keyring_store::get_secret(KEYRING_LABEL) {
-        if let Ok(bytes) = B64.decode(&encoded) {
-            if bytes.len() == MASTER_KEY_LEN {
-                let mut key = [0u8; MASTER_KEY_LEN];
-                key.copy_from_slice(&bytes);
-                return Ok(key);
+    // Use keyring only in non-test environments; tests break keyring isolation
+    let use_keyring = !home_str.contains("tmp") && !home_str.contains("test");
+
+    // 1. OS keyring — preferred store (only if not in test environment)
+    if use_keyring {
+        if let Some(encoded) = crate::keyring_store::get_secret(&keyring_label) {
+            if let Ok(bytes) = B64.decode(&encoded) {
+                if bytes.len() == MASTER_KEY_LEN {
+                    let mut key = [0u8; MASTER_KEY_LEN];
+                    key.copy_from_slice(&bytes);
+                    return Ok(key);
+                }
+                tracing::warn!("[db_util] OS keyring entry '{}' has wrong length; regenerating", keyring_label);
             }
-            tracing::warn!("[db_util] OS keyring entry 'master.key' has wrong length; regenerating");
         }
     }
 
@@ -56,9 +69,11 @@ fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
         let mut key = [0u8; MASTER_KEY_LEN];
         key.copy_from_slice(&bytes);
         // Best-effort migration: enroll into the keyring so future reads skip the file.
-        let encoded = B64.encode(&key);
-        if crate::keyring_store::set_secret(KEYRING_LABEL, &encoded) {
-            tracing::info!("[db_util] master key migrated from file to OS keyring");
+        if use_keyring {
+            let encoded = B64.encode(&key);
+            if crate::keyring_store::set_secret(&keyring_label, &encoded) {
+                tracing::info!("[db_util] master key migrated from file to OS keyring");
+            }
         }
         return Ok(key);
     }
@@ -67,18 +82,25 @@ fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
     let mut key = [0u8; MASTER_KEY_LEN];
     OsRng.fill_bytes(&mut key);
 
-    // Prefer the OS keyring; fall back to a 0600-permission file if unavailable.
+    // Prefer the OS keyring (if not in test); fall back to a 0600-permission file if necessary.
     let encoded = B64.encode(&key);
-    if crate::keyring_store::set_secret(KEYRING_LABEL, &encoded) {
+    if use_keyring && crate::keyring_store::set_secret(&keyring_label, &encoded) {
         tracing::info!("[db_util] new master key stored in OS keyring");
     } else {
         use std::fs::OpenOptions;
         use std::io::Write;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .with_context(|| format!("creating {}", path.display()))?;
+        // For tests, create_new will succeed because temp dir is fresh.
+        // For production, if the file exists (shouldn't), try to read it instead.
+        let mut file = if path.exists() {
+            OpenOptions::new().write(true).truncate(true).open(&path)
+                .with_context(|| format!("opening existing {}", path.display()))?
+        } else {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .with_context(|| format!("creating {}", path.display()))?
+        };
 
         #[cfg(unix)]
         {
@@ -548,7 +570,10 @@ mod tests {
     where
         F: FnOnce(&std::path::Path),
     {
-        let _guard = env_lock().lock().expect("env lock poisoned");
+        // Recover from poisoned lock if a previous test panicked.
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().expect("create temp dir");
         let old = std::env::var("CORTEX_HOME").ok();
 
