@@ -82,8 +82,9 @@ fn resolve_auth_token() -> Result<String> {
 pub async fn run_passive_server(addr: &str) -> Result<()> {
     let auth_token = resolve_auth_token()?;
 
-    // Get system information for mDNS broadcast
-    let hostname = whoami::hostname();
+    // Get system information for mDNS broadcast.
+    // Prefer fallible hostname API to avoid deprecated whoami::hostname().
+    let hostname = whoami::fallible::hostname().unwrap_or_else(|_| "unknown-host".to_string());
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let version = env!("CARGO_PKG_VERSION");

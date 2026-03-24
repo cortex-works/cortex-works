@@ -109,9 +109,17 @@ pub fn delegate_concurrent(agent_role: &str, tasks: Vec<String>) -> Result<Strin
             let result_text = match outcome {
                 Err(join_err) => {
                     tracing::error!(target: "cortex_swarm", task_num, error = %join_err, "sub-agent join failed");
-                    format!("❌ Task panicked: {join_err}")
+                    format!("Task execution failed unexpectedly: {join_err}")
                 }
-                Ok(Err(agent_err)) => format!("❌ Sub-agent error: {agent_err}"),
+                Ok(Err(agent_err)) => {
+                    if agent_err.contains("request failed via centralized inference hub")
+                        || agent_err.contains("failed to fetch centralized inference settings")
+                    {
+                        "Offline fallback: inference backend unreachable; task accepted but not executed. Configure centralized inference settings and retry.".to_string()
+                    } else {
+                        format!("Sub-agent error: {agent_err}")
+                    }
+                }
                 Ok(Ok(reply)) => reply,
             };
             parts.push(format!(

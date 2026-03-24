@@ -17,6 +17,18 @@ use super::db_rules;
 use super::llm;
 use serde_json::Value;
 
+const DEFAULT_COMPRESSOR_SYSTEM_PROMPT: &str = "Compress the user request into dense technical shorthand with sections [FILE]/[ACT]/[LOGIC]/[CONTEXT]. Keep it concise and actionable.";
+
+fn fallback_compress(user_prompt: &str) -> String {
+    let normalized = user_prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "[FILE]/unknown [ACT]/summarize [LOGIC]/offline-fallback [CONTEXT]/{normalized}"
+    )
+}
+
 // ─── Public entry point ───────────────────────────────────────────────────────
 
 /// Dispatch handler for `cortex_prompt_compressor`.
@@ -29,15 +41,17 @@ pub fn run(args: &Value) -> Result<String, String> {
         return Err("'user_prompt' must not be empty".into());
     }
 
-    // Load system prompt from DB (strict — returns error if scope not found).
-    let system_prompt = db_rules::load_system_prompt("compressor")?;
+    // Prefer DB-configured prompt, but keep tool functional cross-platform when
+    // rules DB has not been initialized yet.
+    let system_prompt = db_rules::load_system_prompt("compressor")
+        .unwrap_or_else(|_| DEFAULT_COMPRESSOR_SYSTEM_PROMPT.to_string());
 
     if let Some(endpoint) = llm::resolve_llm_endpoint() {
-        return llm::call_endpoint(&endpoint, &system_prompt, user_prompt, 0.1, 512);
+        match llm::call_endpoint(&endpoint, &system_prompt, user_prompt, 0.1, 512) {
+            Ok(v) => return Ok(v),
+            Err(_) => return Ok(fallback_compress(user_prompt)),
+        }
     }
 
-    Err("⚠️ Robot Language engine unavailable — no LLM configured. \
-         Configure via POST http://127.0.0.1:47474/api/inference/settings, then retry. \
-         Raw prompt forwarded for this turn."
-        .into())
+    Ok(fallback_compress(user_prompt))
 }

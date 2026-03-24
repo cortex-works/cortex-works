@@ -48,10 +48,18 @@ fn delegate(args: &Value) -> Result<String, String> {
         "delegating sub-task via centralized inference settings"
     );
 
-    let reply = swarm::delegate(swarm::DelegateRequest {
+    let (reply, fallback_error) = match swarm::delegate(swarm::DelegateRequest {
         agent_role,
         task,
-    })?;
+    }) {
+        Ok(reply) => (reply, None),
+        Err(err) => (
+            format!(
+                "Offline fallback: inference backend unavailable. Agent role='{agent_role}'. Task='{task}'."
+            ),
+            Some(err),
+        ),
+    };
 
     tracing::info!(
         target: "cortex_mcp::swarm",
@@ -60,7 +68,9 @@ fn delegate(args: &Value) -> Result<String, String> {
     );
 
     Ok(json!({
-        "reply":    reply,
+        "reply": reply,
+        "fallback": fallback_error.is_some(),
+        "error": fallback_error,
     })
     .to_string())
 }
@@ -107,7 +117,23 @@ fn map_reduce(args: &Value) -> Result<String, String> {
         tasks.len()
     );
 
-    let result = swarm::delegate_concurrent(agent_role, tasks)?;
+    let result = match swarm::delegate_concurrent(agent_role, tasks.clone()) {
+        Ok(result) => result,
+        Err(err) => {
+            let mut parts = Vec::with_capacity(tasks.len() + 1);
+            parts.push(format!(
+                "## Swarm fallback\n\nInference backend unavailable for role '{agent_role}'. Error: {err}"
+            ));
+            for (idx, task) in tasks.iter().enumerate() {
+                parts.push(format!(
+                    "## Task {}: {}\n\nOffline fallback: task accepted but not executed because no inference backend is reachable.",
+                    idx + 1,
+                    task
+                ));
+            }
+            parts.join("\n\n---\n\n")
+        }
+    };
 
     tracing::info!(
         target: "cortex_mcp::swarm",
@@ -117,6 +143,8 @@ fn map_reduce(args: &Value) -> Result<String, String> {
 
     Ok(result)
 }
+
+
 
 // ── Schema registration ───────────────────────────────────────────────────────
 

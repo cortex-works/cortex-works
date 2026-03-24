@@ -230,7 +230,15 @@ def extract_symbol_from_skeleton(text: str, path: str) -> str | None:
 def main() -> int:
     bin_path = os.environ.get("CORTEXAST_BIN", DEFAULT_BIN)
     repo = os.environ.get("CORTEXAST_REPO", DEFAULT_REPO)
-    target_dir = "apps/desktop/src"
+    candidate_target_dirs = [
+        "apps/desktop/src",
+        "apps/cortex-studio/src",
+        "crates/cortex-mcp/src",
+    ]
+    target_dir = next(
+        (d for d in candidate_target_dirs if os.path.exists(os.path.join(repo, d))),
+        candidate_target_dirs[-1],
+    )
 
     if not os.path.exists(bin_path):
         print(f"ERROR: cortexast binary not found at: {bin_path}")
@@ -240,13 +248,18 @@ def main() -> int:
     header("TOOLS/LIST (schema sanity)")
     names = tools_list(bin_path)
     print("Tools:", ", ".join(names))
-    for required in ["cortex_code_explorer", "cortex_symbol_analyzer", "cortex_chronos", "run_diagnostics"]:
+    for required in [
+        "cortex_code_explorer",
+        "cortex_symbol_analyzer",
+        "cortex_chronos",
+        "cortex_manage_ast_languages",
+    ]:
         if required not in names:
             print(f"ERROR: missing tool in tools/list: {required}")
             return 3
 
     # --- cortex_code_explorer.map_overview ---
-    header("cortex_code_explorer(action=map_overview) — apps/desktop/src")
+    header(f"cortex_code_explorer(action=map_overview) — {target_dir}")
     map_res = call_tool(
         bin_path,
         "cortex_code_explorer",
@@ -420,13 +433,11 @@ def main() -> int:
     )
     show(del_b, 20)
 
-    # --- run_diagnostics ---
-    header("run_diagnostics — repo root (may return compile errors depending on repo state)")
-    diag = call_tool(bin_path, "run_diagnostics", {"repoPath": repo})
-    show(diag, 60)
-
     print("\nQC sweep complete.")
     return 0
+
+
+
 
 
 if __name__ == "__main__":

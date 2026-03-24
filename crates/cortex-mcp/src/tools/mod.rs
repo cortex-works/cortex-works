@@ -938,14 +938,82 @@ fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Resu
         "analyze_symbol" => {
             let symbol = args.get("symbol_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
                 .ok_or_else(|| "Error: Action 'analyze_symbol' requires 'symbol_name'.".to_string())?;
-            let mut mapped = serde_json::Map::new();
-            mapped.insert("symbol_name".to_string(), serde_json::json!(symbol));
-            for key in ["file_path", "read_source"] {
-                if let Some(v) = args.get(key) {
-                    mapped.insert(key.to_string(), v.clone());
+
+            let target_dir = args
+                .get("project_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| args.get("target_dir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
+                .unwrap_or(".");
+
+            let repo_path = args
+                .get("project_path")
+                .or_else(|| args.get("repoPath"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".");
+
+            let usages = ast_execute(
+                ast_state,
+                "cortex_symbol_analyzer",
+                &serde_json::json!({
+                    "action": "find_usages",
+                    "symbol_name": symbol,
+                    "target_dir": target_dir,
+                    "repoPath": repo_path,
+                }),
+            )?;
+
+            let implementations = ast_execute(
+                ast_state,
+                "cortex_symbol_analyzer",
+                &serde_json::json!({
+                    "action": "find_implementations",
+                    "symbol_name": symbol,
+                    "target_dir": target_dir,
+                    "repoPath": repo_path,
+                }),
+            )?;
+
+            let blast_radius = ast_execute(
+                ast_state,
+                "cortex_symbol_analyzer",
+                &serde_json::json!({
+                    "action": "blast_radius",
+                    "symbol_name": symbol,
+                    "target_dir": target_dir,
+                    "repoPath": repo_path,
+                }),
+            )?;
+
+            let source = if args.get("read_source").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(path) = args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    Some(ast_execute(
+                        ast_state,
+                        "cortex_symbol_analyzer",
+                        &serde_json::json!({
+                            "action": "read_source",
+                            "path": path,
+                            "symbol_name": symbol,
+                            "repoPath": repo_path,
+                        }),
+                    )?)
+                } else {
+                    None
                 }
-            }
-            ast_execute(ast_state, "cortex_symbol_analyzer", &serde_json::Value::Object(mapped))
+            } else {
+                None
+            };
+
+            Ok(serde_json::json!({
+                "symbol_name": symbol,
+                "target_dir": target_dir,
+                "usages": usages,
+                "implementations": implementations,
+                "blast_radius": blast_radius,
+                "source": source,
+            })
+            .to_string())
         }
         "search_exact" => {
             let q = args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
@@ -966,6 +1034,10 @@ fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Resu
         )),
     }
 }
+
+
+
+
 
 /// **not** routable here to prevent infinite recursion.
 ///

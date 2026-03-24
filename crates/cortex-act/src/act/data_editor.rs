@@ -106,16 +106,20 @@ fn upsert_into_parent(
     }
 
     let segments = parse_path(target);
-    if segments.len() < 2 {
+    if segments.is_empty() {
         anyhow::bail!(
-            "Cannot upsert at '{}': path needs at least two segments \
-             (e.g., $.parent.new_key)",
+            "Cannot upsert at '{}': path must include at least one key \
+             (e.g., $.new_key or $.parent.new_key)",
             target
         );
     }
 
     let new_key = segments.last().unwrap().clone();
-    let parent_path = format!("$.{}", segments[..segments.len() - 1].join("."));
+    let parent_path = if segments.len() == 1 {
+        "$".to_string()
+    } else {
+        format!("$.{}", segments[..segments.len() - 1].join("."))
+    };
 
     let (parent_start, parent_end) = find_node_range(source, lang, ext, &parent_path)
         .with_context(|| {
@@ -171,6 +175,18 @@ fn upsert_into_parent(
         &source[abs_close..]
     ))
 }
+
+
+
+
+
+
+
+
+
+
+
+
 
 /// Parse a simple JSONPath-like string into segments
 /// Coerce a user-supplied value string into a valid JSON token.
@@ -504,6 +520,22 @@ mod tests {
         assert!(
             result.contains("\"test\":\"jest\""),
             "should insert into empty object: {}",
+            result
+        );
+    }
+
+    #[test]
+    fn upsert_adds_root_level_key() {
+        let path = write_temp_json(r#"{"name":"validation"}"#);
+        let edits = vec![super::DataEdit {
+            target: "$.version".to_string(),
+            action: "set".to_string(),
+            value: Some("1.0".to_string()),
+        }];
+        let result = super::apply_data_edits(&path, edits).unwrap();
+        assert!(
+            result.contains("\"version\":1.0") || result.contains("\"version\":\"1.0\""),
+            "should insert root key: {}",
             result
         );
     }
