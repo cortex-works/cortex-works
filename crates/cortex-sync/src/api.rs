@@ -498,8 +498,14 @@ pub struct PendingQueueItem {
     pub source_ide: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default = "default_auto_inject_prompt")]
+    pub auto_inject_prompt: bool,
     #[serde(default)]
     pub agent_model: Option<String>,
+}
+
+fn default_auto_inject_prompt() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -635,6 +641,7 @@ fn source_ide_slug(source: &SourceIde) -> &'static str {
         SourceIde::ChatGptWeb => "chatgpt",
         SourceIde::GeminiWeb => "geminiweb",
         SourceIde::Trae => "trae",
+        SourceIde::Manual => "manual",
         SourceIde::Unknown => "unknown",
     }
 }
@@ -645,6 +652,7 @@ fn normalize_source_ide_filter(value: &str) -> String {
         "vscode_copilot" | "vscode" => "vscode".to_string(),
         "chatgpt" | "chat_gpt_web" | "chatgpt_web" => "chatgpt".to_string(),
         "gemini_web" | "geminiweb" => "geminiweb".to_string(),
+        "manual" => "manual".to_string(),
         other => other.to_string(),
     }
 }
@@ -1218,6 +1226,7 @@ fn parse_source_ide(value: Option<&str>) -> SourceIde {
         Some("trae") => SourceIde::Trae,
         Some("claude") | Some("claudecode") => SourceIde::ClaudeCode,
         Some("antigravity") => SourceIde::Antigravity,
+        Some("manual") => SourceIde::Manual,
         _ => SourceIde::Unknown,
     }
 }

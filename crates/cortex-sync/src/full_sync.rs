@@ -586,6 +586,7 @@ fn ide_label(source: &SourceIde) -> &'static str {
         SourceIde::ChatGptWeb => "ChatGPT Web",
         SourceIde::GeminiWeb => "Gemini Web",
         SourceIde::Trae => "Trae IDE",
+        SourceIde::Manual => "Manual",
         SourceIde::Unknown => "Unknown",
     }
 }

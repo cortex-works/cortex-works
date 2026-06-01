@@ -38,6 +38,7 @@ pub enum SourceIde {
     ClaudeDesktop,
     ChatGptWeb,
     GeminiWeb,
+    Manual,
     #[default]
     Unknown,
 }

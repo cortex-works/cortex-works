@@ -41,6 +41,7 @@ const DEFAULT_IDE_SETTINGS = {
     normalizeTimeout: 30,          // seconds
     normalizePrompt:  DEFAULT_NORMALIZE_PROMPT,
     chunkCharLimit:   800,         // chars per chunk (auto-tuned by probe)
+  autoInjectPrompt: true,
   originLanguage:   'auto',
   translateAnswer:  true,
   answerTranslatePrompt: DEFAULT_ANSWER_TRANSLATE_PROMPT,
@@ -56,6 +57,7 @@ function configuredIdeDefaults() {
   const config = vscode.workspace.getConfiguration('cortexChat');
   return Object.assign({}, DEFAULT_IDE_SETTINGS, {
     normalizePrompt: config.get('normalizePrompt', DEFAULT_IDE_SETTINGS.normalizePrompt),
+    autoInjectPrompt: config.get('autoInjectPrompt', DEFAULT_IDE_SETTINGS.autoInjectPrompt),
     originLanguage: config.get('originLanguage', DEFAULT_IDE_SETTINGS.originLanguage),
     translateAnswer: config.get('translateAnswer', DEFAULT_IDE_SETTINGS.translateAnswer),
     answerTranslatePrompt: config.get('answerTranslatePrompt', DEFAULT_IDE_SETTINGS.answerTranslatePrompt),
@@ -565,8 +567,17 @@ class CortexChatViewProvider {
             '      <p class="settings-hint" id="auto-tune-notice">Max chars per translation chunk. Auto Tune sets this from model context window.</p>',
             '    </div>',
             '    <div class="settings-group">',
+            '      <label class="settings-label" for="s-auto-inject">Auto Inject Message to Agent Prompt Chat</label>',
+            '      <select id="s-auto-inject" class="settings-select">',
+            '        <option value="true">Enabled</option>',
+            '        <option value="false">Disabled</option>',
+            '      </select>',
+            '      <p class="settings-hint">When disabled, prompts are still queued so you can wait for and sync answers as usual.</p>',
+            '    </div>',
+            '    <div class="settings-group">',
             '      <label class="settings-label" for="s-origin-language">Origin Prompt Language</label>',
             '      <select id="s-origin-language" class="settings-select">',
+            '        <option value="none">Not translate prompt</option>',
             '        <option value="auto">Auto detect from prompt</option>',
             '        <option value="english">English</option>',
             '        <option value="thai">Thai</option>',
@@ -946,11 +957,13 @@ function detectOriginLanguage(text){
 function resolveOriginLanguage(itemOrPrompt, promptText){
   if(typeof itemOrPrompt==='string'&&arguments.length===1){
     var configured=IDE_SETTINGS.originLanguage||'auto';
+    if(configured==='none')return 'none';
     return configured==='auto'?detectOriginLanguage(itemOrPrompt):configured;
   }
   var item=itemOrPrompt||{};
   if(item.origin_language)return item.origin_language;
   var configuredLanguage=IDE_SETTINGS.originLanguage||'auto';
+  if(configuredLanguage==='none')return 'none';
   if(configuredLanguage!=='auto')return configuredLanguage;
   return detectOriginLanguage(promptText||item.intent||'');
 }
@@ -1024,7 +1037,7 @@ function maybeTranslateAgentAnswer(item, decision){
   if(!translatedDecision)return Promise.resolve(translatedDecision);
   if(IDE_SETTINGS.translateAnswer!==true&&IDE_SETTINGS.translateAnswer!=='true')return Promise.resolve(translatedDecision);
   var originLanguage=resolveOriginLanguage(item, item&&item.intent);
-  if(!originLanguage||originLanguage==='english')return Promise.resolve(translatedDecision);
+  if(!originLanguage||originLanguage==='english'||originLanguage==='none')return Promise.resolve(translatedDecision);
   var promptEl=document.getElementById('s-answer-prompt');
   var template=promptEl&&promptEl.value.trim()?promptEl.value.trim():(IDE_SETTINGS.answerTranslatePrompt||DEFAULT_ANSWER_TRANSLATE_PROMPT);
   var systemPrompt=expandPromptTemplate(template, {
@@ -1386,6 +1399,7 @@ function send(){
     return { activeFile:'', languageId:'' };
   }).then(function(editorContext){
     var originLanguage=resolveOriginLanguage(t);
+    var autoInjectPrompt=IDE_SETTINGS.autoInjectPrompt===true||IDE_SETTINGS.autoInjectPrompt==='true';
     var item={
       id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),
       intent:t,
@@ -1393,6 +1407,7 @@ function send(){
       active_file:editorContext.activeFile||'',
       language_id:editorContext.languageId||'',
       origin_language:originLanguage,
+      auto_inject_prompt:autoInjectPrompt,
       timestamp_ms:Date.now(),
       decision:'',
       source_ide:sourceIde(),
@@ -1548,6 +1563,7 @@ function populateIdeFields(s){
   setVal('s-normalize',  s.normalizeMode||'auto');
   setVal('s-norm-timeout',s.normalizeTimeout||30);
   setVal('s-chunk-limit', s.chunkCharLimit||800);
+  setVal('s-auto-inject', s.autoInjectPrompt===false?'false':'true');
   setVal('s-origin-language', s.originLanguage||'auto');
   setVal('s-norm-prompt', s.normalizePrompt||DEFAULT_NORMALIZE_PROMPT);
   setVal('s-answer-translate', s.translateAnswer===false?'false':'true');
@@ -1594,6 +1610,7 @@ if(_saveSettingsBtn)_saveSettingsBtn.addEventListener('click',function(){
     normalizeMode:gv('s-normalize'),
     normalizeTimeout:parseInt(gv('s-norm-timeout'),10)||30,
     chunkCharLimit:parseInt(gv('s-chunk-limit'),10)||800,
+    autoInjectPrompt:gv('s-auto-inject')==='true',
     originLanguage:gv('s-origin-language')||'auto',
     normalizePrompt:gv('s-norm-prompt').trim()||DEFAULT_NORMALIZE_PROMPT,
     translateAnswer:gv('s-answer-translate')==='true',

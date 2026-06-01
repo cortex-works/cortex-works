@@ -13,6 +13,7 @@ import ToolStatsPage from "./pages/ToolStatsPage";
 import FullSyncPage from "./pages/FullSyncPage";
 import ImportExportPage from "./pages/ImportExportPage";
 import CodebasesPage from "./pages/CodebasesPage";
+import ManualChatPage from "./pages/ManualChatPage";
 import AstOverviewPage from "./pages/ast/Overview";
 import AstManagerPage from "./pages/ast/AstManager";
 import CodebaseSyncPage from "./pages/ast/CodebaseSync";
@@ -65,6 +66,7 @@ export default function App() {
           <Route path="/chronos" element={<ChronosPage />} />
           <Route path="/timeline" element={<TimelinePage />} />
           <Route path="/topics" element={<TopicsPage />} />
+          <Route path="/manual-chat" element={<ManualChatPage />} />
           <Route path="/codebase" element={<ByCodebasePage />} />
           <Route path="/device" element={<ByDevicePage />} />
 
