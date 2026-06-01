@@ -21,7 +21,6 @@ Supporting crates and apps:
 | `cortex-scout` | Web search, fetch, crawl, and research pipeline |
 | `apps/cortex-daemon` | Tray daemon and readiness orchestrator |
 | `apps/cortex-studio` | Tauri desktop control plane |
-| `apps/cortex-chat-app` | Web-first responsive manual chat app (mobile + desktop browser) |
 | `apps/cortex-chat-ext` | VS Code chat sidebar and prompt handoff |
 
 ## Release Build
@@ -64,7 +63,6 @@ For full workspace packaging, use `scripts/build_release.sh` instead of running 
 
 Notes:
 - `./scripts/build_daemon.sh` and `./scripts/build_studio.sh` detect `macOS`, `Windows`, and `Linux`, then run `cargo tauri build` and print the generated bundle or installer artifacts for that platform.
-- `./scripts/build_chat_app.sh` builds the browser bundle for `apps/cortex-chat-app`.
 - `./scripts/install_app.sh` performs the install flow on macOS and skips installation on Windows/Linux after building the platform artifacts.
 - `./scripts/build_studio.sh` bootstraps frontend dependencies automatically when needed.
 - `./scripts/build_chat_ext.sh`, `./scripts/install_chat_ext.sh`, and `./scripts/release_chat_ext.sh` are the supported root wrappers for the chat extension build, local install, and release flows.
@@ -114,20 +112,17 @@ Notes:
 - [TOOL_CATALOG.md](docs/TOOL_CATALOG.md)
 - [apps/cortex-studio/VERSION_MATRIX.md](apps/cortex-studio/VERSION_MATRIX.md)
 
-## Cortex Chat App (Web-First)
+## Prompt Workspace In Studio
 
-`apps/cortex-chat-app` is intentionally browser-first and responsive for mobile and desktop usage.
+Manual chat and chat settings are integrated into `apps/cortex-studio` under the **Prompt Workspace** menu:
+
+- `/#/chat` for Manual Chat
+- `/#/chat/settings` for Chat Settings
+
+Run Studio in web mode for browser testing:
 
 ```bash
-cd apps/cortex-chat-app
+cd apps/cortex-studio
 npm install
-npm run dev
+npm run dev -- --host
 ```
-
-Build deployable static assets:
-
-```bash
-bash scripts/build_chat_app.sh
-```
-
-Production output is emitted to `apps/cortex-chat-app/dist`.
