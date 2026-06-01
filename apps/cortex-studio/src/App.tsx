@@ -22,6 +22,8 @@ import IdeSettingsPage from "./pages/IdeSettingsPage";
 import ProjectMapPage from "./pages/ProjectMapPage";
 import CodeIndexPage from "./pages/CodeIndexPage";
 import FleetPage from "./pages/FleetPage";
+import ManualChatPage from "./pages/ManualChatPage";
+import ChatSettingsPage from "./pages/ChatSettingsPage";
 
 type CortexSyncEventDetail = {
   type: string;
@@ -84,6 +86,10 @@ export default function App() {
 
           {/* ── Fleet ───────────────────────────────── */}
           <Route path="/fleet" element={<FleetPage />} />
+
+          {/* ── Prompt Workspace ───────────────────── */}
+          <Route path="/chat" element={<ManualChatPage />} />
+          <Route path="/chat/settings" element={<ChatSettingsPage />} />
 
           {/* ── Settings ─────────────────────────────── */}
           <Route path="/settings" element={<SettingsPage />} />

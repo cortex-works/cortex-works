@@ -51,19 +51,42 @@ function SyncBadge() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function Layout() {
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const isTauriRuntime =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-surface-0 text-white font-sans">
 
       {/* ── Global drag region across the top edge ────────────────────────── */}
-      <div className="fixed inset-x-0 top-0 h-7 z-50" data-tauri-drag-region />
+      {isTauriRuntime && <div className="fixed inset-x-0 top-0 h-7 z-50" data-tauri-drag-region />}
 
       {/* ── Status pill pinned to the screen edge ─────────────────────────── */}
       <div className="fixed top-2 right-4 z-[60] pointer-events-none">
         <SyncBadge />
       </div>
 
+      {/* ── Mobile menu toggle ─────────────────────────────────────────────── */}
+      <button
+        type="button"
+        onClick={() => setMobileSidebarOpen((value) => !value)}
+        className="fixed left-3 top-2 z-[60] rounded-md border border-border bg-surface-2 px-2.5 py-1 text-[12px] font-medium text-zinc-200 lg:hidden"
+      >
+        Menu
+      </button>
+
+      {mobileSidebarOpen && (
+        <button
+          type="button"
+          aria-label="Close sidebar overlay"
+          onClick={() => setMobileSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-black/45 lg:hidden"
+        />
+      )}
+
       {/* ── Sidebar ─────────────────────────────────────────────────────────── */}
-      <Sidebar />
+      <Sidebar isOpen={mobileSidebarOpen} onClose={() => setMobileSidebarOpen(false)} />
 
       {/* ── Main content ────────────────────────────────────────────────────── */}
       <main className="flex-1 flex flex-col overflow-hidden pt-7 min-w-0">

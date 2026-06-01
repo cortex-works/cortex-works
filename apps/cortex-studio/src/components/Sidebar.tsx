@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { NavLink } from "react-router-dom";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -35,6 +34,13 @@ const IconDevice = () => (
 const IconChat = () => (
   <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
     <path d="M4.5 13.5L2 15v-4.5A6.5 6.5 0 118 14.5c-1.2 0-2.3-.3-3.4-.8" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const IconCog = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+    strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="2.2" />
+    <path d="M8 1.5V3M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" strokeWidth="1.6" />
   </svg>
 );
 const IconRules = () => (
@@ -221,6 +227,7 @@ function StatusFooter() {
     let mounted = true;
     const probe = async () => {
       try {
+        const { invoke } = await import("@tauri-apps/api/core");
         const val = await invoke<boolean>("is_syncing");
         if (mounted) setSyncing(val);
       } catch {
@@ -268,9 +275,26 @@ function ProjectsPanel() {
   const [error, setError] = useState(false);
 
   useEffect(() => {
-    invoke<{ count: number; projects: ProjectEntry[] }>("get_project_map")
-      .then((res) => setProjects(res.projects ?? []))
-      .catch(() => setError(true));
+    let mounted = true;
+    async function loadProjects() {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const res = await invoke<{ count: number; projects: ProjectEntry[] }>("get_project_map");
+        if (mounted) {
+          setProjects(res.projects ?? []);
+        }
+      } catch {
+        if (mounted) {
+          setError(true);
+        }
+      }
+    }
+
+    void loadProjects();
+
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   if (error || projects.length === 0) return null;
@@ -320,9 +344,21 @@ function OrgBrand() {
   );
 }
 
-export default function Sidebar() {
+export default function Sidebar({
+  isOpen,
+  onClose,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+}) {
   return (
-    <aside className="w-56 shrink-0 flex flex-col h-full bg-surface-1 border-r border-border pt-2">
+    <aside
+      className={[
+        "w-56 shrink-0 flex flex-col h-full bg-surface-1 border-r border-border pt-2",
+        "fixed inset-y-0 left-0 z-50 transform transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0",
+        isOpen ? "translate-x-0" : "-translate-x-full",
+      ].join(" ")}
+    >
 
       {/* ── Org Brand ──────────────────────────────────────────────────── */}
       <OrgBrand />
@@ -343,7 +379,15 @@ export default function Sidebar() {
       <WorkspaceBadge />
 
       {/* ── Navigation groups ────────────────────────────────────────────── */}
-      <nav className="flex-1 overflow-y-auto px-2 space-y-1 pb-2">
+      <nav
+        className="flex-1 overflow-y-auto px-2 space-y-1 pb-2"
+        onClick={(event) => {
+          const target = event.target as HTMLElement;
+          if (target.closest("a")) {
+            onClose();
+          }
+        }}
+      >
         <Section label="Cortex Memory">
           <NavItem to="/dashboard" icon={<IconDashboard />} label="Analytics" />
           <NavItem to="/brain" icon={<IconBrain />} label="Brain" />
@@ -373,6 +417,11 @@ export default function Sidebar() {
 
         <Section label="Fleet">
           <NavItem to="/fleet" icon={<IconFleet />} label="Command Dashboard" />
+        </Section>
+
+        <Section label="Prompt Workspace">
+          <NavItem to="/chat" icon={<IconChat />} label="Manual Chat" />
+          <NavItem to="/chat/settings" icon={<IconCog />} label="Chat Settings" />
         </Section>
 
         {/* ── Bottom divider + Settings ───────────────────────────────── */}
