@@ -845,7 +845,7 @@ export default function ManualChatPage() {
     : `${defaultProvider.toUpperCase()} / ${defaultGlobalModel || "Not set"}`;
   const routingStatusMessage = routingNotice
     ? routingNotice === "Failed to fetch"
-      ? "Backend offline. Start cortex-sync or CortexDaemon to load live routing details."
+      ? "Backend offline. Start CortexDaemon to load live routing details."
       : routingNotice
     : null;
 
@@ -1256,7 +1256,7 @@ export default function ManualChatPage() {
                 <div className="rounded-2xl border border-border bg-surface-2 px-4 py-3">
                   <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Backend settings</div>
                   <div className="mt-2 text-[13px] text-zinc-300">
-                    Global LLM routing is managed by the shared cortex-sync backend on 127.0.0.1:47474.
+                    Global LLM routing is managed by the daemon backend on 127.0.0.1:47474.
                   </div>
                 </div>
                 {routingStatusMessage && <p>{routingStatusMessage}</p>}
