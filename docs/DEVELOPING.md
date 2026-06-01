@@ -62,6 +62,24 @@ codesign -s - --force ~/.cortex/bin/cortex-mcp
 
 Keep the public script surface on these four commands. The old per-app install wrapper scripts are removed.
 
+### Web app development (`cortex-chat-app`)
+
+`cortex-chat-app` is browser-first and responsive for mobile and desktop browser usage.
+
+```bash
+cd apps/cortex-chat-app
+npm install
+npm run dev
+```
+
+Production web bundle:
+
+```bash
+./scripts/build_chat_app.sh
+```
+
+Artifacts are emitted to `apps/cortex-chat-app/dist`.
+
 When testing desktop UX, you can toggle launch-at-login from Studio at `Settings -> Sync & Capture -> Launch on system startup` (backed by `tauri-plugin-autostart`).
 
 ### Production release (full optimization, ~8–10 min, use for releases only)

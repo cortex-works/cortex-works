@@ -7,4 +7,4 @@ cd "$ROOT_DIR/apps/cortex-chat-app"
 if [[ ! -d node_modules ]]; then
   npm install
 fi
-npm run tauri build
+npm run build

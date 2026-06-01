@@ -12,7 +12,7 @@ bash "$ROOT_DIR/scripts/build/apps/daemon.sh"
 echo "[3/5] Build Cortex Studio"
 bash "$ROOT_DIR/scripts/build/apps/studio.sh"
 
-echo "[4/5] Build Cortex Chat App"
+echo "[4/5] Build Cortex Chat App (web)"
 bash "$ROOT_DIR/scripts/build/apps/chat-app.sh"
 
 echo "[5/5] Package Cortex Chat extension"

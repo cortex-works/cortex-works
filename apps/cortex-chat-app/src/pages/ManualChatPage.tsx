@@ -14,10 +14,10 @@ const DEFAULT_ANSWER_TRANSLATE_PROMPT =
 const PROFILE_OPTIONS = {
   custom: {
     label: "Custom",
-    description: "Any desktop app or workflow.",
+    description: "Any browser app or workflow.",
     defaultApp: "",
     intro:
-      "You are helping with a desktop app workflow. Preserve the user's intent, app-specific labels, and any important formatting.",
+      "You are helping with a browser app workflow. Preserve the user's intent, app-specific labels, and any important formatting.",
     accent: "zinc",
   },
   office: {
@@ -852,10 +852,10 @@ export default function ManualChatPage() {
   return (
     <div className="relative min-h-full overflow-hidden bg-surface-0 text-zinc-100 animate-fade-in">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_10%_10%,rgba(124,106,247,0.16),transparent_24%),radial-gradient(circle_at_90%_0%,rgba(34,197,94,0.12),transparent_20%),radial-gradient(circle_at_70%_80%,rgba(245,158,11,0.10),transparent_20%)]" />
-      <div className="relative px-6 py-5 space-y-5">
+      <div className="relative mx-auto w-full max-w-[1600px] space-y-5 px-3 py-4 sm:px-5 sm:py-5 lg:px-6">
         <header className="relative overflow-hidden rounded-[28px] border border-border bg-surface-1/90 shadow-card-hover backdrop-blur-sm">
           <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(124,106,247,0.12),transparent_40%,rgba(14,165,233,0.05))]" />
-          <div className="relative p-6">
+          <div className="relative p-4 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="max-w-3xl space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -874,14 +874,14 @@ export default function ManualChatPage() {
                     Manual Chat Studio
                   </h1>
                   <p className="mt-2 max-w-3xl text-[13px] leading-relaxed text-zinc-400">
-                    A dedicated copy-paste workspace for Office, video, AI project apps, and other non-IDE tools.
+                    A web-first copy-paste workspace for Office, video, AI project apps, and other non-IDE tools.
                     Build a clean prompt, prepare it through the local translator, paste the answer back here, and keep
-                    the whole exchange organized without needing an IDE panel.
+                    the whole exchange organized across mobile and desktop browsers.
                   </p>
                 </div>
               </div>
 
-              <div className="grid min-w-[270px] gap-2 sm:grid-cols-3">
+              <div className="grid w-full gap-2 sm:grid-cols-3 lg:w-auto lg:min-w-[270px]">
                 {[
                   { label: "Sessions", value: stats.sessions },
                   { label: "Prepared", value: stats.prepared },
@@ -895,7 +895,7 @@ export default function ManualChatPage() {
               </div>
             </div>
 
-            <div className="mt-5 grid gap-3 lg:grid-cols-5">
+            <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
               {PROFILE_KEYS.map((profileKey) => {
                 const meta = profileMeta(profileKey);
                 const selected = composer.profile === profileKey;
@@ -965,14 +965,14 @@ export default function ManualChatPage() {
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(340px,0.78fr)]">
           <div className="space-y-5 min-w-0">
             <section className="rounded-[26px] border border-border bg-surface-1 shadow-card-hover overflow-hidden">
-              <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4">
+              <div className="flex items-center justify-between gap-4 border-b border-border px-4 py-4 sm:px-5">
                 <div>
                   <h2 className="text-[15px] font-semibold text-zinc-100">Prompt Composer</h2>
                   <p className="mt-1 text-[12px] text-zinc-500">
                     Compose a clean manual prompt, then compress it for copy-paste.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                <div className="hidden items-center gap-2 text-[11px] text-zinc-500 sm:flex">
                   <span className="rounded-full border border-border bg-surface-2 px-2.5 py-1 font-mono">
                     Ctrl/Cmd + Enter
                   </span>
@@ -982,7 +982,7 @@ export default function ManualChatPage() {
                 </div>
               </div>
 
-              <div className="space-y-4 p-5">
+              <div className="space-y-4 p-4 sm:p-5">
                 <div className="grid gap-4 md:grid-cols-2">
                   <label className="space-y-2">
                     <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">App / tool</span>
@@ -1050,35 +1050,35 @@ export default function ManualChatPage() {
                     type="button"
                     onClick={() => void preparePrompt()}
                     disabled={busyAction === "prepare"}
-                    className="rounded-2xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-white shadow-glow transition-colors hover:bg-accent-hover disabled:opacity-60"
+                    className="w-full rounded-2xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-white shadow-glow transition-colors hover:bg-accent-hover disabled:opacity-60 sm:w-auto"
                   >
                     {busyAction === "prepare" ? "Preparing..." : "Prepare Prompt"}
                   </button>
                   <button
                     type="button"
                     onClick={() => void copyToClipboard(buildPrompt(composer), "Original prompt copied.")}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3 sm:w-auto"
                   >
                     Copy Original
                   </button>
                   <button
                     type="button"
                     onClick={() => void copyToClipboard(composer.preparedPrompt || buildPrompt(composer), "Prepared prompt copied.")}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3 sm:w-auto"
                   >
                     Copy Prepared
                   </button>
                   <button
                     type="button"
                     onClick={startNewSession}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-300 transition-colors hover:bg-surface-3"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-300 transition-colors hover:bg-surface-3 sm:w-auto"
                   >
                     New Session
                   </button>
                   <button
                     type="button"
                     onClick={resetDraft}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-400 transition-colors hover:bg-surface-3"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-400 transition-colors hover:bg-surface-3 sm:w-auto"
                   >
                     Clear Draft
                   </button>
@@ -1128,14 +1128,14 @@ export default function ManualChatPage() {
             </section>
 
             <section className="rounded-[26px] border border-border bg-surface-1 shadow-card-hover overflow-hidden">
-              <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4">
+              <div className="flex items-center justify-between gap-4 border-b border-border px-4 py-4 sm:px-5">
                 <div>
                   <h2 className="text-[15px] font-semibold text-zinc-100">Answer Translator</h2>
                   <p className="mt-1 text-[12px] text-zinc-500">
                     Paste the agent or app output here, translate it back, then copy the result manually.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                <div className="hidden items-center gap-2 text-[11px] text-zinc-500 sm:flex">
                   <span className="rounded-full border border-border bg-surface-2 px-2.5 py-1 font-mono">
                     Ctrl/Cmd + Enter
                   </span>
@@ -1145,7 +1145,7 @@ export default function ManualChatPage() {
                 </div>
               </div>
 
-              <div className="space-y-4 p-5">
+              <div className="space-y-4 p-4 sm:p-5">
                 <label className="space-y-2 block">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Agent answer</span>
                   <textarea
@@ -1168,14 +1168,14 @@ export default function ManualChatPage() {
                     type="button"
                     onClick={() => void translateAnswer()}
                     disabled={busyAction === "translate"}
-                    className="rounded-2xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-white shadow-glow transition-colors hover:bg-accent-hover disabled:opacity-60"
+                    className="w-full rounded-2xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-white shadow-glow transition-colors hover:bg-accent-hover disabled:opacity-60 sm:w-auto"
                   >
                     {busyAction === "translate" ? "Translating..." : "Translate Answer"}
                   </button>
                   <button
                     type="button"
                     onClick={() => void copyToClipboard(composer.translatedAnswer || composer.answerDraft, "Answer copied.")}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3 sm:w-auto"
                   >
                     Copy Answer
                   </button>
@@ -1183,14 +1183,14 @@ export default function ManualChatPage() {
                     type="button"
                     onClick={() => void saveToMemory()}
                     disabled={savingMemory}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3 disabled:opacity-60"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3 disabled:opacity-60 sm:w-auto"
                   >
                     {savingMemory ? "Saving..." : "Save to Cortex Memory"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setField("answerDraft", "")}
-                    className="rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-400 transition-colors hover:bg-surface-3"
+                    className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-400 transition-colors hover:bg-surface-3 sm:w-auto"
                   >
                     Clear Answer
                   </button>
@@ -1251,12 +1251,12 @@ export default function ManualChatPage() {
                 </div>
                 <div className="rounded-2xl border border-border bg-surface-2 px-4 py-3">
                   <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Use case</div>
-                  <div className="mt-2 text-[13px] text-zinc-300">Office, video, AI, software, and any custom desktop app.</div>
+                  <div className="mt-2 text-[13px] text-zinc-300">Office, video, AI, software, and any browser-first workflow.</div>
                 </div>
                 <div className="rounded-2xl border border-border bg-surface-2 px-4 py-3">
                   <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Backend settings</div>
                   <div className="mt-2 text-[13px] text-zinc-300">
-                    Global LLM routing is still managed by the shared cortex-sync backend on 127.0.0.1:47474.
+                    Global LLM routing is managed by the shared cortex-sync backend on 127.0.0.1:47474.
                   </div>
                 </div>
                 {routingStatusMessage && <p>{routingStatusMessage}</p>}
@@ -1264,14 +1264,14 @@ export default function ManualChatPage() {
             </section>
 
             <section className="rounded-[26px] border border-border bg-surface-1 shadow-card-hover overflow-hidden">
-              <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4">
+              <div className="flex items-center justify-between gap-4 border-b border-border px-4 py-4 sm:px-5">
                 <div>
                   <h2 className="text-[15px] font-semibold text-zinc-100">Workflow Options</h2>
                   <p className="mt-1 text-[12px] text-zinc-500">Settings borrowed from the extension model.</p>
                 </div>
               </div>
 
-              <div className="space-y-4 px-5 py-4">
+              <div className="space-y-4 px-4 py-4 sm:px-5">
                 <div className="space-y-3 rounded-2xl border border-border bg-surface-2 px-4 py-4">
                   <div className="flex items-start justify-between gap-4">
                     <div>
@@ -1324,7 +1324,7 @@ export default function ManualChatPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <label className="space-y-2">
                     <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Normalize timeout</span>
                     <input

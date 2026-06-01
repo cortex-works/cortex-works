@@ -167,6 +167,24 @@ Install workflows:
 ./scripts/setup_macos_apps.sh
 ```
 
+### Web apps
+
+`apps/cortex-chat-app` is a browser-first manual chat app designed for responsive cross-platform usage.
+
+Run locally:
+
+```bash
+cd apps/cortex-chat-app
+npm install
+npm run dev
+```
+
+Build static assets:
+
+```bash
+./scripts/build_chat_app.sh
+```
+
 Release packaging writes generated outputs into `release_artifacts/`. Treat that directory as disposable build output rather than tracked source.
 
 Cargo aliases still available in `.cargo/config.toml`:

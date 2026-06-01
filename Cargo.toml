@@ -22,9 +22,7 @@ members = [
     # Tauri daemon manager — controls cortex-sync from the system tray
     "apps/cortex-daemon",
     # Cortex-Studio desktop dashboard (Tauri v2 + React)
-    "apps/cortex-studio/src-tauri",
-    # Standalone manual chat desktop app (Tauri v2 + React)
-    "apps/cortex-chat-app/src-tauri"
+    "apps/cortex-studio/src-tauri"
 ]
 
 # ── Shared package metadata ─────────────────────────────────────────────────

@@ -211,7 +211,6 @@ cortex_app_bundle_name() {
   case "$1" in
     daemon) echo "CortexDaemon.app" ;;
     studio) echo "cortex-studio.app" ;;
-    chat-app) echo "CortexChatApp.app" ;;
     *) cortex_die "Unknown desktop app target: $1" ;;
   esac
 }
@@ -220,7 +219,6 @@ cortex_app_build_script() {
   case "$1" in
     daemon) echo "$ROOT_DIR/scripts/build/apps/daemon.sh" ;;
     studio) echo "$ROOT_DIR/scripts/build/apps/studio.sh" ;;
-    chat-app) echo "$ROOT_DIR/scripts/build/apps/chat-app.sh" ;;
     *) cortex_die "Unknown desktop app target: $1" ;;
   esac
 }
@@ -236,11 +234,6 @@ cortex_app_bundle_roots() {
       printf '%s\n' \
         "$ROOT_DIR/target/release/bundle" \
         "$ROOT_DIR/apps/cortex-studio/src-tauri/target/release/bundle"
-      ;;
-    chat-app)
-      printf '%s\n' \
-        "$ROOT_DIR/target/release/bundle" \
-        "$ROOT_DIR/apps/cortex-chat-app/src-tauri/target/release/bundle"
       ;;
     *) cortex_die "Unknown desktop app target: $1" ;;
   esac
