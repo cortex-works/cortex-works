@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { useSettingsStore } from "./settings/useSettingsStore";
 
 const API = "http://127.0.0.1:47474";
-const STORAGE_KEY = "cortex.manual-chat.draft.v1";
-const HISTORY_KEY = "cortex.manual-chat.history.v1";
+const STORAGE_KEY = "cortex.chat-app.manual-chat.draft.v1";
+const HISTORY_KEY = "cortex.chat-app.manual-chat.history.v1";
 const MAX_HISTORY_ITEMS = 24;
 
 const DEFAULT_NORMALIZE_PROMPT =
@@ -844,6 +843,11 @@ export default function ManualChatPage() {
   const currentModelSummary = routingLoading
     ? "Loading current routing..."
     : `${defaultProvider.toUpperCase()} / ${defaultGlobalModel || "Not set"}`;
+  const routingStatusMessage = routingNotice
+    ? routingNotice === "Failed to fetch"
+      ? "Backend offline. Start cortex-sync or CortexDaemon to load live routing details."
+      : routingNotice
+    : null;
 
   return (
     <div className="relative min-h-full overflow-hidden bg-surface-0 text-zinc-100 animate-fade-in">
@@ -1249,13 +1253,13 @@ export default function ManualChatPage() {
                   <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Use case</div>
                   <div className="mt-2 text-[13px] text-zinc-300">Office, video, AI, software, and any custom desktop app.</div>
                 </div>
-                <Link
-                  to="/settings"
-                  className="inline-flex items-center justify-center rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[13px] font-semibold text-zinc-200 transition-colors hover:bg-surface-3"
-                >
-                  Open LLM Settings
-                </Link>
-                {routingNotice && <p>{routingNotice}</p>}
+                <div className="rounded-2xl border border-border bg-surface-2 px-4 py-3">
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Backend settings</div>
+                  <div className="mt-2 text-[13px] text-zinc-300">
+                    Global LLM routing is still managed by the shared cortex-sync backend on 127.0.0.1:47474.
+                  </div>
+                </div>
+                {routingStatusMessage && <p>{routingStatusMessage}</p>}
               </div>
             </section>
 

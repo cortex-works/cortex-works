@@ -2426,6 +2426,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortex_chat_app"
+version = "1.0.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
 name = "cortex_daemon"
 version = "1.0.0-rc.1"
 dependencies = [

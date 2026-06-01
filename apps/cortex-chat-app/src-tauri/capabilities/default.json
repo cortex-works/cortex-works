@@ -1,0 +1,10 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/schema/acl/capability.schema.json",
+  "identifier": "default",
+  "description": "Default capability set for cortex-chat-app desktop.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close"
+  ]
+}

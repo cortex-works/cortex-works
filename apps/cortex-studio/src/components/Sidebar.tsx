@@ -37,12 +37,6 @@ const IconChat = () => (
     <path d="M4.5 13.5L2 15v-4.5A6.5 6.5 0 118 14.5c-1.2 0-2.3-.3-3.4-.8" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
-const IconWorkbench = () => (
-  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-    <rect x="2" y="2.5" width="12" height="10.5" rx="2" />
-    <path d="M5 5.5h6M5 8h4.5M5 10.5h3" strokeLinecap="round" />
-  </svg>
-);
 const IconRules = () => (
   <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
     <path d="M3 4h10M3 8h7M3 12h4" strokeLinecap="round" />
@@ -356,10 +350,6 @@ export default function Sidebar() {
           <NavItem to="/timeline" icon={<IconTimeline />} label="Timeline" />
           <NavItem to="/topics" icon={<IconChat />} label="Conversations" />
           <NavItem to="/device" icon={<IconDevice />} label="By Device" />
-        </Section>
-
-        <Section label="Channels">
-          <NavItem to="/manual-chat" icon={<IconWorkbench />} label="Manual Chat" />
         </Section>
 
         {/* ── Live project map from cortex-db ──────────────────────── */}
