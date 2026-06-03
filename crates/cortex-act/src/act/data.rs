@@ -12,12 +12,12 @@
 //! context window.  `cortex_os_data_transform` bypasses this limit intentionally
 //! because it writes directly to disk and never returns row data to the agent.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use calamine::{Reader, Xlsx, open_workbook};
 use polars::io::SerWriter;
 use polars::prelude::*;
 use polars::sql::SQLContext;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs::File;
 use std::path::Path;
 
@@ -54,8 +54,14 @@ pub fn transform(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("'output_format' is required (\"csv\" or \"parquet\")")?;
 
-    run_transform(source_file, table_name, sql_query, output_file, output_format)
-        .map_err(|e| format!("cortex_os_data_transform failed: {e}"))
+    run_transform(
+        source_file,
+        table_name,
+        sql_query,
+        output_file,
+        output_format,
+    )
+    .map_err(|e| format!("cortex_os_data_transform failed: {e}"))
 }
 
 pub fn schema(args: &Value) -> Result<String, String> {
@@ -189,7 +195,11 @@ fn run_query(file_path: &str, table_name: &str, sql_query: &str) -> Result<Strin
 
     let total = df.height();
     let truncated = total > MAX_ROWS;
-    let df = if truncated { df.head(Some(MAX_ROWS)) } else { df };
+    let df = if truncated {
+        df.head(Some(MAX_ROWS))
+    } else {
+        df
+    };
 
     let output = df_to_markdown(&df);
 
@@ -270,10 +280,7 @@ fn read_excel_to_df(file_path: &str) -> Result<DataFrame> {
     let header_row = rows
         .next()
         .ok_or_else(|| anyhow::anyhow!("Sheet '{sheet_name}' is empty"))?;
-    let headers: Vec<String> = header_row
-        .iter()
-        .map(|c| c.to_string())
-        .collect();
+    let headers: Vec<String> = header_row.iter().map(|c| c.to_string()).collect();
 
     // Collect all remaining rows into column-oriented Vecs.
     let ncols = headers.len();

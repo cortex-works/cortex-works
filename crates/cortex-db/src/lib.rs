@@ -12,6 +12,7 @@ pub mod embed;
 pub mod grpc_server;
 pub mod memory_store;
 pub mod project_store;
+pub mod project_work_store;
 pub mod rules_store;
 
 use anyhow::Result;

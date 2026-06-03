@@ -42,15 +42,14 @@ const GRPC_ENDPOINT: &str = "http://[::1]:47477";
 ///
 /// This replaces the old `static RAG_MEMORY: LazyLock<Option<RagMemory>>` that
 /// embedded a LanceDb connection + a `StaticModel` in this process.
-static RAG_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> =
-    LazyLock::new(|| {
-        let channel = lazy_grpc_channel();
-        tracing::info!(
-            endpoint = GRPC_ENDPOINT,
-            "cortex-sync RAG: gRPC client initialized (lazy connect)"
-        );
-        CortexStorageClient::new(channel)
-    });
+static RAG_CLIENT: LazyLock<CortexStorageClient<tonic::transport::Channel>> = LazyLock::new(|| {
+    let channel = lazy_grpc_channel();
+    tracing::info!(
+        endpoint = GRPC_ENDPOINT,
+        "cortex-sync RAG: gRPC client initialized (lazy connect)"
+    );
+    CortexStorageClient::new(channel)
+});
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -94,7 +93,11 @@ pub async fn fetch_relevant_memory(query: &str) -> Option<String> {
                 return None;
             }
             let trimmed: String = h.value.chars().take(200).collect();
-            let suffix = if h.value.chars().count() > 200 { "…" } else { "" };
+            let suffix = if h.value.chars().count() > 200 {
+                "…"
+            } else {
+                ""
+            };
             Some(format!("- {trimmed}{suffix}"))
         })
         .collect();
@@ -125,4 +128,3 @@ fn lazy_grpc_channel() -> tonic::transport::Channel {
         }
     }
 }
-

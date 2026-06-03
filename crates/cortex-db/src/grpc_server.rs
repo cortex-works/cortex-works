@@ -25,11 +25,16 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures_util::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
 use model2vec_rs::model::StaticModel;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tonic::{Request, Response, Status, transport::Server};
 use tokio::sync::oneshot;
+use tonic::{Request, Response, Status, transport::Server};
 
 use crate::LanceDb;
+use crate::project_work_store::{
+    self, WorkAttachment, WorkComment, WorkDoc, WorkEvent, WorkLink, WorkListParams, WorkProject,
+    WorkRelationListParams, WorkSearchParams, WorkTask,
+};
 
 // ── Proto includes ─────────────────────────────────────────────────────────────
 
@@ -39,27 +44,8 @@ pub mod proto {
 }
 
 use proto::{
-    CodeIndexNode, ClearJournalMemoryRequest, ClearJournalMemoryResponse,
-    CountJournalMemoryRequest,
-    CountJournalMemoryResponse, DeleteCodeFileIndexRequest,
-    DeleteCodeFileIndexResponse,
-    DeleteJournalMemoryByProjectRequest,
-    DeleteJournalMemoryByProjectResponse, DeleteJournalMemoryRequest,
-    DeleteJournalMemoryResponse, DeleteMemoryRequest, DeleteMemoryResponse,
-    DeleteRuleRequest, DeleteRuleResponse, EmbedRequest, EmbedResponse,
-    GetCodeContentHashRequest, GetCodeContentHashResponse,
-    GetJournalMemoryRequest, GetJournalMemoryResponse, GetMemoryRequest,
-    GetMemoryResponse, JournalMemoryEntry, ListAllRequest, ListJournalMemoryRequest,
-    ListIndexedProjectPathsRequest, ListIndexedProjectPathsResponse,
-    ListJournalMemoryResponse, ListRulesRequest, ListRulesResponse,
-    MemoryHit, RuleEntry, SearchByTagRequest, SearchJournalRequest,
-    SearchJournalResponse, SearchRequest, SearchResponse,
-    StoreJournalRequest, StoreJournalResponse, StoreMemoryRequest, StoreMemoryResponse,
-    StoreRuleRequest, StoreRuleResponse, UpdateJournalMemoryRequest,
-    UpdateJournalMemoryResponse,
-    PurgeExcludedCodeIndexRequest, PurgeExcludedCodeIndexResponse,
-    UpsertCodeIndexRequest, UpsertCodeIndexResponse,
     cortex_storage_server::{CortexStorage, CortexStorageServer},
+    *,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -70,7 +56,7 @@ pub const GRPC_ENDPOINT: &str = "http://[::1]:47477";
 
 const TABLE: &str = "cortex_agent_memory";
 const VECTOR_DIM: i32 = 256;
-const MODEL_SMALL: &str = "minishlab/potion-base-8M";   // 256-dim — agent memory
+const MODEL_SMALL: &str = "minishlab/potion-base-8M"; // 256-dim — agent memory
 const MODEL_LARGE: &str = "minishlab/potion-retrieval-32M"; // 512-dim — corpus/journal
 
 // ── Schema ────────────────────────────────────────────────────────────────────
@@ -299,7 +285,11 @@ impl CortexStorage for CortexStorageService {
             .map_err(|e| Status::internal(e.to_string()))?;
         Ok(Response::new(UpdateJournalMemoryResponse {
             updated,
-            message: if updated { "ok".into() } else { "not found".into() },
+            message: if updated {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
         }))
     }
 
@@ -312,7 +302,11 @@ impl CortexStorage for CortexStorageService {
             .map_err(|e| Status::internal(e.to_string()))?;
         Ok(Response::new(DeleteJournalMemoryResponse {
             deleted,
-            message: if deleted { "ok".into() } else { "not found".into() },
+            message: if deleted {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
         }))
     }
 
@@ -333,8 +327,7 @@ impl CortexStorage for CortexStorageService {
         &self,
         _request: Request<ClearJournalMemoryRequest>,
     ) -> Result<Response<ClearJournalMemoryResponse>, Status> {
-        crate::memory_store::delete_all(&self.db)
-            .map_err(|e| Status::internal(e.to_string()))?;
+        crate::memory_store::delete_all(&self.db).map_err(|e| Status::internal(e.to_string()))?;
         Ok(Response::new(ClearJournalMemoryResponse {
             success: true,
             message: "ok".into(),
@@ -345,8 +338,8 @@ impl CortexStorage for CortexStorageService {
         &self,
         _request: Request<CountJournalMemoryRequest>,
     ) -> Result<Response<CountJournalMemoryResponse>, Status> {
-        let count = crate::memory_store::count(&self.db)
-            .map_err(|e| Status::internal(e.to_string()))?;
+        let count =
+            crate::memory_store::count(&self.db).map_err(|e| Status::internal(e.to_string()))?;
         Ok(Response::new(CountJournalMemoryResponse {
             count: count as u64,
         }))
@@ -359,7 +352,9 @@ impl CortexStorage for CortexStorageService {
         let req = request.into_inner();
         let query = req.query.trim().to_string();
         if query.is_empty() {
-            return Ok(Response::new(SearchJournalResponse { entries: Vec::new() }));
+            return Ok(Response::new(SearchJournalResponse {
+                entries: Vec::new(),
+            }));
         }
 
         let model = self.model_large.clone();
@@ -507,6 +502,653 @@ impl CortexStorage for CortexStorageService {
         Ok(Response::new(DeleteRuleResponse {
             success: true,
             message: "ok".into(),
+        }))
+    }
+
+    // ── Work ───────────────────────────────────────────────────────────────
+
+    async fn create_work_project(
+        &self,
+        request: Request<CreateWorkProjectRequest>,
+    ) -> Result<Response<WorkProjectResponse>, Status> {
+        let req = request.into_inner();
+        let project: WorkProject = parse_work_json("create_work_project", &req.data_json)?;
+        let item = project_work_store::create_project(&self.db, project)
+            .map_err(status_from_work_error)?;
+        Ok(Response::new(WorkProjectResponse {
+            found: true,
+            item: Some(work_project_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn get_work_project(
+        &self,
+        request: Request<GetWorkProjectRequest>,
+    ) -> Result<Response<WorkProjectResponse>, Status> {
+        let id = request.into_inner().id;
+        let item =
+            project_work_store::get_project(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkProjectResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_project_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn list_work_projects(
+        &self,
+        request: Request<ListWorkProjectsRequest>,
+    ) -> Result<Response<ListWorkProjectsResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_projects(
+            &self.db,
+            WorkListParams {
+                status: empty_to_none(req.status),
+                priority: None,
+                q: empty_to_none(req.q),
+                limit: req.limit as usize,
+                offset: req.offset as usize,
+            },
+        )
+        .map_err(status_from_work_error)?;
+
+        Ok(Response::new(ListWorkProjectsResponse {
+            items: items
+                .iter()
+                .map(work_project_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn update_work_project(
+        &self,
+        request: Request<UpdateWorkProjectRequest>,
+    ) -> Result<Response<WorkProjectResponse>, Status> {
+        let req = request.into_inner();
+        let mut project: WorkProject = parse_work_json("update_work_project", &req.data_json)?;
+        project.id = req.id;
+        let item = project_work_store::update_project(&self.db, project)
+            .map_err(status_from_work_error)?;
+        Ok(Response::new(WorkProjectResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_project_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn delete_work_project(
+        &self,
+        request: Request<DeleteWorkProjectRequest>,
+    ) -> Result<Response<DeleteWorkProjectResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted =
+            project_work_store::delete_project(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(DeleteWorkProjectResponse {
+            deleted,
+            message: if deleted {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn create_work_task(
+        &self,
+        request: Request<CreateWorkTaskRequest>,
+    ) -> Result<Response<WorkTaskResponse>, Status> {
+        let req = request.into_inner();
+        let mut task: WorkTask = parse_work_json("create_work_task", &req.data_json)?;
+        if !req.project_id.trim().is_empty() {
+            task.project_id = req.project_id;
+        }
+        let item =
+            project_work_store::create_task(&self.db, task).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkTaskResponse {
+            found: true,
+            item: Some(work_task_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn get_work_task(
+        &self,
+        request: Request<GetWorkTaskRequest>,
+    ) -> Result<Response<WorkTaskResponse>, Status> {
+        let id = request.into_inner().id;
+        let item = project_work_store::get_task(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkTaskResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_task_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn list_work_tasks(
+        &self,
+        request: Request<ListWorkTasksRequest>,
+    ) -> Result<Response<ListWorkTasksResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_tasks(
+            &self.db,
+            &req.project_id,
+            WorkListParams {
+                status: empty_to_none(req.status),
+                priority: empty_to_none(req.priority),
+                q: empty_to_none(req.q),
+                limit: req.limit as usize,
+                offset: req.offset as usize,
+            },
+        )
+        .map_err(status_from_work_error)?;
+
+        Ok(Response::new(ListWorkTasksResponse {
+            items: items
+                .iter()
+                .map(work_task_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn update_work_task(
+        &self,
+        request: Request<UpdateWorkTaskRequest>,
+    ) -> Result<Response<WorkTaskResponse>, Status> {
+        let req = request.into_inner();
+        let mut task: WorkTask = parse_work_json("update_work_task", &req.data_json)?;
+        task.id = req.id;
+        let item =
+            project_work_store::update_task(&self.db, task).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkTaskResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_task_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn move_work_task(
+        &self,
+        request: Request<MoveWorkTaskRequest>,
+    ) -> Result<Response<WorkTaskResponse>, Status> {
+        let req = request.into_inner();
+        let item = project_work_store::move_task(
+            &self.db,
+            &req.id,
+            &req.status,
+            req.has_sort_order.then_some(req.sort_order),
+        )
+        .map_err(status_from_work_error)?;
+        Ok(Response::new(WorkTaskResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_task_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn delete_work_task(
+        &self,
+        request: Request<DeleteWorkTaskRequest>,
+    ) -> Result<Response<DeleteWorkTaskResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted =
+            project_work_store::delete_task(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(DeleteWorkTaskResponse {
+            deleted,
+            message: if deleted {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn create_work_doc(
+        &self,
+        request: Request<CreateWorkDocRequest>,
+    ) -> Result<Response<WorkDocResponse>, Status> {
+        let req = request.into_inner();
+        let mut doc: WorkDoc = parse_work_json("create_work_doc", &req.data_json)?;
+        if !req.project_id.trim().is_empty() {
+            doc.project_id = req.project_id;
+        }
+        let item = project_work_store::create_doc(&self.db, doc).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkDocResponse {
+            found: true,
+            item: Some(work_doc_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn get_work_doc(
+        &self,
+        request: Request<GetWorkDocRequest>,
+    ) -> Result<Response<WorkDocResponse>, Status> {
+        let id = request.into_inner().id;
+        let item = project_work_store::get_doc(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkDocResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_doc_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn list_work_docs(
+        &self,
+        request: Request<ListWorkDocsRequest>,
+    ) -> Result<Response<ListWorkDocsResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_docs(
+            &self.db,
+            &req.project_id,
+            WorkListParams {
+                status: empty_to_none(req.status),
+                priority: None,
+                q: empty_to_none(req.q),
+                limit: req.limit as usize,
+                offset: req.offset as usize,
+            },
+        )
+        .map_err(status_from_work_error)?;
+
+        Ok(Response::new(ListWorkDocsResponse {
+            items: items
+                .iter()
+                .map(work_doc_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn update_work_doc(
+        &self,
+        request: Request<UpdateWorkDocRequest>,
+    ) -> Result<Response<WorkDocResponse>, Status> {
+        let req = request.into_inner();
+        let mut doc: WorkDoc = parse_work_json("update_work_doc", &req.data_json)?;
+        doc.id = req.id;
+        let item = project_work_store::update_doc(&self.db, doc).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkDocResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_doc_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn delete_work_doc(
+        &self,
+        request: Request<DeleteWorkDocRequest>,
+    ) -> Result<Response<DeleteWorkDocResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted =
+            project_work_store::delete_doc(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(DeleteWorkDocResponse {
+            deleted,
+            message: if deleted {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn create_work_comment(
+        &self,
+        request: Request<CreateWorkCommentRequest>,
+    ) -> Result<Response<WorkCommentResponse>, Status> {
+        let req = request.into_inner();
+        let mut comment: WorkComment = parse_work_json("create_work_comment", &req.data_json)?;
+        if !req.project_id.trim().is_empty() {
+            comment.project_id = req.project_id;
+        }
+        if !req.entity_type.trim().is_empty() {
+            comment.entity_type = req.entity_type;
+        }
+        if !req.entity_id.trim().is_empty() {
+            comment.entity_id = req.entity_id;
+        }
+        let item = project_work_store::create_comment(&self.db, comment)
+            .map_err(status_from_work_error)?;
+        Ok(Response::new(WorkCommentResponse {
+            found: true,
+            item: Some(work_comment_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn list_work_comments(
+        &self,
+        request: Request<ListWorkCommentsRequest>,
+    ) -> Result<Response<ListWorkCommentsResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_comments(
+            &self.db,
+            relation_list_params(
+                req.project_id,
+                req.entity_type,
+                req.entity_id,
+                req.limit,
+                req.offset,
+            ),
+        )
+        .map_err(status_from_work_error)?;
+        Ok(Response::new(ListWorkCommentsResponse {
+            items: items
+                .iter()
+                .map(work_comment_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn create_work_link(
+        &self,
+        request: Request<CreateWorkLinkRequest>,
+    ) -> Result<Response<WorkLinkResponse>, Status> {
+        let req = request.into_inner();
+        let mut link: WorkLink = parse_work_json("create_work_link", &req.data_json)?;
+        if !req.project_id.trim().is_empty() {
+            link.project_id = req.project_id;
+        }
+        if !req.source_type.trim().is_empty() {
+            link.source_type = req.source_type;
+        }
+        if !req.source_id.trim().is_empty() {
+            link.source_id = req.source_id;
+        }
+        if !req.target_type.trim().is_empty() {
+            link.target_type = req.target_type;
+        }
+        if !req.target_id.trim().is_empty() {
+            link.target_id = req.target_id;
+        }
+        let item =
+            project_work_store::create_link(&self.db, link).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkLinkResponse {
+            found: true,
+            item: Some(work_link_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn get_work_link(
+        &self,
+        request: Request<GetWorkLinkRequest>,
+    ) -> Result<Response<WorkLinkResponse>, Status> {
+        let id = request.into_inner().id;
+        let item = project_work_store::get_link(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkLinkResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_link_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn list_work_links(
+        &self,
+        request: Request<ListWorkLinksRequest>,
+    ) -> Result<Response<ListWorkLinksResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_links(
+            &self.db,
+            relation_list_params(
+                req.project_id,
+                req.entity_type,
+                req.entity_id,
+                req.limit,
+                req.offset,
+            ),
+        )
+        .map_err(status_from_work_error)?;
+        Ok(Response::new(ListWorkLinksResponse {
+            items: items
+                .iter()
+                .map(work_link_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn update_work_link(
+        &self,
+        request: Request<UpdateWorkLinkRequest>,
+    ) -> Result<Response<WorkLinkResponse>, Status> {
+        let req = request.into_inner();
+        let mut link: WorkLink = parse_work_json("update_work_link", &req.data_json)?;
+        link.id = req.id;
+        let item =
+            project_work_store::update_link(&self.db, link).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkLinkResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_link_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn delete_work_link(
+        &self,
+        request: Request<DeleteWorkLinkRequest>,
+    ) -> Result<Response<DeleteWorkLinkResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted =
+            project_work_store::delete_link(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(DeleteWorkLinkResponse {
+            deleted,
+            message: if deleted {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn create_work_attachment(
+        &self,
+        request: Request<CreateWorkAttachmentRequest>,
+    ) -> Result<Response<WorkAttachmentResponse>, Status> {
+        let req = request.into_inner();
+        let mut attachment: WorkAttachment =
+            parse_work_json("create_work_attachment", &req.data_json)?;
+        if !req.project_id.trim().is_empty() {
+            attachment.project_id = req.project_id;
+        }
+        if !req.entity_type.trim().is_empty() {
+            attachment.entity_type = req.entity_type;
+        }
+        if !req.entity_id.trim().is_empty() {
+            attachment.entity_id = req.entity_id;
+        }
+        let item = project_work_store::create_attachment_metadata(&self.db, attachment)
+            .map_err(status_from_work_error)?;
+        Ok(Response::new(WorkAttachmentResponse {
+            found: true,
+            item: Some(work_attachment_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn get_work_attachment(
+        &self,
+        request: Request<GetWorkAttachmentRequest>,
+    ) -> Result<Response<WorkAttachmentResponse>, Status> {
+        let id = request.into_inner().id;
+        let item =
+            project_work_store::get_attachment(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkAttachmentResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_attachment_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn list_work_attachments(
+        &self,
+        request: Request<ListWorkAttachmentsRequest>,
+    ) -> Result<Response<ListWorkAttachmentsResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_attachments(
+            &self.db,
+            relation_list_params(
+                req.project_id,
+                req.entity_type,
+                req.entity_id,
+                req.limit,
+                req.offset,
+            ),
+        )
+        .map_err(status_from_work_error)?;
+        Ok(Response::new(ListWorkAttachmentsResponse {
+            items: items
+                .iter()
+                .map(work_attachment_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn update_work_attachment(
+        &self,
+        request: Request<UpdateWorkAttachmentRequest>,
+    ) -> Result<Response<WorkAttachmentResponse>, Status> {
+        let req = request.into_inner();
+        let mut attachment: WorkAttachment =
+            parse_work_json("update_work_attachment", &req.data_json)?;
+        attachment.id = req.id;
+        let item = project_work_store::update_attachment(&self.db, attachment)
+            .map_err(status_from_work_error)?;
+        Ok(Response::new(WorkAttachmentResponse {
+            found: item.is_some(),
+            item: item.as_ref().map(work_attachment_record).transpose()?,
+            message: if item.is_some() {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn delete_work_attachment(
+        &self,
+        request: Request<DeleteWorkAttachmentRequest>,
+    ) -> Result<Response<DeleteWorkAttachmentResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted =
+            project_work_store::delete_attachment(&self.db, &id).map_err(status_from_work_error)?;
+        Ok(Response::new(DeleteWorkAttachmentResponse {
+            deleted,
+            message: if deleted {
+                "ok".into()
+            } else {
+                "not found".into()
+            },
+        }))
+    }
+
+    async fn append_work_event(
+        &self,
+        request: Request<AppendWorkEventRequest>,
+    ) -> Result<Response<WorkEventResponse>, Status> {
+        let req = request.into_inner();
+        let mut event: WorkEvent = parse_work_json("append_work_event", &req.data_json)?;
+        if !req.project_id.trim().is_empty() {
+            event.project_id = req.project_id;
+        }
+        if !req.entity_type.trim().is_empty() {
+            event.entity_type = req.entity_type;
+        }
+        if !req.entity_id.trim().is_empty() {
+            event.entity_id = req.entity_id;
+        }
+        if !req.action.trim().is_empty() {
+            event.action = req.action;
+        }
+        let item =
+            project_work_store::append_event(&self.db, event).map_err(status_from_work_error)?;
+        Ok(Response::new(WorkEventResponse {
+            found: true,
+            item: Some(work_event_record(&item)?),
+            message: "ok".into(),
+        }))
+    }
+
+    async fn list_work_events(
+        &self,
+        request: Request<ListWorkEventsRequest>,
+    ) -> Result<Response<ListWorkEventsResponse>, Status> {
+        let req = request.into_inner();
+        let items = project_work_store::list_events(
+            &self.db,
+            relation_list_params(
+                req.project_id,
+                req.entity_type,
+                req.entity_id,
+                req.limit,
+                req.offset,
+            ),
+        )
+        .map_err(status_from_work_error)?;
+        Ok(Response::new(ListWorkEventsResponse {
+            items: items
+                .iter()
+                .map(work_event_record)
+                .collect::<Result<Vec<_>, _>>()?,
+        }))
+    }
+
+    async fn search_work(
+        &self,
+        request: Request<SearchWorkRequest>,
+    ) -> Result<Response<SearchWorkResponse>, Status> {
+        let req = request.into_inner();
+        let hits = project_work_store::search_work(
+            &self.db,
+            &req.query,
+            WorkSearchParams {
+                project_id: empty_to_none(req.project_id),
+                limit: req.limit as usize,
+                offset: req.offset as usize,
+                query_vector: None,
+            },
+        )
+        .map_err(status_from_work_error)?;
+        Ok(Response::new(SearchWorkResponse {
+            hits: hits.into_iter().map(work_search_hit).collect(),
         }))
     }
 
@@ -705,13 +1347,14 @@ fn build_journal_json(
     let mut value = if req.data_json.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str::<Value>(&req.data_json)
-            .map_err(|e| Status::invalid_argument(format!("store_journal: invalid data_json: {e}")))?
+        serde_json::from_str::<Value>(&req.data_json).map_err(|e| {
+            Status::invalid_argument(format!("store_journal: invalid data_json: {e}"))
+        })?
     };
 
-    let obj = value
-        .as_object_mut()
-        .ok_or_else(|| Status::invalid_argument("store_journal: data_json must encode a JSON object"))?;
+    let obj = value.as_object_mut().ok_or_else(|| {
+        Status::invalid_argument("store_journal: data_json must encode a JSON object")
+    })?;
 
     obj.insert("id".into(), json!(req.id));
     if !req.session_id.is_empty() {
@@ -740,8 +1383,12 @@ fn build_journal_json(
         obj.insert("agent_model".into(), json!(req.agent_model));
     }
     if !req.heavy_artifacts_json.trim().is_empty() {
-        let heavy_artifacts = serde_json::from_str::<Value>(&req.heavy_artifacts_json)
-            .map_err(|e| Status::invalid_argument(format!("store_journal: invalid heavy_artifacts_json: {e}")))?;
+        let heavy_artifacts =
+            serde_json::from_str::<Value>(&req.heavy_artifacts_json).map_err(|e| {
+                Status::invalid_argument(format!(
+                    "store_journal: invalid heavy_artifacts_json: {e}"
+                ))
+            })?;
         obj.insert("heavy_artifacts".into(), heavy_artifacts);
     }
 
@@ -770,6 +1417,141 @@ fn journal_entry_from_json(data: &str) -> Option<JournalMemoryEntry> {
     })
 }
 
+fn parse_work_json<T>(context: &str, data_json: &str) -> Result<T, Status>
+where
+    T: DeserializeOwned + Default,
+{
+    if data_json.trim().is_empty() {
+        Ok(T::default())
+    } else {
+        serde_json::from_str(data_json)
+            .map_err(|e| Status::invalid_argument(format!("{context}: invalid data_json: {e}")))
+    }
+}
+
+fn status_from_work_error(error: anyhow::Error) -> Status {
+    let message = error.to_string();
+    if message.contains("required")
+        || message.contains("invalid")
+        || message.contains("already exists")
+    {
+        Status::invalid_argument(message)
+    } else {
+        Status::internal(message)
+    }
+}
+
+fn relation_list_params(
+    project_id: String,
+    entity_type: String,
+    entity_id: String,
+    limit: u32,
+    offset: u32,
+) -> WorkRelationListParams {
+    WorkRelationListParams {
+        project_id,
+        entity_type: empty_to_none(entity_type),
+        entity_id: empty_to_none(entity_id),
+        limit: limit as usize,
+        offset: offset as usize,
+    }
+}
+
+fn empty_to_none(value: String) -> Option<String> {
+    let value = value.trim().to_string();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn work_json<T>(context: &str, value: &T) -> Result<String, Status>
+where
+    T: serde::Serialize,
+{
+    serde_json::to_string(value)
+        .map_err(|e| Status::internal(format!("{context}: serialize json: {e}")))
+}
+
+fn work_project_record(item: &WorkProject) -> Result<WorkProjectRecord, Status> {
+    Ok(WorkProjectRecord {
+        id: item.id.clone(),
+        key: item.key.clone(),
+        data_json: work_json("work project", item)?,
+    })
+}
+
+fn work_task_record(item: &WorkTask) -> Result<WorkTaskRecord, Status> {
+    Ok(WorkTaskRecord {
+        id: item.id.clone(),
+        project_id: item.project_id.clone(),
+        task_key: item.task_key.clone(),
+        data_json: work_json("work task", item)?,
+    })
+}
+
+fn work_doc_record(item: &WorkDoc) -> Result<WorkDocRecord, Status> {
+    Ok(WorkDocRecord {
+        id: item.id.clone(),
+        project_id: item.project_id.clone(),
+        data_json: work_json("work doc", item)?,
+    })
+}
+
+fn work_comment_record(item: &WorkComment) -> Result<WorkCommentRecord, Status> {
+    Ok(WorkCommentRecord {
+        id: item.id.clone(),
+        project_id: item.project_id.clone(),
+        entity_type: item.entity_type.clone(),
+        entity_id: item.entity_id.clone(),
+        data_json: work_json("work comment", item)?,
+    })
+}
+
+fn work_link_record(item: &WorkLink) -> Result<WorkLinkRecord, Status> {
+    Ok(WorkLinkRecord {
+        id: item.id.clone(),
+        project_id: item.project_id.clone(),
+        source_type: item.source_type.clone(),
+        source_id: item.source_id.clone(),
+        target_type: item.target_type.clone(),
+        target_id: item.target_id.clone(),
+        data_json: work_json("work link", item)?,
+    })
+}
+
+fn work_attachment_record(item: &WorkAttachment) -> Result<WorkAttachmentRecord, Status> {
+    Ok(WorkAttachmentRecord {
+        id: item.id.clone(),
+        project_id: item.project_id.clone(),
+        entity_type: item.entity_type.clone(),
+        entity_id: item.entity_id.clone(),
+        data_json: work_json("work attachment", item)?,
+    })
+}
+
+fn work_event_record(item: &WorkEvent) -> Result<WorkEventRecord, Status> {
+    Ok(WorkEventRecord {
+        id: item.id.clone(),
+        project_id: item.project_id.clone(),
+        entity_type: item.entity_type.clone(),
+        entity_id: item.entity_id.clone(),
+        action: item.action.clone(),
+        data_json: work_json("work event", item)?,
+    })
+}
+
+fn work_search_hit(item: project_work_store::WorkSearchResult) -> WorkSearchHit {
+    WorkSearchHit {
+        entity_type: item.entity_type,
+        entity_id: item.entity_id,
+        title: item.title,
+        snippet: item.snippet,
+        project_id: item.project_id,
+        score: item.score.unwrap_or_default(),
+        distance: item.distance.unwrap_or_default(),
+        has_score: item.score.is_some(),
+        has_distance: item.distance.is_some(),
+    }
+}
+
 fn grpc_code_node_to_store_node(
     node: CodeIndexNode,
     model: &StaticModel,
@@ -793,7 +1575,13 @@ fn grpc_code_node_to_store_node(
     }
 }
 
-async fn store_entry(db: &LanceDb, key: &str, value: &str, tags: &str, vector: &[f32]) -> Result<()> {
+async fn store_entry(
+    db: &LanceDb,
+    key: &str,
+    value: &str,
+    tags: &str,
+    vector: &[f32],
+) -> Result<()> {
     let table = get_or_create_table(db).await?;
     table.delete(&format!("key = '{}'", esc(key))).await?;
 
@@ -874,7 +1662,6 @@ async fn semantic_search_impl(
     top_k: usize,
     threshold: f32,
 ) -> Result<Vec<MemoryHit>> {
-
     let table = get_or_create_table(db).await?;
     let batches: Vec<RecordBatch> = table
         .query()
@@ -1003,7 +1790,13 @@ fn read_str(batch: &RecordBatch, col: &str, row: usize) -> String {
     batch
         .column_by_name(col)
         .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-        .map(|a| if a.is_null(row) { String::new() } else { a.value(row).to_string() })
+        .map(|a| {
+            if a.is_null(row) {
+                String::new()
+            } else {
+                a.value(row).to_string()
+            }
+        })
         .unwrap_or_default()
 }
 

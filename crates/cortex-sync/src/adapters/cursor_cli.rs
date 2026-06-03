@@ -101,8 +101,12 @@ enum TickAction {
 /// Returns config::cortexast_dir()/state/cursor_debounce_state.json.
 fn cursor_state_path() -> PathBuf {
     crate::config::prefer_primary_or_legacy_path(
-        crate::config::cortexast_dir().join("state").join("cursor_debounce_state.json"),
-        crate::config::legacy_cortexast_dir().join("state").join("cursor_debounce_state.json"),
+        crate::config::cortexast_dir()
+            .join("state")
+            .join("cursor_debounce_state.json"),
+        crate::config::legacy_cortexast_dir()
+            .join("state")
+            .join("cursor_debounce_state.json"),
     )
 }
 
@@ -590,7 +594,9 @@ impl CursorWatcher {
                     if let Err(e) = self.tx.send(event).await {
                         tracing::warn!("[cursor_cli] channel closed: {e}");
                     } else {
-                        tracing::info!("[cursor_cli] Session {session_id}: emitted after ≥3 s silence");
+                        tracing::info!(
+                            "[cursor_cli] Session {session_id}: emitted after ≥3 s silence"
+                        );
                     }
                     // Commit the hash and clear the pending window.
                     let state = self.session_states.get_mut(&session_id).unwrap();
@@ -630,8 +636,12 @@ pub struct CursorGlobalWatcher {
 /// Persisted state for CursorGlobalWatcher.
 fn cursor_global_state_path() -> PathBuf {
     crate::config::prefer_primary_or_legacy_path(
-        crate::config::cortexast_dir().join("state").join("cursor_global_state.json"),
-        crate::config::legacy_cortexast_dir().join("state").join("cursor_global_state.json"),
+        crate::config::cortexast_dir()
+            .join("state")
+            .join("cursor_global_state.json"),
+        crate::config::legacy_cortexast_dir()
+            .join("state")
+            .join("cursor_global_state.json"),
     )
 }
 

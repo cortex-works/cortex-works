@@ -134,6 +134,14 @@ const IconFleet = () => (
     <path d="M4 3.5h8M4 12.5h8M2.5 5v6M13.5 5v6M6.2 6.4l-2.2-1.4M9.8 6.4l2.2-1.4M6.2 9.6l-2.2 1.4M9.8 9.6l2.2 1.4" />
   </svg>
 );
+const IconWork = () => (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+    strokeLinecap="round" strokeLinejoin="round">
+    <rect x="2" y="3.5" width="12" height="9.5" rx="1.2" />
+    <path d="M5.5 6.5l2 1.5-2 1.5M8.5 9.5h2" />
+    <path d="M5 13.5l-1 1.5M11 13.5l1 1.5" />
+  </svg>
+);
 const IconChevron = ({ open }: { open: boolean }) => (
   <svg
     className={`w-3 h-3 flex-shrink-0 transition-transform duration-200 ${open ? "rotate-90" : ""}`}
@@ -413,6 +421,10 @@ export default function Sidebar({
           <NavItem to="/ast/rules" icon={<IconRules />} label="Rules Engine" />
           <NavItem to="/tool-stats" icon={<IconChart />} label="Tool Stats" />
           <NavItem to="/code-index" icon={<IconCodeIndex />} label="Code Index" />
+        </Section>
+
+        <Section label="Work">
+          <NavItem to="/work" icon={<IconWork />} label="Work" />
         </Section>
 
         <Section label="Fleet">

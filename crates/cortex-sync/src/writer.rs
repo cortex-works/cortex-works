@@ -20,8 +20,8 @@ use tokio::sync::broadcast;
 
 use crate::config;
 use crate::schema::MemoryEntry;
-use crate::storage_client::{client as storage_client, run_async};
 use crate::storage_client::proto::StoreJournalRequest;
+use crate::storage_client::{client as storage_client, run_async};
 
 /// Default output path: `~/.cortexast/global_memory.jsonl`.
 pub fn default_output_path() -> PathBuf {
@@ -114,11 +114,16 @@ impl JournalWriter {
             Ok(resp) => {
                 let body = resp.into_inner();
                 if !body.success {
-                    tracing::info!("[cortex_sync::writer] StoreJournal failed (non-fatal): {}", body.message);
+                    tracing::info!(
+                        "[cortex_sync::writer] StoreJournal failed (non-fatal): {}",
+                        body.message
+                    );
                 }
             }
             Err(e) => {
-                tracing::info!("[cortex_sync::writer] StoreJournal transport error (non-fatal): {e}");
+                tracing::info!(
+                    "[cortex_sync::writer] StoreJournal transport error (non-fatal): {e}"
+                );
             }
         }
 

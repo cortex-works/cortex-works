@@ -309,16 +309,28 @@ fn extract_mirror_path(name: &str, args: &Value) -> Option<String> {
         return None;
     }
     // Primary single-path key used by most tools.
-    if let Some(f) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    if let Some(f) = args
+        .get("file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         return Some(f.to_string());
     }
     // "file_path" used by cortex_structured_editor action=scaffold.
-    if let Some(f) = args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    if let Some(f) = args
+        .get("file_path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         return Some(f.to_string());
     }
     // "paths" array used by cortex_fs_manage (use first element).
     if let Some(arr) = args.get("paths").and_then(|v| v.as_array()) {
-        if let Some(first) = arr.first().and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(first) = arr
+            .first()
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             return Some(first.to_string());
         }
     }
@@ -418,7 +430,11 @@ fn maybe_auto_snapshot(name: &str, args: &Value, workspace_roots: &[PathBuf]) {
     if name != "cortex_act_edit_ast" {
         return;
     }
-    let file = match args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    let file = match args
+        .get("file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         Some(f) => f.to_string(),
         None => return,
     };
@@ -520,11 +536,10 @@ fn maybe_broadcast_mirror(name: &str, args: &Value, result: &Result<String, Stri
         let remote_node_for_log = remote_node.clone();
         let tool_for_log = tool_name_copy.clone();
         let task = tokio::task::spawn_blocking(move || {
-            crate::fleet::send_to_node(&remote_node, &request_id, &payload_str)
-                .map(|rx| {
-                    // Drain the response so PENDING_REQUESTS never leaks.
-                    let _ = rx.recv_timeout(Duration::from_secs(30));
-                })
+            crate::fleet::send_to_node(&remote_node, &request_id, &payload_str).map(|rx| {
+                // Drain the response so PENDING_REQUESTS never leaks.
+                let _ = rx.recv_timeout(Duration::from_secs(30));
+            })
         })
         .await;
 
@@ -687,8 +702,8 @@ pub(super) fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> O
         abs_file: &Path,
     ) -> Option<(PathBuf, String)> {
         for root in workspace_roots {
-            let cmd = json_lookup_lint_command(root, ext)
-                .or_else(|| toml_lookup_lint_command(root, ext));
+            let cmd =
+                json_lookup_lint_command(root, ext).or_else(|| toml_lookup_lint_command(root, ext));
             if let Some(command) = cmd {
                 let expanded = command
                     .replace("{file}", &abs_file.to_string_lossy())
@@ -700,7 +715,9 @@ pub(super) fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> O
         None
     }
 
-    let spec = if let Some((root, command)) = resolve_custom_lint_command(workspace_roots, &ext, &abs_file) {
+    let spec = if let Some((root, command)) =
+        resolve_custom_lint_command(workspace_roots, &ext, &abs_file)
+    {
         #[cfg(target_os = "windows")]
         let spec = LinterSpec {
             bin: "cmd".to_string(),
@@ -759,8 +776,7 @@ pub(super) fn run_auto_linter(file_path: &str, workspace_roots: &[PathBuf]) -> O
     };
 
     const LINT_TIMEOUT: Duration = Duration::from_secs(10);
-    const TIMEOUT_MSG: &str =
-        "⚠️ AUTO-LINT WARNING: Linter timed out after 10 seconds. \
+    const TIMEOUT_MSG: &str = "⚠️ AUTO-LINT WARNING: Linter timed out after 10 seconds. \
 Please double-check your syntax manually.";
 
     let lint_span = tracing::info_span!(
@@ -833,7 +849,11 @@ fn maybe_append_lint(
         Ok(o) => o,
     };
 
-    let file_path = match args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    let file_path = match args
+        .get("file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         Some(f) => f,
         None => return Ok(output),
     };
@@ -886,7 +906,9 @@ fn dispatch_lsp_manager(ast_state: &mut ServerState, args: &Value) -> Result<Str
                 remapped["character"] = character;
             }
             if remapped.get("character").is_none() {
-                return Err("Error: Action 'hover' requires 'file_path', 'line', and 'col'.".to_string());
+                return Err(
+                    "Error: Action 'hover' requires 'file_path', 'line', and 'col'.".to_string(),
+                );
             }
             cortex_act::act::dispatch::execute_single("cortex_lsp_hover", &remapped, &roots, &names)
         }
@@ -900,9 +922,16 @@ fn dispatch_lsp_manager(ast_state: &mut ServerState, args: &Value) -> Result<Str
                 remapped["character"] = character;
             }
             if remapped.get("character").is_none() {
-                return Err("Error: Action 'goto_def' requires 'file_path', 'line', and 'col'.".to_string());
+                return Err(
+                    "Error: Action 'goto_def' requires 'file_path', 'line', and 'col'.".to_string(),
+                );
             }
-            cortex_act::act::dispatch::execute_single("cortex_lsp_goto_def", &remapped, &roots, &names)
+            cortex_act::act::dispatch::execute_single(
+                "cortex_lsp_goto_def",
+                &remapped,
+                &roots,
+                &names,
+            )
         }
         "install_parser" => {
             let lang = args
@@ -929,21 +958,31 @@ fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Resu
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "'action' is required. Must be one of: analyze_symbol, search_exact, search_semantic".to_string()
+            "'action' is required. Must be one of: analyze_symbol, search_exact, search_semantic"
+                .to_string()
         })?;
 
     let roots = ast_state.workspace_roots().to_vec();
     let names = ast_state.workspace_root_names().to_vec();
     match action {
         "analyze_symbol" => {
-            let symbol = args.get("symbol_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
-                .ok_or_else(|| "Error: Action 'analyze_symbol' requires 'symbol_name'.".to_string())?;
+            let symbol = args
+                .get("symbol_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "Error: Action 'analyze_symbol' requires 'symbol_name'.".to_string()
+                })?;
 
             let target_dir = args
                 .get("project_path")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .or_else(|| args.get("target_dir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    args.get("target_dir")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or(".");
 
             let repo_path = args
@@ -986,8 +1025,16 @@ fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Resu
                 }),
             )?;
 
-            let source = if args.get("read_source").and_then(|v| v.as_bool()).unwrap_or(false) {
-                if let Some(path) = args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            let source = if args
+                .get("read_source")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                if let Some(path) = args
+                    .get("file_path")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     Some(ast_execute(
                         ast_state,
                         "cortex_symbol_analyzer",
@@ -1016,28 +1063,46 @@ fn dispatch_code_investigator(ast_state: &mut ServerState, args: &Value) -> Resu
             .to_string())
         }
         "search_exact" => {
-            let q = args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
-                .ok_or_else(|| "Error: Action 'search_exact' requires 'query' (regex pattern).".to_string())?;
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "Error: Action 'search_exact' requires 'query' (regex pattern).".to_string()
+                })?;
             // Remap: cortex_code_investigator exposes 'query' but cortex_search_exact expects 'regex_pattern'.
             let mut mapped = args.as_object().cloned().unwrap_or_default();
-            mapped.entry("regex_pattern").or_insert_with(|| serde_json::json!(q));
-            cortex_act::act::dispatch::execute_single("cortex_search_exact", &serde_json::Value::Object(mapped), &roots, &names)
+            mapped
+                .entry("regex_pattern")
+                .or_insert_with(|| serde_json::json!(q));
+            cortex_act::act::dispatch::execute_single(
+                "cortex_search_exact",
+                &serde_json::Value::Object(mapped),
+                &roots,
+                &names,
+            )
         }
         "search_semantic" => {
-            if args.get("query").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+            if args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
                 return Err("Error: Action 'search_semantic' requires 'query'.".to_string());
             }
-            cortex_act::act::dispatch::execute_single("cortex_semantic_code_search", args, &roots, &names)
+            cortex_act::act::dispatch::execute_single(
+                "cortex_semantic_code_search",
+                args,
+                &roots,
+                &names,
+            )
         }
         _ => Err(format!(
             "Unsupported code_investigator action '{action}'. Must be one of: analyze_symbol, search_exact, search_semantic."
         )),
     }
 }
-
-
-
-
 
 /// **not** routable here to prevent infinite recursion.
 ///
@@ -1060,23 +1125,23 @@ pub fn execute_tool(
     // ── cortex_mesh_coordinator remote_call (also reachable from batch) ─
     if name == "cortex_mesh_coordinator" {
         if let Some("remote_call") = args.get("action").and_then(|v| v.as_str()) {
-        let target = args["target_project_path"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| "'target_project_path' is required".to_string())?;
-        let tool_name = args["tool_name"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| "'tool_name' is required".to_string())?;
-        let mut enriched = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        if let Some(obj) = enriched.as_object_mut() {
-            obj.entry("repoPath")
-                .or_insert_with(|| Value::String(target.to_string()));
-            obj.entry("target_project")
-                .or_insert_with(|| Value::String(target.to_string()));
-        }
-        return execute_tool_with_timeout(ast_state, tool_name, &enriched)
-            .map_err(|e| format!("[remote:{target}] {e}"));
+            let target = args["target_project_path"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| "'target_project_path' is required".to_string())?;
+            let tool_name = args["tool_name"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| "'tool_name' is required".to_string())?;
+            let mut enriched = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if let Some(obj) = enriched.as_object_mut() {
+                obj.entry("repoPath")
+                    .or_insert_with(|| Value::String(target.to_string()));
+                obj.entry("target_project")
+                    .or_insert_with(|| Value::String(target.to_string()));
+            }
+            return execute_tool_with_timeout(ast_state, tool_name, &enriched)
+                .map_err(|e| format!("[remote:{target}] {e}"));
         }
     }
 
@@ -1152,7 +1217,11 @@ fn resolve_tool_timeout_secs(name: &str, args: &Value) -> u64 {
             .schema
             .get("x_timeout_secs")
             .and_then(|value| value.as_u64())
-            .or_else(|| tool.schema.get("timeout_secs").and_then(|value| value.as_u64()))
+            .or_else(|| {
+                tool.schema
+                    .get("timeout_secs")
+                    .and_then(|value| value.as_u64())
+            })
             .or_else(|| {
                 tool.schema
                     .get("metadata")
@@ -1304,7 +1373,9 @@ pub fn dispatch(ast_state: &mut ServerState, id: Value, params: &Value) -> Value
 
         // ── cortex_mesh_remote_tool_call ──────────────────────────────────────
         // ── cortex_mesh_coordinator remote_call ──────────────────────────────
-        if name == "cortex_mesh_coordinator" && args.get("action").and_then(|v| v.as_str()) == Some("remote_call") {
+        if name == "cortex_mesh_coordinator"
+            && args.get("action").and_then(|v| v.as_str()) == Some("remote_call")
+        {
             let id2 = id.clone();
             let ok = move |t: String| json!({ "jsonrpc":"2.0","id":id,  "result":{"content":[{"type":"text","text":t}],"isError":false} });
             let err = move |e: String| json!({ "jsonrpc":"2.0","id":id2, "result":{"content":[{"type":"text","text":e}],"isError":true} });
@@ -1359,7 +1430,12 @@ mod tests {
         let mut ast_state = ServerState::default();
         let mut ordered_names: Vec<String> = all_schemas(&ast_state)
             .into_iter()
-            .filter_map(|schema| schema.get("name").and_then(|v| v.as_str()).map(str::to_string))
+            .filter_map(|schema| {
+                schema
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
             .collect();
         ordered_names.sort();
         ordered_names.dedup();

@@ -24,23 +24,25 @@ pub mod api;
 pub mod bootstrapper;
 pub mod config;
 pub mod db_util;
-pub mod keyring_store;
 pub mod events;
-pub mod full_sync;
 pub mod fleet_binary_provider;
+pub mod full_sync;
+pub mod garbage_collector;
 pub mod indexer;
+pub mod keyring_store;
 pub mod platform;
+pub mod project_api;
+pub mod project_schema;
 pub mod rag;
 pub mod rules_compiler;
 pub mod schema;
-pub mod garbage_collector;
 pub mod settings_sync;
 pub mod storage_client;
 pub mod writer;
 
-use std::path::PathBuf;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -95,12 +97,24 @@ fn merge_auto_tags(event: &AdapterEvent) -> Vec<String> {
         push_tag(tag);
     }
 
-    let text = format!("{} {}", event.intent.to_lowercase(), event.decision.to_lowercase());
+    let text = format!(
+        "{} {}",
+        event.intent.to_lowercase(),
+        event.decision.to_lowercase()
+    );
     let files_joined = event.files_touched.join(" ").to_lowercase();
 
     if contains_any(
         &text,
-        &["bug", "fix", "error", "panic", "crash", "hotfix", "regression"],
+        &[
+            "bug",
+            "fix",
+            "error",
+            "panic",
+            "crash",
+            "hotfix",
+            "regression",
+        ],
     ) {
         push_tag("bugfix");
     }
@@ -122,7 +136,8 @@ fn merge_auto_tags(event: &AdapterEvent) -> Vec<String> {
             "cargo test",
             "pytest",
         ],
-    ) || contains_any(&files_joined, &["test", "spec"]) {
+    ) || contains_any(&files_joined, &["test", "spec"])
+    {
         push_tag("test");
     }
 
@@ -135,28 +150,45 @@ fn merge_auto_tags(event: &AdapterEvent) -> Vec<String> {
 
     if contains_any(
         &text,
-        &["ui", "ux", "component", "layout", "css", "style", "frontend"],
-    ) || contains_any(&files_joined, &[".tsx", ".jsx", ".css", ".html"]) {
+        &[
+            "ui",
+            "ux",
+            "component",
+            "layout",
+            "css",
+            "style",
+            "frontend",
+        ],
+    ) || contains_any(&files_joined, &[".tsx", ".jsx", ".css", ".html"])
+    {
         push_tag("ui");
     }
 
     if contains_any(
         &text,
         &["docs", "documentation", "readme", "changelog", "comment"],
-    ) || contains_any(&files_joined, &["readme", "changelog", "/docs/"]) {
+    ) || contains_any(&files_joined, &["readme", "changelog", "/docs/"])
+    {
         push_tag("docs");
     }
 
     if contains_any(
         &text,
         &["database", "sql", "schema", "migration", "index", "query"],
-    ) || contains_any(&files_joined, &[".sql", "migration", "schema"]) {
+    ) || contains_any(&files_joined, &[".sql", "migration", "schema"])
+    {
         push_tag("db");
     }
 
     if contains_any(
         &text,
-        &["performance", "optimize", "latency", "throughput", "benchmark"],
+        &[
+            "performance",
+            "optimize",
+            "latency",
+            "throughput",
+            "benchmark",
+        ],
     ) {
         push_tag("perf");
     }
@@ -488,8 +520,7 @@ pub async fn start_daemon(
     }
 
     // ── Axum dashboard ───────────────────────────────────────────────────────
-    let (dashboard_state, _pause_flag) =
-        api::AppState::new(output_path.clone(), writer.clone());
+    let (dashboard_state, _pause_flag) = api::AppState::new(output_path.clone(), writer.clone());
 
     // Wire SSE broadcast: every write_entry() call will push into this channel
     // so connected EventSource clients receive entries in real-time.
@@ -535,8 +566,7 @@ pub async fn start_daemon(
                 let mut watch_rx = shutdown_rx.clone();
                 tokio::task::spawn_blocking(move || {
                     use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-                    let (ntx, nrx) =
-                        std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+                    let (ntx, nrx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
                     let mut watcher = match RecommendedWatcher::new(ntx, Config::default()) {
                         Ok(w) => w,
                         Err(e) => {
@@ -572,10 +602,11 @@ pub async fn start_daemon(
                                             .iter()
                                             .find(|p| file_str.starts_with(p.as_str()))
                                         {
-                                            let _ = idx_tx.try_send(indexer::IndexEvent::FileDeleted {
-                                                project_path: proj.clone(),
-                                                file_path: file_str,
-                                            });
+                                            let _ =
+                                                idx_tx.try_send(indexer::IndexEvent::FileDeleted {
+                                                    project_path: proj.clone(),
+                                                    file_path: file_str,
+                                                });
                                         }
                                     }
                                 }

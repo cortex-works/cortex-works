@@ -116,7 +116,11 @@ pub fn try_auto_heal_with_model(
     Ok(sanitize_llm_code(content))
 }
 
-fn heuristic_syntax_repair(file_path: &Path, broken_code: &str, ts_errors: &[String]) -> Option<String> {
+fn heuristic_syntax_repair(
+    file_path: &Path,
+    broken_code: &str,
+    ts_errors: &[String],
+) -> Option<String> {
     if file_path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
         return None;
     }
@@ -143,7 +147,9 @@ fn heuristic_syntax_repair(file_path: &Path, broken_code: &str, ts_errors: &[Str
             && (trimmed.trim_start().starts_with("let ")
                 || next_non_empty == "}"
                 || next_non_empty.starts_with("return ")
-                || next_non_empty.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '}'));
+                || next_non_empty
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '}'));
 
         if should_insert_semicolon {
             repaired_lines.push(format!("{trimmed};"));

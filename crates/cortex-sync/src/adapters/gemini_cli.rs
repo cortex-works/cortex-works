@@ -43,8 +43,12 @@ struct PendingEvent {
 
 fn state_path() -> PathBuf {
     crate::config::prefer_primary_or_legacy_path(
-        crate::config::cortexast_dir().join("state").join("gemini_state.json"),
-        crate::config::legacy_cortexast_dir().join("state").join("gemini_state.json"),
+        crate::config::cortexast_dir()
+            .join("state")
+            .join("gemini_state.json"),
+        crate::config::legacy_cortexast_dir()
+            .join("state")
+            .join("gemini_state.json"),
     )
 }
 

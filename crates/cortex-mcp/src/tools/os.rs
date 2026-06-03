@@ -36,11 +36,11 @@ pub fn os_handler(
     _workspace_names: &[String],
 ) -> Result<String, String> {
     match name {
-        "cortex_os_notify"           => notify(args),
+        "cortex_os_notify" => notify(args),
         "cortex_workspace_manager" => workspace_manager(args),
         "cortex_os_create_workspace" => create_workspace(args),
-        "cortex_os_list_workspaces"   => list_workspaces(),
-        "cortex_os_remove_workspace"  => remove_workspace(args),
+        "cortex_os_list_workspaces" => list_workspaces(),
+        "cortex_os_remove_workspace" => remove_workspace(args),
         "cortex_os_archive_workspace" => archive_workspace(args),
         _ => Err(format!("Unknown OS tool: {name}")),
     }
@@ -74,9 +74,12 @@ fn validated_workspace_path(absolute_path: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(&root)
         .map_err(|e| format!("Failed to create workspaces root '{}': {e}", root.display()))?;
 
-    let canonical_root = root
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve workspaces root '{}': {e}", root.display()))?;
+    let canonical_root = root.canonicalize().map_err(|e| {
+        format!(
+            "Failed to resolve workspaces root '{}': {e}",
+            root.display()
+        )
+    })?;
 
     let input_path = PathBuf::from(absolute_path);
     if !input_path.is_absolute() {
@@ -251,26 +254,33 @@ fn archive_workspace(args: &Value) -> Result<String, String> {
     let archive_name = format!("{folder_name}.tar.gz");
     let archive_path = workspace_path.with_file_name(archive_name);
 
-    let archive_file = File::create(&archive_path).map_err(|e| {
-        format!(
-            "Failed to create archive '{}': {e}",
-            archive_path.display()
-        )
-    })?;
+    let archive_file = File::create(&archive_path)
+        .map_err(|e| format!("Failed to create archive '{}': {e}", archive_path.display()))?;
 
     let encoder = GzEncoder::new(archive_file, Compression::default());
     let mut builder = Builder::new(encoder);
     builder
         .append_dir_all(folder_name, &workspace_path)
-        .map_err(|e| format!("Failed to archive workspace '{}': {e}", workspace_path.display()))?;
+        .map_err(|e| {
+            format!(
+                "Failed to archive workspace '{}': {e}",
+                workspace_path.display()
+            )
+        })?;
 
-    let encoder = builder
-        .into_inner()
-        .map_err(|e| format!("Failed to finalize tar archive '{}': {e}", archive_path.display()))?;
+    let encoder = builder.into_inner().map_err(|e| {
+        format!(
+            "Failed to finalize tar archive '{}': {e}",
+            archive_path.display()
+        )
+    })?;
 
-    encoder
-        .finish()
-        .map_err(|e| format!("Failed to finalize gzip archive '{}': {e}", archive_path.display()))?;
+    encoder.finish().map_err(|e| {
+        format!(
+            "Failed to finalize gzip archive '{}': {e}",
+            archive_path.display()
+        )
+    })?;
 
     let absolute_archive_path = archive_path.canonicalize().unwrap_or(archive_path.clone());
 
@@ -299,9 +309,7 @@ fn notify(args: &Value) -> Result<String, String> {
     use notify_rust::Notification;
 
     let mut notif = Notification::new();
-    notif.summary(summary)
-         .body(body)
-         .appname("Cortex Works");
+    notif.summary(summary).body(body).appname("Cortex Works");
 
     // urgency() is only available on Linux/BSD (D-Bus). macOS uses its own
     // notification system that does not have an urgency concept.
@@ -309,20 +317,23 @@ fn notify(args: &Value) -> Result<String, String> {
     {
         use notify_rust::Urgency;
         let urgency = match urgency_str {
-            "low"      => Urgency::Low,
+            "low" => Urgency::Low,
             "critical" => Urgency::Critical,
-            _          => Urgency::Normal,
+            _ => Urgency::Normal,
         };
         notif.urgency(urgency);
     }
 
-    notif.show().map_err(|e| format!("Failed to send OS notification: {e}"))?;
+    notif
+        .show()
+        .map_err(|e| format!("Failed to send OS notification: {e}"))?;
 
     Ok(json!({
         "status":  "sent",
         "summary": summary,
         "urgency": urgency_str,
-    }).to_string())
+    })
+    .to_string())
 }
 
 // ── Convenience helper (used by pipeline orchestrator) ────────────────────────
@@ -333,14 +344,16 @@ pub fn send_notification(summary: &str, body: &str, critical: bool) {
     use notify_rust::Notification;
 
     let mut notif = Notification::new();
-    notif.summary(summary)
-         .body(body)
-         .appname("Cortex Works");
+    notif.summary(summary).body(body).appname("Cortex Works");
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use notify_rust::Urgency;
-        notif.urgency(if critical { Urgency::Critical } else { Urgency::Normal });
+        notif.urgency(if critical {
+            Urgency::Critical
+        } else {
+            Urgency::Normal
+        });
     }
 
     // Suppress "unused variable" warning on macOS where urgency is unavailable.
@@ -388,8 +401,8 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": ["summary"]
                 }
             }),
-            handler:       ToolHandler::Sync(os_handler),
-            is_mutation:   false,
+            handler: ToolHandler::Sync(os_handler),
+            is_mutation: false,
             is_rules_reader: false,
         },
         CortexTool {
@@ -417,8 +430,8 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": ["action"]
                 }
             }),
-            handler:       ToolHandler::Sync(os_handler),
-            is_mutation:   true,
+            handler: ToolHandler::Sync(os_handler),
+            is_mutation: true,
             is_rules_reader: false,
         },
     ]

@@ -22,8 +22,7 @@ pub mod cortex_storage {
 
 use cortex_storage::{
     DeleteMemoryRequest, GetMemoryRequest, ListAllRequest, MemoryHit, SearchByTagRequest,
-    SearchRequest, StoreMemoryRequest,
-    cortex_storage_client::CortexStorageClient,
+    SearchRequest, StoreMemoryRequest, cortex_storage_client::CortexStorageClient,
 };
 
 /// Global memory instance — holds a lazy-connect gRPC channel; initialised once.
@@ -36,10 +35,7 @@ pub static GLOBAL_MEMORY: OnceLock<Arc<CortexMemory>> = OnceLock::new();
 pub fn memory() -> Arc<CortexMemory> {
     GLOBAL_MEMORY
         .get_or_init(|| {
-            Arc::new(
-                CortexMemory::new()
-                    .expect("Failed to create Cortex gRPC memory client"),
-            )
+            Arc::new(CortexMemory::new().expect("Failed to create Cortex gRPC memory client"))
         })
         .clone()
 }
@@ -88,7 +84,11 @@ impl CortexMemory {
         run_sync(self.list_all_async()).map_err(|e| e.to_string())
     }
 
-    pub fn semantic_search(&self, query: &str, limit: usize) -> Result<Vec<(String, String, f32)>, String> {
+    pub fn semantic_search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String, f32)>, String> {
         run_sync(self.semantic_search_async(query, limit)).map_err(|e| e.to_string())
     }
 
@@ -124,7 +124,9 @@ impl CortexMemory {
     async fn delete_async(&self, key: &str) -> anyhow::Result<bool> {
         let mut c = self.client.clone();
         let resp = c
-            .delete_memory(DeleteMemoryRequest { key: key.to_string() })
+            .delete_memory(DeleteMemoryRequest {
+                key: key.to_string(),
+            })
             .await
             .map_err(|e| anyhow::anyhow!("gRPC DeleteMemory: {e}"))?
             .into_inner();
@@ -144,7 +146,9 @@ impl CortexMemory {
     async fn get_async(&self, key: &str) -> anyhow::Result<Option<MemoryEntry>> {
         let mut c = self.client.clone();
         let resp = c
-            .get_memory(GetMemoryRequest { key: key.to_string() })
+            .get_memory(GetMemoryRequest {
+                key: key.to_string(),
+            })
             .await
             .map_err(|e| anyhow::anyhow!("gRPC GetMemory: {e}"))?
             .into_inner();
@@ -158,7 +162,9 @@ impl CortexMemory {
     async fn search_by_tag_async(&self, tag: &str) -> anyhow::Result<Vec<MemoryEntry>> {
         let mut c = self.client.clone();
         let resp = c
-            .search_by_tag(SearchByTagRequest { tag: tag.to_string() })
+            .search_by_tag(SearchByTagRequest {
+                tag: tag.to_string(),
+            })
             .await
             .map_err(|e| anyhow::anyhow!("gRPC SearchByTag: {e}"))?
             .into_inner();
@@ -190,7 +196,11 @@ impl CortexMemory {
             .await
             .map_err(|e| anyhow::anyhow!("gRPC SemanticSearch: {e}"))?
             .into_inner();
-        Ok(resp.hits.into_iter().map(|h| (h.key, h.value, h.distance)).collect())
+        Ok(resp
+            .hits
+            .into_iter()
+            .map(|h| (h.key, h.value, h.distance))
+            .collect())
     }
 }
 

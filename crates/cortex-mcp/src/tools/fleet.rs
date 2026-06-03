@@ -238,12 +238,7 @@ fn build_remote_start_command(
         let ws_ps = wakeup_powershell_single_quote(register_url);
         let env_preamble = env_vars
             .iter()
-            .map(|(key, value)| {
-                format!(
-                    "$env:{key}='{}'; ",
-                    wakeup_powershell_single_quote(value)
-                )
-            })
+            .map(|(key, value)| format!("$env:{key}='{}'; ", wakeup_powershell_single_quote(value)))
             .collect::<String>();
         let precheck = if remote_binary_is_custom_path {
             "if (!(Test-Path $exe)) { throw 'cortex-remote binary not found at configured remote_binary_path' }; "
@@ -315,8 +310,15 @@ pub(crate) fn build_service_install_command(
     fleet_secret: &str,
 ) -> String {
     match os_type.trim().to_ascii_lowercase().as_str() {
-        "macos" => build_launchd_install_command(remote_binary, connect_url, node_name, fleet_secret),
-        "windows" => build_windows_service_install_command(remote_binary, connect_url, node_name, fleet_secret),
+        "macos" => {
+            build_launchd_install_command(remote_binary, connect_url, node_name, fleet_secret)
+        }
+        "windows" => build_windows_service_install_command(
+            remote_binary,
+            connect_url,
+            node_name,
+            fleet_secret,
+        ),
         _ => build_systemd_install_command(remote_binary, connect_url, node_name, fleet_secret),
     }
 }
@@ -327,9 +329,9 @@ fn build_systemd_install_command(
     node_name: &str,
     fleet_secret: &str,
 ) -> String {
-    let bin   = wakeup_shell_single_quote(remote_binary);
-    let url   = wakeup_shell_single_quote(connect_url);
-    let name  = wakeup_shell_single_quote(node_name);
+    let bin = wakeup_shell_single_quote(remote_binary);
+    let url = wakeup_shell_single_quote(connect_url);
+    let name = wakeup_shell_single_quote(node_name);
     let secret = wakeup_shell_single_quote(fleet_secret);
     // Phase 100: Zero-privilege persistence via user-scope systemd + loginctl.
     // Creates ~/.config/systemd/user/cortex-remote.service (no sudo) and enables
@@ -362,7 +364,10 @@ systemctl --user enable --now cortex-remote.service 2>/dev/null && \
 loginctl enable-linger 2>/dev/null && \
 echo service_installed_systemd_user || \
 echo service_install_partial_check_journal'",
-        bin = bin, url = url, name = name, secret = secret,
+        bin = bin,
+        url = url,
+        name = name,
+        secret = secret,
     )
 }
 
@@ -372,9 +377,9 @@ fn build_launchd_install_command(
     node_name: &str,
     fleet_secret: &str,
 ) -> String {
-    let bin    = wakeup_shell_single_quote(remote_binary);
-    let url    = wakeup_shell_single_quote(connect_url);
-    let name   = wakeup_shell_single_quote(node_name);
+    let bin = wakeup_shell_single_quote(remote_binary);
+    let url = wakeup_shell_single_quote(connect_url);
+    let name = wakeup_shell_single_quote(node_name);
     let secret = wakeup_shell_single_quote(fleet_secret);
     // Phase 100: Zero-privilege persistence via user launchd plist.
     format!(
@@ -405,7 +410,10 @@ launchctl unload \"$PLIST\" 2>/dev/null; \
 launchctl load -w \"$PLIST\" 2>/dev/null && \
 echo service_installed_launchd || \
 echo service_install_partial_check_launchctl'",
-        bin = bin, url = url, name = name, secret = secret,
+        bin = bin,
+        url = url,
+        name = name,
+        secret = secret,
     )
 }
 
@@ -418,9 +426,9 @@ fn build_windows_service_install_command(
     // Phase 100: Zero-privilege Windows persistence via user registry key.
     // Writes to HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
     // No admin rights required; registry key runs agent on user login.
-    let bin_ps    = wakeup_powershell_single_quote(remote_binary);
-    let url_ps    = wakeup_powershell_single_quote(connect_url);
-    let name_ps   = wakeup_powershell_single_quote(node_name);
+    let bin_ps = wakeup_powershell_single_quote(remote_binary);
+    let url_ps = wakeup_powershell_single_quote(connect_url);
+    let name_ps = wakeup_powershell_single_quote(node_name);
     let secret_ps = wakeup_powershell_single_quote(fleet_secret);
     format!(
         "powershell -NoProfile -ExecutionPolicy Bypass -Command \"\
@@ -436,7 +444,10 @@ try {{ \
 }} catch {{ \
   Write-Output ('service_install_registry_failed: ' + $$_.Exception.Message); \
 }}\"",
-        bin_ps = bin_ps, url_ps = url_ps, name_ps = name_ps, secret_ps = secret_ps,
+        bin_ps = bin_ps,
+        url_ps = url_ps,
+        name_ps = name_ps,
+        secret_ps = secret_ps,
     )
 }
 
@@ -474,9 +485,12 @@ pub(crate) fn execute_ssh_wakeup(
     #[cfg(not(target_os = "windows"))]
     {
         let control_path = ssh_control_path(username, ip_address);
-        cmd.arg("-o").arg("ControlMaster=auto")
-            .arg("-o").arg(format!("ControlPath={}", control_path))
-            .arg("-o").arg("ControlPersist=120");
+        cmd.arg("-o")
+            .arg("ControlMaster=auto")
+            .arg("-o")
+            .arg(format!("ControlPath={}", control_path))
+            .arg("-o")
+            .arg("ControlPersist=120");
     }
 
     cmd.arg("-o")
@@ -531,9 +545,12 @@ pub(crate) fn execute_scp_transfer(
     #[cfg(not(target_os = "windows"))]
     {
         let control_path = ssh_control_path(username, ip_address);
-        cmd.arg("-o").arg("ControlMaster=auto")
-            .arg("-o").arg(format!("ControlPath={}", control_path))
-            .arg("-o").arg("ControlPersist=120");
+        cmd.arg("-o")
+            .arg("ControlMaster=auto")
+            .arg("-o")
+            .arg(format!("ControlPath={}", control_path))
+            .arg("-o")
+            .arg("ControlPersist=120");
     }
 
     cmd.arg("-o")
@@ -555,7 +572,11 @@ pub(crate) fn execute_scp_transfer(
     Ok((output.status.success(), stdout, stderr))
 }
 
-fn build_bootstrap_prepare_command(os_type: &str, workspace_path: &str, remote_binary: &str) -> String {
+fn build_bootstrap_prepare_command(
+    os_type: &str,
+    workspace_path: &str,
+    remote_binary: &str,
+) -> String {
     if os_type.eq_ignore_ascii_case("windows") {
         let workspace_ps = wakeup_powershell_single_quote(workspace_path);
         let remote_binary_ps = wakeup_powershell_single_quote(remote_binary);
@@ -588,12 +609,7 @@ fn build_bootstrap_start_command(
         let ws_ps = wakeup_powershell_single_quote(register_url);
         let env_preamble = env_vars
             .iter()
-            .map(|(key, value)| {
-                format!(
-                    "$env:{key}='{}'; ",
-                    wakeup_powershell_single_quote(value)
-                )
-            })
+            .map(|(key, value)| format!("$env:{key}='{}'; ", wakeup_powershell_single_quote(value)))
             .collect::<String>();
         return format!(
             "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; [System.Environment]::SetEnvironmentVariable('CORTEX_FLEET_SECRET','{secret_ps}','User'); [System.Environment]::SetEnvironmentVariable('CORTEX_NODE_NAME','{node_name_ps}','User'); {env_preamble}$exe='{exe_ps}'; $workspace='{workspace_ps}'; if (!(Test-Path -LiteralPath $workspace)) {{ New-Item -ItemType Directory -Path $workspace -Force -ErrorAction Stop | Out-Null }}; Start-Process -FilePath $exe -ArgumentList '--connect {ws_ps}' -WindowStyle Hidden | Out-Null;\""
@@ -619,10 +635,16 @@ fn build_bootstrap_start_command(
 
 fn default_remote_install_path(os_type: &str, workspace_path: &str) -> String {
     if os_type.eq_ignore_ascii_case("windows") {
-        return format!("{}\\.cortex\\bin\\cortex-remote.exe", workspace_path.trim_end_matches('\\'));
+        return format!(
+            "{}\\.cortex\\bin\\cortex-remote.exe",
+            workspace_path.trim_end_matches('\\')
+        );
     }
 
-    format!("{}/.cortex/bin/cortex-remote", workspace_path.trim_end_matches('/'))
+    format!(
+        "{}/.cortex/bin/cortex-remote",
+        workspace_path.trim_end_matches('/')
+    )
 }
 
 fn default_fleet_ssh_key_path() -> PathBuf {
@@ -738,7 +760,9 @@ fn copy_public_key_to_remote(
     if ok {
         Ok(())
     } else {
-        Err(format!("remote authorized_keys provisioning failed: {stderr}"))
+        Err(format!(
+            "remote authorized_keys provisioning failed: {stderr}"
+        ))
     }
 }
 
@@ -780,7 +804,7 @@ fn build_remote_binary_sha256_check_command(os_type: &str, remote_path: &str) ->
 /// `Move-Item -Force` which is the closest available equivalent.
 fn build_atomic_mv_command(os_type: &str, tmp_path: &str, final_path: &str) -> String {
     if os_type.eq_ignore_ascii_case("windows") {
-        let tmp_ps   = wakeup_powershell_single_quote(tmp_path);
+        let tmp_ps = wakeup_powershell_single_quote(tmp_path);
         let final_ps = wakeup_powershell_single_quote(final_path);
         return format!(
             "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; Move-Item -LiteralPath '{tmp_ps}' -Destination '{final_ps}' -Force\""
@@ -858,20 +882,20 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("Fleet secret missing. Set CORTEX_FLEET_SECRET or ~/.cortex/fleet_secret")?;
 
-    let remote_command =
-        build_remote_start_command(
-            &os_type,
-            &remote_binary,
-            remote_binary_is_custom_path,
-            &profile.default_workspace_path,
-            &profile.node_name,
-            &register_url,
-            &fleet_secret,
-            &env_var_pairs,
-        );
+    let remote_command = build_remote_start_command(
+        &os_type,
+        &remote_binary,
+        remote_binary_is_custom_path,
+        &profile.default_workspace_path,
+        &profile.node_name,
+        &register_url,
+        &fleet_secret,
+        &env_var_pairs,
+    );
 
-    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+    let auth_secret_plain =
+        cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+            .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
 
     let (ok, stdout, stderr) = execute_ssh_wakeup(
         &profile.username,
@@ -884,7 +908,11 @@ fn fleet_wakeup(args: &Value) -> Result<String, String> {
     let master_key_path = crate::config::paths::master_key_path()
         .display()
         .to_string();
-    let mut secrets_to_redact = vec![auth_secret_plain.clone(), fleet_secret.clone(), master_key_path];
+    let mut secrets_to_redact = vec![
+        auth_secret_plain.clone(),
+        fleet_secret.clone(),
+        master_key_path,
+    ];
     secrets_to_redact.extend(env_var_pairs.iter().map(|(_, value)| value.clone()));
     let redacted_stdout = redact_sensitive(&stdout, &secrets_to_redact);
     let redacted_stderr = redact_sensitive(&stderr, &secrets_to_redact);
@@ -941,8 +969,9 @@ fn fleet_get_logs(args: &Value) -> Result<String, String> {
         .ok_or_else(|| format!("fleet profile '{}' not found", node_name))?;
 
     let os_type = normalize_os_type(&profile.os_type);
-    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+    let auth_secret_plain =
+        cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+            .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
 
     // Build OS-appropriate tail command
     let log_path: String;
@@ -983,7 +1012,11 @@ fn fleet_get_logs(args: &Value) -> Result<String, String> {
         return Err(format!(
             "SSH log fetch failed for node='{}': {}",
             node_name,
-            if redacted_stderr.is_empty() { "no output" } else { &redacted_stderr }
+            if redacted_stderr.is_empty() {
+                "no output"
+            } else {
+                &redacted_stderr
+            }
         ));
     }
 
@@ -1002,7 +1035,10 @@ pub(crate) fn fleet_bootstrap_direct(
     auth_secret_override: Option<&str>,
 ) -> Result<String, String> {
     let mut payload = json!({ "node_name": node_name });
-    if let Some(secret) = auth_secret_override.map(str::trim).filter(|secret| !secret.is_empty()) {
+    if let Some(secret) = auth_secret_override
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+    {
         payload["auth_secret"] = json!(secret);
     }
     fleet_bootstrap(&payload)
@@ -1149,11 +1185,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
     preflight["firewall_stdout"] = json!(fw_stdout.clone());
     preflight["firewall_stderr"] = json!(fw_stderr.clone());
 
-    let prepare_command = build_bootstrap_prepare_command(
-        &os_type,
-        &profile.default_workspace_path,
-        &remote_binary,
-    );
+    let prepare_command =
+        build_bootstrap_prepare_command(&os_type, &profile.default_workspace_path, &remote_binary);
 
     let (prepare_ok, prepare_stdout, prepare_stderr) = execute_ssh_wakeup(
         &profile.username,
@@ -1202,7 +1235,11 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
             .ok()
             .filter(|(ok, _, _)| *ok)
             .map(|(_, out, _)| {
-                let remote_sha = out.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                let remote_sha = out
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
                 !remote_sha.is_empty()
                     && remote_sha != "missing"
                     && remote_sha != "unsupported"
@@ -1228,11 +1265,8 @@ fn fleet_bootstrap(args: &Value) -> Result<String, String> {
                 &tmp_transfer_path,
             )?;
             if scp_ok {
-                let mv_cmd = build_atomic_mv_command(
-                    &os_type,
-                    &tmp_transfer_path,
-                    &remote_transfer_path,
-                );
+                let mv_cmd =
+                    build_atomic_mv_command(&os_type, &tmp_transfer_path, &remote_transfer_path);
                 execute_ssh_wakeup(
                     &profile.username,
                     &profile.ip_address,
@@ -1442,8 +1476,11 @@ fn fleet_batch_bootstrap(args: &Value) -> Result<String, String> {
         an.cmp(bn)
     });
 
-    let total     = results.len();
-    let succeeded = results.iter().filter(|r| r["ok"].as_bool().unwrap_or(false)).count();
+    let total = results.len();
+    let succeeded = results
+        .iter()
+        .filter(|r| r["ok"].as_bool().unwrap_or(false))
+        .count();
 
     serde_json::to_string_pretty(&json!({
         "total":     total,
@@ -1473,7 +1510,6 @@ mod tests {
         assert!(out.contains("[REDACTED]"));
     }
 }
-
 
 /// Install `cortex-remote` as a native background service on a Fleet Vault node.
 ///
@@ -1505,7 +1541,7 @@ fn fleet_install_service(args: &Value) -> Result<String, String> {
             return Err(format!(
                 "unsupported service_type '{}'. Expected one of: auto, systemd, launchd, windows",
                 other
-            ))
+            ));
         }
     };
     let register_url = fleet_register_url();
@@ -1528,8 +1564,9 @@ fn fleet_install_service(args: &Value) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("Fleet secret missing. Set CORTEX_FLEET_SECRET or ~/.cortex/fleet_secret")?;
 
-    let auth_secret_plain = cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-        .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
+    let auth_secret_plain =
+        cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
+            .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))?;
 
     let service_cmd = build_service_install_command(
         &os_type,
@@ -1633,12 +1670,16 @@ fn fleet_executor(args: &Value) -> Result<String, String> {
                         .or_else(|| task.get("target_node"))
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.is_empty())
-                        .ok_or_else(|| format!("tasks[{i}].node_id is required for mode='batch'"))?;
+                        .ok_or_else(|| {
+                            format!("tasks[{i}].node_id is required for mode='batch'")
+                        })?;
                     let tool_name = task
                         .get("tool_name")
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.is_empty())
-                        .ok_or_else(|| format!("tasks[{i}].tool_name is required for mode='batch'"))?;
+                        .ok_or_else(|| {
+                            format!("tasks[{i}].tool_name is required for mode='batch'")
+                        })?;
                     let tool_args = task
                         .get("tool_args")
                         .cloned()
@@ -1697,7 +1738,9 @@ fn fleet_executor(args: &Value) -> Result<String, String> {
                     .get("tool_name")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| format!("tasks[{i}].tool_name is required for mode='pipeline'"))?;
+                    .ok_or_else(|| {
+                        format!("tasks[{i}].tool_name is required for mode='pipeline'")
+                    })?;
                 let tool_args = task
                     .get("tool_args")
                     .cloned()
@@ -1774,7 +1817,11 @@ fn fleet_network_map() -> Result<String, String> {
     // ── HTTP fallback: delegate to fleet leader if we're a thin client ────
     if nodes.is_empty() {
         if let Some(map) = query_fleet_leader_network_map() {
-            if map.get("nodes").and_then(|n| n.as_array()).map_or(false, |a| !a.is_empty()) {
+            if map
+                .get("nodes")
+                .and_then(|n| n.as_array())
+                .map_or(false, |a| !a.is_empty())
+            {
                 return serde_json::to_string_pretty(&map).map_err(|e| e.to_string());
             }
         }
@@ -1794,7 +1841,11 @@ fn fleet_network_map() -> Result<String, String> {
         })
         .collect();
 
-    let fleet_status = if nodes.is_empty() { "OFFLINE" } else { "ONLINE" };
+    let fleet_status = if nodes.is_empty() {
+        "OFFLINE"
+    } else {
+        "ONLINE"
+    };
 
     serde_json::to_string_pretty(&json!({
         "fleet_status":        fleet_status,
@@ -1840,8 +1891,10 @@ fn list_nodes() -> Result<String, String> {
                     }))
                     .collect();
                 let count = simplified.len();
-                return serde_json::to_string_pretty(&json!({ "count": count, "nodes": simplified }))
-                    .map_err(|e| e.to_string());
+                return serde_json::to_string_pretty(
+                    &json!({ "count": count, "nodes": simplified }),
+                )
+                .map_err(|e| e.to_string());
             }
         }
     }
@@ -1898,7 +1951,7 @@ fn fleet_execute(args: &Value) -> Result<String, String> {
             // Node not in local registry — forward to the fleet leader via HTTP.
             tracing::debug!(
                 target_node = target,
-                tool        = tool_name,
+                tool = tool_name,
                 "cortex_fleet_execute: node not local, delegating to fleet leader"
             );
             return execute_via_fleet_leader(target, tool_name, &parameters);
@@ -2066,20 +2119,26 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
         let target = match op["target_node"].as_str().filter(|s| !s.is_empty()) {
             Some(t) => t.to_string(),
             None => {
-                pre_errors.push((idx, json!({
-                    "index": idx, "ok": false,
-                    "error": format!("operations[{idx}]: 'target_node' is required"),
-                })));
+                pre_errors.push((
+                    idx,
+                    json!({
+                        "index": idx, "ok": false,
+                        "error": format!("operations[{idx}]: 'target_node' is required"),
+                    }),
+                ));
                 continue;
             }
         };
         let tool_name = match op["tool_name"].as_str().filter(|s| !s.is_empty()) {
             Some(n) => n.to_string(),
             None => {
-                pre_errors.push((idx, json!({
-                    "index": idx, "ok": false,
-                    "error": format!("operations[{idx}]: 'tool_name' is required"),
-                })));
+                pre_errors.push((
+                    idx,
+                    json!({
+                        "index": idx, "ok": false,
+                        "error": format!("operations[{idx}]: 'tool_name' is required"),
+                    }),
+                ));
                 continue;
             }
         };
@@ -2093,12 +2152,19 @@ fn fleet_batch_execute(args: &Value) -> Result<String, String> {
         });
         match serde_json::to_string(&payload) {
             Ok(payload_str) => specs.push(DispatchSpec {
-                idx, target, tool_name, request_id, payload_str,
+                idx,
+                target,
+                tool_name,
+                request_id,
+                payload_str,
             }),
-            Err(e) => pre_errors.push((idx, json!({
-                "index": idx, "ok": false,
-                "error": format!("operations[{idx}]: serialisation error: {e}"),
-            }))),
+            Err(e) => pre_errors.push((
+                idx,
+                json!({
+                    "index": idx, "ok": false,
+                    "error": format!("operations[{idx}]: serialisation error: {e}"),
+                }),
+            )),
         }
     }
 
@@ -2170,13 +2236,16 @@ fn fleet_broadcast(args: &Value) -> Result<String, String> {
                 request_id,
                 payload_str,
             }),
-            Err(e) => pre_errors.push((idx, json!({
-                "index":       idx,
-                "target_node": hostname,
-                "tool_name":   tool_name,
-                "ok":          false,
-                "error":       format!("serialisation error: {e}"),
-            }))),
+            Err(e) => pre_errors.push((
+                idx,
+                json!({
+                    "index":       idx,
+                    "target_node": hostname,
+                    "tool_name":   tool_name,
+                    "ok":          false,
+                    "error":       format!("serialisation error: {e}"),
+                }),
+            )),
         }
     }
 
@@ -2190,11 +2259,7 @@ fn fleet_broadcast(args: &Value) -> Result<String, String> {
 pub fn ota_dispatch(download_url_template: &str) -> Result<serde_json::Value, String> {
     let nodes: Vec<(String, String, String)> = fleet::NODE_REGISTRY
         .iter()
-        .map(|entry| (
-            entry.hostname.clone(),
-            entry.os.clone(),
-            entry.arch.clone(),
-        ))
+        .map(|entry| (entry.hostname.clone(), entry.os.clone(), entry.arch.clone()))
         .collect();
 
     if nodes.is_empty() {
@@ -2243,10 +2308,9 @@ pub fn ota_dispatch(download_url_template: &str) -> Result<serde_json::Value, St
 
     for result in ordered {
         let idx = result["index"].as_u64().unwrap_or(0) as usize;
-        let (hostname, os, arch, resolved_url) = meta
-            .get(idx)
-            .cloned()
-            .ok_or_else(|| format!("OTA internal error: missing metadata for result index {idx}"))?;
+        let (hostname, os, arch, resolved_url) = meta.get(idx).cloned().ok_or_else(|| {
+            format!("OTA internal error: missing metadata for result index {idx}")
+        })?;
 
         let mut entry = json!({
             "target_node": hostname,
@@ -2296,9 +2360,7 @@ fn nodes_count(results: &[Value]) -> usize {
 }
 
 fn resolve_download_url(template: &str, os: &str, arch: &str) -> String {
-    template
-        .replace("{os}", os)
-        .replace("{arch}", arch)
+    template.replace("{os}", os).replace("{arch}", arch)
 }
 
 fn shell_single_quote(value: &str) -> String {
@@ -2342,8 +2404,15 @@ fn remote_rpc_error(raw: &str) -> Option<String> {
         return Some(message.to_string());
     }
 
-    if value.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(false) {
-        if let Some(text) = value.pointer("/result/content/0/text").and_then(Value::as_str) {
+    if value
+        .pointer("/result/isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        if let Some(text) = value
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+        {
             return Some(text.to_string());
         }
         return Some("remote node reported an error".to_string());
@@ -2424,10 +2493,10 @@ fn fleet_wormhole(args: &Value) -> Result<String, String> {
     }
 
     // Clone all strings before moving into the background thread.
-    let src_node  = source_node.to_string();
-    let src_path  = source_path.to_string();
-    let tgt_node  = target_node.to_string();
-    let tgt_path  = target_path.to_string();
+    let src_node = source_node.to_string();
+    let src_path = source_path.to_string();
+    let tgt_node = target_node.to_string();
+    let tgt_path = target_path.to_string();
 
     std::thread::spawn(move || {
         wormhole_relay_loop(&src_node, &src_path, &tgt_node, &tgt_path);
@@ -2444,12 +2513,7 @@ fn fleet_wormhole(args: &Value) -> Result<String, String> {
 ///
 /// Called inside a plain `std::thread` so `blocking_send` on tokio channels is
 /// permitted (tokio docs: blocking_send panics only inside async tasks).
-fn wormhole_relay_loop(
-    source_node: &str,
-    source_path: &str,
-    target_node: &str,
-    target_path: &str,
-) {
+fn wormhole_relay_loop(source_node: &str, source_path: &str, target_node: &str, target_path: &str) {
     let mut offset: u64 = 0;
     let mut chunk_index: u64 = 0;
 
@@ -2473,7 +2537,9 @@ fn wormhole_relay_loop(
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
-                    source_node, source_path, offset,
+                    source_node,
+                    source_path,
+                    offset,
                     "wormhole: failed to serialise read request: {e}"
                 );
                 return;
@@ -2484,7 +2550,9 @@ fn wormhole_relay_loop(
             Ok(rx) => rx,
             Err(e) => {
                 tracing::error!(
-                    source_node, source_path, offset,
+                    source_node,
+                    source_path,
+                    offset,
                     "wormhole: send_to_node (read) failed: {e}"
                 );
                 return;
@@ -2495,7 +2563,9 @@ fn wormhole_relay_loop(
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
-                    source_node, source_path, offset,
+                    source_node,
+                    source_path,
+                    offset,
                     "wormhole: timeout/disconnect waiting for read chunk #{chunk_index}: {e}"
                 );
                 fleet::PENDING_REQUESTS.remove(&read_id);
@@ -2503,17 +2573,18 @@ fn wormhole_relay_loop(
             }
         };
 
-        let (content_b64, next_offset, eof) =
-            match parse_read_chunk_response(&read_raw) {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::error!(
-                        source_node, source_path, offset,
-                        "wormhole: could not parse read response for chunk #{chunk_index}: {e}"
-                    );
-                    return;
-                }
-            };
+        let (content_b64, next_offset, eof) = match parse_read_chunk_response(&read_raw) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!(
+                    source_node,
+                    source_path,
+                    offset,
+                    "wormhole: could not parse read response for chunk #{chunk_index}: {e}"
+                );
+                return;
+            }
+        };
 
         // ── 2. Write chunk to target ─────────────────────────────────────────
         let write_id = uuid::Uuid::new_v4().to_string();
@@ -2535,7 +2606,9 @@ fn wormhole_relay_loop(
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
-                    target_node, target_path, offset,
+                    target_node,
+                    target_path,
+                    offset,
                     "wormhole: failed to serialise write request for chunk #{chunk_index}: {e}"
                 );
                 return;
@@ -2546,7 +2619,9 @@ fn wormhole_relay_loop(
             Ok(rx) => rx,
             Err(e) => {
                 tracing::error!(
-                    target_node, target_path, offset,
+                    target_node,
+                    target_path,
+                    offset,
                     "wormhole: send_to_node (write) failed for chunk #{chunk_index}: {e}"
                 );
                 return;
@@ -2555,7 +2630,9 @@ fn wormhole_relay_loop(
 
         if let Err(e) = write_rx.recv_timeout(WORMHOLE_CHUNK_TIMEOUT) {
             tracing::error!(
-                target_node, target_path, offset,
+                target_node,
+                target_path,
+                offset,
                 "wormhole: timeout/disconnect waiting for write ack for chunk #{chunk_index}: {e}"
             );
             fleet::PENDING_REQUESTS.remove(&write_id);
@@ -2563,14 +2640,21 @@ fn wormhole_relay_loop(
         }
 
         tracing::debug!(
-            source_node, source_path, target_node, target_path,
-            chunk = chunk_index, offset,
+            source_node,
+            source_path,
+            target_node,
+            target_path,
+            chunk = chunk_index,
+            offset,
             "wormhole: chunk relayed"
         );
 
         if eof {
             tracing::info!(
-                source_node, source_path, target_node, target_path,
+                source_node,
+                source_path,
+                target_node,
+                target_path,
                 chunks = chunk_index + 1,
                 "wormhole: transfer complete"
             );
@@ -2624,10 +2708,7 @@ fn parse_read_chunk_response(raw: &str) -> Result<(String, u64, bool), String> {
         .and_then(Value::as_u64)
         .ok_or("chunk response missing 'next_offset'")?;
 
-    let eof = inner
-        .get("eof")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let eof = inner.get("eof").and_then(Value::as_bool).unwrap_or(false);
 
     Ok((b64.to_string(), next_offset, eof))
 }
@@ -2656,11 +2737,11 @@ fn schedule_task(args: &Value) -> Result<String, String> {
     let job_id = uuid::Uuid::new_v4().to_string();
 
     fleet::register_scheduled_job(fleet::JobInfo {
-        id:          job_id.clone(),
-        cron_expr:   cron_expr.to_string(),
+        id: job_id.clone(),
+        cron_expr: cron_expr.to_string(),
         target_node: target_node.to_string(),
-        tool_name:   tool_name.to_string(),
-        args:        job_args,
+        tool_name: tool_name.to_string(),
+        args: job_args,
     })?;
 
     tracing::info!(
@@ -2776,10 +2857,10 @@ fn run_pipeline(args: &Value) -> Result<String, String> {
         }
 
         pipeline_steps.push(PipelineStep {
-            step_name:   step_name.to_string(),
+            step_name: step_name.to_string(),
             target_node: target_node.to_string(),
-            tool_name:   tool_name.to_string(),
-            args:        step.get("args").cloned().unwrap_or_else(|| json!({})),
+            tool_name: tool_name.to_string(),
+            args: step.get("args").cloned().unwrap_or_else(|| json!({})),
         });
     }
 
@@ -2791,11 +2872,11 @@ fn run_pipeline(args: &Value) -> Result<String, String> {
     fleet::ACTIVE_PIPELINES.insert(
         pipeline_id.clone(),
         fleet::PipelineState {
-            id:           pipeline_id.clone(),
-            name:         name.clone(),
-            total_steps:  n_steps,
+            id: pipeline_id.clone(),
+            name: name.clone(),
+            total_steps: n_steps,
             current_step: 0,
-            status:       "RUNNING".to_string(),
+            status: "RUNNING".to_string(),
         },
     );
 
@@ -2812,10 +2893,10 @@ fn run_pipeline(args: &Value) -> Result<String, String> {
 
 /// Serializable step used inside the pipeline background thread.
 struct PipelineStep {
-    step_name:   String,
+    step_name: String,
     target_node: String,
-    tool_name:   String,
-    args:        Value,
+    tool_name: String,
+    args: Value,
 }
 
 /// Sequentially execute all steps; halt on the first error.
@@ -2856,8 +2937,11 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 }
                 super::os::send_notification(
                     &format!("Pipeline \"{}\" Failed", pipeline_name),
-                    &format!("Step {} \"{}\" — payload serialisation error",
-                             idx + 1, step.step_name),
+                    &format!(
+                        "Step {} \"{}\" — payload serialisation error",
+                        idx + 1,
+                        step.step_name
+                    ),
                     true,
                 );
                 return;
@@ -2889,8 +2973,13 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 }
                 super::os::send_notification(
                     &format!("Pipeline \"{}\" Failed", pipeline_name),
-                    &format!("Step {} \"{}\" — could not reach node '{}': {}",
-                             idx + 1, step.step_name, step.target_node, e),
+                    &format!(
+                        "Step {} \"{}\" — could not reach node '{}': {}",
+                        idx + 1,
+                        step.step_name,
+                        step.target_node,
+                        e
+                    ),
                     true,
                 );
                 return;
@@ -2919,7 +3008,11 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                     }
                     super::os::send_notification(
                         &format!("Pipeline \"{}\" Failed", pipeline_name),
-                        &format!("Halted at step {} \"{}\" (isError=true)", idx + 1, step.step_name),
+                        &format!(
+                            "Halted at step {} \"{}\" (isError=true)",
+                            idx + 1,
+                            step.step_name
+                        ),
                         true,
                     );
                     return;
@@ -2948,8 +3041,12 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 }
                 super::os::send_notification(
                     &format!("Pipeline \"{}\" Failed", pipeline_name),
-                    &format!("Step {} \"{}\" timed out after {}s",
-                             idx + 1, step.step_name, EXECUTE_TIMEOUT.as_secs()),
+                    &format!(
+                        "Step {} \"{}\" timed out after {}s",
+                        idx + 1,
+                        step.step_name,
+                        EXECUTE_TIMEOUT.as_secs()
+                    ),
                     true,
                 );
                 return;
@@ -2968,8 +3065,11 @@ fn execute_pipeline_steps(pipeline_id: &str, pipeline_name: &str, steps: Vec<Pip
                 }
                 super::os::send_notification(
                     &format!("Pipeline \"{}\" Failed", pipeline_name),
-                    &format!("Step {} \"{}\" — node disconnected before responding",
-                             idx + 1, step.step_name),
+                    &format!(
+                        "Step {} \"{}\" — node disconnected before responding",
+                        idx + 1,
+                        step.step_name
+                    ),
                     true,
                 );
                 return;
@@ -3003,9 +3103,9 @@ pub fn register_tools() -> Vec<CortexTool> {
             schema: json!({
                 "name": "cortex_fleet_network_map",
                 "description": "Retrieve the real-time topology and telemetry of the entire Cortex Fleet. \
-Returns a list of all currently connected remote nodes, their availability, and any active real-time \
-Mirror Links. Always use this tool to survey the network before executing fleet broadcasts, \
-wormhole transfers, or linking new mirrors.",
+            Returns a list of all currently connected remote nodes, their availability, and any active real-time \
+            Mirror Links. Always use this tool to survey the network before executing fleet broadcasts, \
+            wormhole transfers, or linking new mirrors.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},
@@ -3234,17 +3334,17 @@ wormhole transfers, or linking new mirrors.",
             schema: json!({
                 "name": "cortex_fleet_schedule_task",
                 "description": "Schedule a recurring cron task to run a tool on a specific remote fleet node. \
-The task fires on the cron schedule until the process restarts or the job is removed. \
-Use standard 5-field Unix cron syntax (min hr dom mon dow) or 6-field with leading seconds. \
-Examples: '*/5 * * * *' (every 5 minutes), '0 2 * * *' (daily at 02:00 UTC). \
-Returns the generated job_id which can be used to identify the job in cortex_fleet_list_schedules.",
+            The task fires on the cron schedule until the process restarts or the job is removed. \
+            Use standard 5-field Unix cron syntax (min hr dom mon dow) or 6-field with leading seconds. \
+            Examples: '*/5 * * * *' (every 5 minutes), '0 2 * * *' (daily at 02:00 UTC). \
+            Returns the generated job_id which can be used to identify the job in cortex_fleet_list_schedules.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "cron_expr": {
                             "type": "string",
                             "description": "Cron expression defining the schedule. 5-field Unix format: 'min hr dom mon dow', \
-or 6-field with leading seconds: 'sec min hr dom mon dow'. Special values (* /n) supported."
+            or 6-field with leading seconds: 'sec min hr dom mon dow'. Special values (* /n) supported."
                         },
                         "target_node": {
                             "type": "string",
@@ -3273,7 +3373,7 @@ or 6-field with leading seconds: 'sec min hr dom mon dow'. Special values (* /n)
             schema: json!({
                 "name": "cortex_fleet_list_schedules",
                 "description": "List all currently active scheduled cron jobs in the fleet. \
-Returns each job's id, cron expression, target node, tool name, and arguments.",
+            Returns each job's id, cron expression, target node, tool name, and arguments.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},
@@ -3290,8 +3390,8 @@ Returns each job's id, cron expression, target node, tool name, and arguments.",
             schema: json!({
                 "name": "cortex_fleet_cancel_schedule",
                 "description": "Cancel a previously scheduled recurring cron job. \
-The job will stop firing after the current tick (if one is in progress) and be removed from \
-cortex_fleet_list_schedules. Use cortex_fleet_list_schedules to find the job_id.",
+            The job will stop firing after the current tick (if one is in progress) and be removed from \
+            cortex_fleet_list_schedules. Use cortex_fleet_list_schedules to find the job_id.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3313,8 +3413,8 @@ cortex_fleet_list_schedules. Use cortex_fleet_list_schedules to find the job_id.
             schema: json!({
                 "name": "cortex_fleet_get_logs",
                 "description": "Retrieve the last N lines of the cortex-remote agent log from a Fleet Vault node over SSH. \
-Useful for diagnosing agent crashes, connection failures, or deployment issues. \
-Automatically selects the correct log path for Linux/macOS (~/.cortex/logs/cortex-remote.log) and Windows.",
+            Useful for diagnosing agent crashes, connection failures, or deployment issues. \
+            Automatically selects the correct log path for Linux/macOS (~/.cortex/logs/cortex-remote.log) and Windows.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

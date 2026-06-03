@@ -30,7 +30,10 @@ pub fn cache(payload: FleetConfigPayload) -> Result<()> {
 }
 
 pub fn cached() -> Option<FleetConfigPayload> {
-    FLEET_CONFIG_CACHE.read().ok().and_then(|guard| guard.clone())
+    FLEET_CONFIG_CACHE
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
 }
 
 fn persist_scout_config(payload: &FleetConfigPayload) -> Result<()> {
@@ -41,7 +44,8 @@ fn persist_scout_config(payload: &FleetConfigPayload) -> Result<()> {
     }
 
     let mut root = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_else(|_| serde_json::json!({})),
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .unwrap_or_else(|_| serde_json::json!({})),
         Err(_) => serde_json::json!({}),
     };
 
@@ -94,5 +98,9 @@ fn scout_config_path() -> Option<PathBuf> {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
         })?;
-    Some(PathBuf::from(home).join(".cortex").join("cortex-scout.json"))
+    Some(
+        PathBuf::from(home)
+            .join(".cortex")
+            .join("cortex-scout.json"),
+    )
 }

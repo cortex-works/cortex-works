@@ -1285,8 +1285,7 @@ fn rewrite_url_for_clean_content(url: &str) -> Option<String> {
         if let Ok(parsed) = url::Url::parse(url) {
             if parsed.host_str() == Some("github.com") {
                 let path = parsed.path().trim_end_matches('/');
-                let segments: Vec<&str> =
-                    path.split('/').filter(|s| !s.is_empty()).collect();
+                let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
                 if segments.len() == 2 {
                     let raw_url = format!(
                         "https://raw.githubusercontent.com/{}/{}/HEAD/README.md",

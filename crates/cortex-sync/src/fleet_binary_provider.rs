@@ -65,8 +65,7 @@ pub fn resolve_binary_for_os(os_type: &str) -> Result<FleetBinaryAsset, String> 
         Ok(asset) => return Ok(asset),
         Err(download_error) => {
             return Err(format!(
-                "no local cortex-remote binary found for os_type='{}'. searched_dirs=[{}], expected_filenames=[{}], download_error={}"
-                ,
+                "no local cortex-remote binary found for os_type='{}'. searched_dirs=[{}], expected_filenames=[{}], download_error={}",
                 normalize_os_type(os_type),
                 lookup.searched_dirs.join(", "),
                 lookup.expected_filenames.join(", "),
@@ -218,7 +217,10 @@ fn candidate_dirs() -> Vec<PathBuf> {
     }
 
     push_candidate(&mut out, crate::config::cortex_home_dir().join("bin"));
-    push_candidate(&mut out, crate::config::legacy_cortex_home_dir().join("bin"));
+    push_candidate(
+        &mut out,
+        crate::config::legacy_cortex_home_dir().join("bin"),
+    );
 
     out
 }
@@ -331,7 +333,10 @@ fn download_to_path(url: &str, destination: &PathBuf) -> Result<(), String> {
 
     let mut response = client
         .get(url)
-        .header(reqwest::header::USER_AGENT, "cortex-sync/1.0 (+fleet-binary-provider)")
+        .header(
+            reqwest::header::USER_AGENT,
+            "cortex-sync/1.0 (+fleet-binary-provider)",
+        )
         .send()
         .map_err(|e| format!("request failed: {e}"))?;
 
@@ -369,7 +374,10 @@ fn fetch_release_checksums(base_url: &str) -> Result<HashMap<String, String>, St
         let url = format!("{}/{}", base_url.trim_end_matches('/'), checksum_file);
         let response = client
             .get(&url)
-            .header(reqwest::header::USER_AGENT, "cortex-sync/1.0 (+fleet-binary-provider)")
+            .header(
+                reqwest::header::USER_AGENT,
+                "cortex-sync/1.0 (+fleet-binary-provider)",
+            )
             .send();
 
         let Ok(resp) = response else {
@@ -428,8 +436,8 @@ fn parse_checksum_map(content: &str) -> HashMap<String, String> {
 }
 
 pub fn compute_sha256_hex(path: &PathBuf) -> Result<String, String> {
-    let mut file = File::open(path)
-        .map_err(|e| format!("opening '{}' for sha256: {e}", path.display()))?;
+    let mut file =
+        File::open(path).map_err(|e| format!("opening '{}' for sha256: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
 
@@ -453,9 +461,21 @@ mod tests {
 
     #[test]
     fn os_filename_map_contains_baseline() {
-        assert!(expected_filenames("linux").iter().any(|v| v == "cortex-remote"));
-        assert!(expected_filenames("macos").iter().any(|v| v == "cortex-remote"));
-        assert!(expected_filenames("windows").iter().any(|v| v == "cortex-remote.exe"));
+        assert!(
+            expected_filenames("linux")
+                .iter()
+                .any(|v| v == "cortex-remote")
+        );
+        assert!(
+            expected_filenames("macos")
+                .iter()
+                .any(|v| v == "cortex-remote")
+        );
+        assert!(
+            expected_filenames("windows")
+                .iter()
+                .any(|v| v == "cortex-remote.exe")
+        );
     }
 
     #[test]

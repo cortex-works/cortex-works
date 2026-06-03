@@ -28,7 +28,8 @@ fn cortex_mesh_coordinator_handler(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "'action' is required. Must be one of: manage_map, read_interface, remote_call".to_string()
+            "'action' is required. Must be one of: manage_map, read_interface, remote_call"
+                .to_string()
         })?;
 
     match action {
@@ -91,56 +92,54 @@ pub fn register_tools() -> Vec<CortexTool> {
 
 /// Full MCP tool schema for all cortex-mesh tools (private; consumed by [`register_tools`]).
 fn mesh_schemas() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "cortex_mesh_coordinator",
-            "description": "Unified cross-project mesh router. Three actions:\n• manage_map — discover/track/refresh the multi-repo project map. Requires 'map_action' (discover|track|refresh).\n• read_interface — read public API signatures from a file in another project. Requires 'target_project_path' + 'file_path'.\n• remote_call — execute any Cortex tool against a remote project. Requires 'target_project_path' + 'tool_name' + optional 'arguments'.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["manage_map", "read_interface", "remote_call"],
-                        "description": "Required. Which mesh operation to perform."
-                    },
-                    "map_action": {
-                        "type": "string",
-                        "enum": ["discover", "track", "refresh"],
-                        "description": "(manage_map) Required. discover: scan dir for projects. track: register single path. refresh: prune stale + re-scan."
-                    },
-                    "base_dir": {
-                        "type": "string",
-                        "description": "(manage_map / discover|refresh) Absolute path to scan for projects."
-                    },
-                    "max_depth": {
-                        "type": "integer",
-                        "description": "(manage_map / discover|refresh) Max recursion depth (default 3).",
-                        "default": 3
-                    },
-                    "path": {
-                        "type": "string",
-                        "description": "(manage_map / track) Absolute path to the project root to register."
-                    },
-                    "target_project_path": {
-                        "type": "string",
-                        "description": "(read_interface | remote_call) Absolute path to the root of the target project."
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "(read_interface) Relative path to a .rs or .go source file within the target project."
-                    },
-                    "tool_name": {
-                        "type": "string",
-                        "description": "(remote_call) Any Cortex tool name to invoke against the remote project."
-                    },
-                    "arguments": {
-                        "type": "object",
-                        "description": "(remote_call) Arguments for the target tool.",
-                        "default": {}
-                    }
+    vec![json!({
+        "name": "cortex_mesh_coordinator",
+        "description": "Unified cross-project mesh router. Three actions:\n• manage_map — discover/track/refresh the multi-repo project map. Requires 'map_action' (discover|track|refresh).\n• read_interface — read public API signatures from a file in another project. Requires 'target_project_path' + 'file_path'.\n• remote_call — execute any Cortex tool against a remote project. Requires 'target_project_path' + 'tool_name' + optional 'arguments'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["manage_map", "read_interface", "remote_call"],
+                    "description": "Required. Which mesh operation to perform."
                 },
-                "required": ["action"]
-            }
-        }),
-    ]
+                "map_action": {
+                    "type": "string",
+                    "enum": ["discover", "track", "refresh"],
+                    "description": "(manage_map) Required. discover: scan dir for projects. track: register single path. refresh: prune stale + re-scan."
+                },
+                "base_dir": {
+                    "type": "string",
+                    "description": "(manage_map / discover|refresh) Absolute path to scan for projects."
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "description": "(manage_map / discover|refresh) Max recursion depth (default 3).",
+                    "default": 3
+                },
+                "path": {
+                    "type": "string",
+                    "description": "(manage_map / track) Absolute path to the project root to register."
+                },
+                "target_project_path": {
+                    "type": "string",
+                    "description": "(read_interface | remote_call) Absolute path to the root of the target project."
+                },
+                "file_path": {
+                    "type": "string",
+                    "description": "(read_interface) Relative path to a .rs or .go source file within the target project."
+                },
+                "tool_name": {
+                    "type": "string",
+                    "description": "(remote_call) Any Cortex tool name to invoke against the remote project."
+                },
+                "arguments": {
+                    "type": "object",
+                    "description": "(remote_call) Arguments for the target tool.",
+                    "default": {}
+                }
+            },
+            "required": ["action"]
+        }
+    })]
 }

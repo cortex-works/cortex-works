@@ -152,7 +152,7 @@ async fn delegate_async(req: DelegateRequest<'_>) -> Result<String, String> {
 
 async fn fetch_inference_settings(client: &reqwest::Client) -> Result<InferenceSettings, String> {
     let resp = client
-    .get(format!("{DASHBOARD_BASE_URL}/api/inference/settings"))
+        .get(format!("{DASHBOARD_BASE_URL}/api/inference/settings"))
         .send()
         .await
         .map_err(|e| format!("swarm: failed to fetch centralized inference settings: {e}"))?;
@@ -204,12 +204,10 @@ async fn ollama_chat(
         "stream": false,
     });
 
-    let resp = client
-        .post(url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("swarm/ollama: request failed via centralized inference hub ({e})"))?;
+    let resp =
+        client.post(url).json(&body).send().await.map_err(|e| {
+            format!("swarm/ollama: request failed via centralized inference hub ({e})")
+        })?;
 
     if !resp.status().is_success() {
         let status = resp.status();

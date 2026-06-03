@@ -100,20 +100,36 @@ fn read_file() -> Option<LlmConfig> {
 }
 
 fn resolve_profile(p: &LlmProfile) -> ResolvedProfile {
-    let base_url = p.base_url.as_deref().filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string()).unwrap_or_else(static_base_url);
-    let model = p.model.as_deref().filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string()).unwrap_or_else(static_model);
+    let base_url = p
+        .base_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(static_base_url);
+    let model = p
+        .model
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(static_model);
     let api_key = match &p.api_key_env {
         Some(env_name) if !env_name.trim().is_empty() => None,
         Some(_) => Some(String::new()),
         None => None,
     };
-    ResolvedProfile { base_url, model, api_key }
+    ResolvedProfile {
+        base_url,
+        model,
+        api_key,
+    }
 }
 
 fn static_resolved() -> ResolvedProfile {
-    ResolvedProfile { base_url: static_base_url(), model: static_model(), api_key: None }
+    ResolvedProfile {
+        base_url: static_base_url(),
+        model: static_model(),
+        api_key: None,
+    }
 }
 
 fn static_base_url() -> String {

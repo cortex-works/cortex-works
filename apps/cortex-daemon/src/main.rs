@@ -44,8 +44,7 @@ fn init_tracing() {
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or(default_filter),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or(default_filter),
         )
         .with_target(true)
         .with_writer(std::io::stderr)
@@ -112,7 +111,9 @@ fn force_kill_pid(pid: u32, label: &str) {
         tracing::warn!("[housekeeper] SIGKILL → zombie PID {pid} ({label})");
     }
     #[cfg(not(unix))]
-    tracing::warn!("[housekeeper] zombie PID {pid} ({label}) — kill not supported on this platform");
+    tracing::warn!(
+        "[housekeeper] zombie PID {pid} ({label}) — kill not supported on this platform"
+    );
 }
 
 /// Drain completed-task entries: for each entry whose PID is still alive,
@@ -186,8 +187,8 @@ fn write_sync_state(running: bool) {
 fn executable_extensions() -> Vec<&'static str> {
     #[cfg(target_os = "windows")]
     {
-        let pathext = std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let pathext =
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
         let mut extensions: Vec<&'static str> = Vec::new();
         for ext in pathext.split(';') {
             match ext.trim().to_ascii_lowercase().as_str() {
@@ -400,7 +401,10 @@ fn cortex_runtime_dir() -> PathBuf {
 fn mcp_log_paths() -> (PathBuf, PathBuf) {
     let dir = cortex_runtime_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
-    (dir.join("cortex-mcp.out.log"), dir.join("cortex-mcp.err.log"))
+    (
+        dir.join("cortex-mcp.out.log"),
+        dir.join("cortex-mcp.err.log"),
+    )
 }
 
 fn daemon_log_path() -> PathBuf {
@@ -531,14 +535,34 @@ fn resolve_cortex_mcp_path() -> Result<PathBuf, String> {
             push_named_candidates(&mut candidates, &dir.join("binaries"), &names);
             if let Some(parent) = dir.parent() {
                 push_named_candidates(&mut candidates, &parent.join("Resources"), &names);
-                push_named_candidates(&mut candidates, &parent.join("Resources").join("binaries"), &names);
+                push_named_candidates(
+                    &mut candidates,
+                    &parent.join("Resources").join("binaries"),
+                    &names,
+                );
                 push_named_candidates(&mut candidates, &parent.join("MacOS"), &names);
-                push_named_candidates(&mut candidates, &parent.join("MacOS").join("binaries"), &names);
+                push_named_candidates(
+                    &mut candidates,
+                    &parent.join("MacOS").join("binaries"),
+                    &names,
+                );
             }
             if let Some(root) = dir.parent().and_then(|parent| parent.parent()) {
-                push_named_candidates(&mut candidates, &root.join("lib").join("cortex-daemon"), &names);
-                push_named_candidates(&mut candidates, &root.join("lib").join("CortexDaemon"), &names);
-                push_named_candidates(&mut candidates, &root.join("lib").join("cortex_daemon"), &names);
+                push_named_candidates(
+                    &mut candidates,
+                    &root.join("lib").join("cortex-daemon"),
+                    &names,
+                );
+                push_named_candidates(
+                    &mut candidates,
+                    &root.join("lib").join("CortexDaemon"),
+                    &names,
+                );
+                push_named_candidates(
+                    &mut candidates,
+                    &root.join("lib").join("cortex_daemon"),
+                    &names,
+                );
             }
         }
     }
@@ -604,7 +628,13 @@ fn request_windows_startup_permissions(mcp_path: &Path) {
     let rule_name = "Cortex Works Fleet Commander";
 
     let already_present = Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule", &format!("name={rule_name}")])
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            &format!("name={rule_name}"),
+        ])
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false);
@@ -635,7 +665,10 @@ fn request_linux_startup_permissions() {
     }
 
     let firewalld_active = Command::new("sh")
-        .args(["-lc", "command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld"])
+        .args([
+            "-lc",
+            "command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld",
+        ])
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
@@ -648,7 +681,10 @@ fn request_linux_startup_permissions() {
     }
 
     let ufw_active = Command::new("sh")
-        .args(["-lc", "command -v ufw >/dev/null 2>&1 && ufw status | grep -qi 'Status: active'"])
+        .args([
+            "-lc",
+            "command -v ufw >/dev/null 2>&1 && ufw status | grep -qi 'Status: active'",
+        ])
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
@@ -966,7 +1002,9 @@ fn set_launch_on_login(enable: bool) {
 
 #[cfg(not(target_os = "macos"))]
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn is_launch_on_login() -> bool { false }
+fn is_launch_on_login() -> bool {
+    false
+}
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn set_launch_on_login(_enable: bool) {}
 

@@ -28,6 +28,47 @@ pub enum SyncEvent {
     TopicUpdated {
         id: String,
     },
+    WorkProjectUpdated {
+        action: String,
+        id: String,
+    },
+    WorkTaskUpdated {
+        action: String,
+        id: String,
+        project_id: String,
+        status: Option<String>,
+    },
+    WorkDocUpdated {
+        action: String,
+        id: String,
+        project_id: String,
+    },
+    WorkAttachmentUpdated {
+        action: String,
+        id: String,
+        project_id: String,
+        entity_type: String,
+        entity_id: String,
+    },
+    WorkLinkUpdated {
+        action: String,
+        id: String,
+        project_id: String,
+    },
+    WorkCommentUpdated {
+        action: String,
+        id: String,
+        project_id: String,
+        entity_type: String,
+        entity_id: String,
+    },
+    WorkEventAppended {
+        action: String,
+        id: String,
+        project_id: String,
+        entity_type: String,
+        entity_id: String,
+    },
 }
 
 impl SyncEvent {
@@ -39,6 +80,13 @@ impl SyncEvent {
             Self::ChatHistoryUpdated { .. } => "ChatHistoryUpdated",
             Self::QueueUpdated { .. } => "QueueUpdated",
             Self::TopicUpdated { .. } => "TopicUpdated",
+            Self::WorkProjectUpdated { .. } => "WorkProjectUpdated",
+            Self::WorkTaskUpdated { .. } => "WorkTaskUpdated",
+            Self::WorkDocUpdated { .. } => "WorkDocUpdated",
+            Self::WorkAttachmentUpdated { .. } => "WorkAttachmentUpdated",
+            Self::WorkLinkUpdated { .. } => "WorkLinkUpdated",
+            Self::WorkCommentUpdated { .. } => "WorkCommentUpdated",
+            Self::WorkEventAppended { .. } => "WorkEventAppended",
         }
     }
 }

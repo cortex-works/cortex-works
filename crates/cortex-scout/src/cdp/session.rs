@@ -11,7 +11,7 @@
 //! The session is wrapped in a `tokio::sync::Mutex` and accessed exclusively
 //! through async functions, safe to call from concurrent MCP tool calls.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use std::sync::LazyLock;
@@ -269,7 +269,7 @@ pub async fn action(act: &str, selector: &str, text: Option<&str>) -> Result<Str
             return Err(anyhow!(
                 "Unknown action '{}'; valid values: click | hover | type | clear",
                 other
-            ))
+            ));
         }
     };
 
@@ -310,9 +310,13 @@ pub async fn close() -> Result<String> {
     if let Some(mut s) = guard.take() {
         let _ = s._browser.close().await;
         info!("[browser] session closed");
-        Ok(serde_json::to_string(&serde_json::json!({"status": "closed"}))?)
+        Ok(serde_json::to_string(
+            &serde_json::json!({"status": "closed"}),
+        )?)
     } else {
-        Ok(serde_json::to_string(&serde_json::json!({"status": "no_session"}))?)
+        Ok(serde_json::to_string(
+            &serde_json::json!({"status": "no_session"}),
+        )?)
     }
 }
 

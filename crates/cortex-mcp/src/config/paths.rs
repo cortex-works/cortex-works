@@ -30,7 +30,9 @@ pub fn ssh_mux_dir() -> PathBuf {
 }
 
 pub fn default_fleet_ssh_private_key() -> PathBuf {
-    home_dir_fallback().join(".ssh").join("cortex_fleet_ed25519")
+    home_dir_fallback()
+        .join(".ssh")
+        .join("cortex_fleet_ed25519")
 }
 
 pub fn workspaces_root() -> PathBuf {

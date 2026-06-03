@@ -1,0 +1,34 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": true,
+    "prune": true,
+    "reserved": 10000
+  },
+  "snapshot": false,
+  "watcher": {
+    "ignore": [
+      ".git/**",
+      "target/**",
+      "node_modules/**",
+      "dist/**",
+      "build/**",
+      "out/**",
+      ".cortexast/**",
+      "release_artifacts/**",
+      "apps/cortex-daemon/binaries/**",
+      "apps/cortex-studio/src-tauri/target/**",
+      "apps/cortex-studio/src-tauri/gen/**",
+      "crates/cortex-sync/src-tauri/target/**",
+      "crates/cortex-sync/src-tauri/gen/**",
+      "**/*.log",
+      "**/.DS_Store",
+      "**/.specstory/**",
+      "**/*.vsix"
+    ]
+  },
+  "plugin": [
+    "@ramtinj95/opencode-tokenscope@1.6.5",
+    "@tarquinen/opencode-dcp@3.1.12"
+  ]
+}

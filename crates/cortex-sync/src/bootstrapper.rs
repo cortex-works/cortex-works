@@ -6,8 +6,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::storage_client::{client as storage_client, run_async};
 use crate::storage_client::proto::{DeleteRuleRequest, ListRulesRequest, StoreRuleRequest};
+use crate::storage_client::{client as storage_client, run_async};
 
 /// Runtime kill-switch for rule-file bootstrapping.  When set to `false`
 /// (e.g. via the tray menu "Sync Rules" toggle) the bootstrapper becomes a
@@ -192,9 +192,11 @@ pub fn settings_path() -> PathBuf {
 pub fn read_bootstrap_payload() -> Result<String, Box<dyn std::error::Error>> {
     let rules = run_async(async move {
         let mut client = storage_client();
-        client.list_rules(ListRulesRequest {
-            scopes: vec![BOOTSTRAP_PAYLOAD_SCOPE.to_string()],
-        }).await
+        client
+            .list_rules(ListRulesRequest {
+                scopes: vec![BOOTSTRAP_PAYLOAD_SCOPE.to_string()],
+            })
+            .await
     })?
     .into_inner()
     .rules;
@@ -221,9 +223,11 @@ pub fn write_bootstrap_payload(payload: &str) -> Result<(), Box<dyn std::error::
 
     let existing = run_async(async move {
         let mut client = storage_client();
-        client.list_rules(ListRulesRequest {
-            scopes: vec![BOOTSTRAP_PAYLOAD_SCOPE.to_string()],
-        }).await
+        client
+            .list_rules(ListRulesRequest {
+                scopes: vec![BOOTSTRAP_PAYLOAD_SCOPE.to_string()],
+            })
+            .await
     })?
     .into_inner()
     .rules;
@@ -241,10 +245,12 @@ pub fn write_bootstrap_payload(payload: &str) -> Result<(), Box<dyn std::error::
 
     run_async(async move {
         let mut client = storage_client();
-        client.store_rule(StoreRuleRequest {
-            scope: BOOTSTRAP_PAYLOAD_SCOPE.to_string(),
-            rule: trimmed.to_string(),
-        }).await
+        client
+            .store_rule(StoreRuleRequest {
+                scope: BOOTSTRAP_PAYLOAD_SCOPE.to_string(),
+                rule: trimmed.to_string(),
+            })
+            .await
     })?;
     Ok(())
 }

@@ -66,7 +66,6 @@ struct Args {
     inject: Option<String>,
 }
 
-
 // ── Log helpers ───────────────────────────────────────────────────────────────
 
 struct RotatingFileState {
@@ -242,12 +241,7 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
                 .join(".cortex/logs")
         });
-    let rotating_file = RotatingMakeWriter::new(
-        log_dir,
-        "cortex-remote.log",
-        10 * 1024 * 1024,
-        5,
-    );
+    let rotating_file = RotatingMakeWriter::new(log_dir, "cortex-remote.log", 10 * 1024 * 1024, 5);
 
     // ── Dual writer: file + stderr ────────────────────────────────────────
     let dual_writer = DualWriter {
@@ -257,8 +251,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or(default_filter),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or(default_filter),
         )
         .with_target(false)
         .with_writer(dual_writer)

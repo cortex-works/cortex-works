@@ -24,6 +24,7 @@ import CodeIndexPage from "./pages/CodeIndexPage";
 import FleetPage from "./pages/FleetPage";
 import ManualChatPage from "./pages/ManualChatPage";
 import ChatSettingsPage from "./pages/ChatSettingsPage";
+import WorkPage from "./pages/work/WorkPage";
 
 type CortexSyncEventDetail = {
   type: string;
@@ -49,6 +50,13 @@ export default function App() {
     source.addEventListener("ChatHistoryUpdated", forwardEvent);
     source.addEventListener("QueueUpdated", forwardEvent);
     source.addEventListener("TopicUpdated", forwardEvent);
+    source.addEventListener("WorkProjectUpdated", forwardEvent);
+    source.addEventListener("WorkTaskUpdated", forwardEvent);
+    source.addEventListener("WorkDocUpdated", forwardEvent);
+    source.addEventListener("WorkAttachmentUpdated", forwardEvent);
+    source.addEventListener("WorkLinkUpdated", forwardEvent);
+    source.addEventListener("WorkCommentUpdated", forwardEvent);
+    source.addEventListener("WorkEventAppended", forwardEvent);
 
     return () => {
       source.close();
@@ -83,6 +91,9 @@ export default function App() {
           <Route path="/ast/rules" element={<RulesEnginePage />} />
           <Route path="/tool-stats" element={<ToolStatsPage />} />
           <Route path="/code-index" element={<CodeIndexPage />} />
+
+          {/* ── Work ────────────────────────────────── */}
+          <Route path="/work" element={<WorkPage />} />
 
           {/* ── Fleet ───────────────────────────────── */}
           <Route path="/fleet" element={<FleetPage />} />

@@ -364,9 +364,9 @@ async fn dispatch_async(tool_name: &str, args: &Value) -> Result<String> {
         // ── Stateful interactive browser tools (Phase 17) ────────────────
         "scout_browser_navigate" => crate::tools::interactive::navigate(args).await,
         "scout_browser_snapshot" => crate::tools::interactive::snapshot(args).await,
-        "scout_browser_action"   => crate::tools::interactive::browser_action(args).await,
-        "scout_browser_eval"     => crate::tools::interactive::browser_eval(args).await,
-        "scout_browser_close"    => crate::tools::interactive::browser_close(args).await,
+        "scout_browser_action" => crate::tools::interactive::browser_action(args).await,
+        "scout_browser_eval" => crate::tools::interactive::browser_eval(args).await,
+        "scout_browser_close" => crate::tools::interactive::browser_close(args).await,
         other => anyhow::bail!("Unknown scout tool: '{}'", other),
     };
 

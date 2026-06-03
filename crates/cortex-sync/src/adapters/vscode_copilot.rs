@@ -91,8 +91,12 @@ struct PendingEvent {
 
 fn state_path() -> PathBuf {
     crate::config::prefer_primary_or_legacy_path(
-        crate::config::cortexast_dir().join("state").join("vscode_copilot_state.json"),
-        crate::config::legacy_cortexast_dir().join("state").join("vscode_copilot_state.json"),
+        crate::config::cortexast_dir()
+            .join("state")
+            .join("vscode_copilot_state.json"),
+        crate::config::legacy_cortexast_dir()
+            .join("state")
+            .join("vscode_copilot_state.json"),
     )
 }
 
@@ -913,7 +917,9 @@ impl VSCodeCopilotWatcher {
         // Drop events with opaque paths (MD5 hash dir names or "Unknown Project").
         // These carry no useful codebase context and pollute the timeline.
         if is_opaque_path(&project_path) {
-            tracing::info!("[vscode_copilot] {filename}: dropping event — opaque path {project_path:?}");
+            tracing::info!(
+                "[vscode_copilot] {filename}: dropping event — opaque path {project_path:?}"
+            );
             return;
         }
 

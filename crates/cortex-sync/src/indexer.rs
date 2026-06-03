@@ -26,11 +26,11 @@ use std::path::{Component, Path, PathBuf};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, timeout};
 
-use crate::storage_client::{client as storage_client, run_async};
 use crate::storage_client::proto::{
     CodeIndexNode, DeleteCodeFileIndexRequest, GetCodeContentHashRequest,
     ListIndexedProjectPathsRequest, PurgeExcludedCodeIndexRequest, UpsertCodeIndexRequest,
 };
+use crate::storage_client::{client as storage_client, run_async};
 
 /// Rule-file names that trigger self-healing when deleted or modified.
 /// Checked as **relative paths from the project root** to avoid false positives
@@ -137,10 +137,7 @@ pub fn spawn_indexer(shutdown_rx: watch::Receiver<bool>) -> IndexerHandle {
 /// Debounce window before flushing accumulated `FileModified` events.
 const DEBOUNCE_SECS: u64 = 5;
 
-async fn indexer_loop(
-    mut rx: mpsc::Receiver<IndexEvent>,
-    mut shutdown_rx: watch::Receiver<bool>,
-) {
+async fn indexer_loop(mut rx: mpsc::Receiver<IndexEvent>, mut shutdown_rx: watch::Receiver<bool>) {
     // Dedup map for FileModified events: (project_path, file_path) → ()
     let mut pending: HashMap<(String, String), ()> = HashMap::new();
 

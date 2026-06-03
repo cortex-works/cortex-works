@@ -23,8 +23,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
-        RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -116,7 +115,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(journal_path: PathBuf, writer: Arc<Mutex<JournalWriter>>) -> (Self, Arc<AtomicBool>) {
+    pub fn new(
+        journal_path: PathBuf,
+        writer: Arc<Mutex<JournalWriter>>,
+    ) -> (Self, Arc<AtomicBool>) {
         let paused = Arc::new(AtomicBool::new(false));
         // Channel capacity 64: enough to absorb a burst of entries before any
         // SSE client has drained its receiver. Lagged receivers are skipped
@@ -350,7 +352,8 @@ fn global_settings_path() -> PathBuf {
 
 fn secure_write_json<T: Serialize>(path: &Path, payload: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("create_dir_all failed: {error}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create_dir_all failed: {error}"))?;
     }
 
     let data = serde_json::to_string_pretty(payload)
@@ -940,10 +943,9 @@ async fn handle_events() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
         loop {
             match rx.recv().await {
                 Ok(sync_event) => {
-                    let json = serde_json::to_string(&sync_event).unwrap_or_else(|_| "{}".to_string());
-                    let event = Event::default()
-                        .event(sync_event.event_name())
-                        .data(json);
+                    let json =
+                        serde_json::to_string(&sync_event).unwrap_or_else(|_| "{}".to_string());
+                    let event = Event::default().event(sync_event.event_name()).data(json);
                     return Some((Ok::<Event, Infallible>(event), rx));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -1125,7 +1127,9 @@ async fn handle_delete_fleet_profile(AxumPath(id): AxumPath<i64>) -> impl IntoRe
 }
 
 /// `POST /api/fleet/verify` — dry-run SSH connectivity + workspace path probe.
-async fn handle_verify_fleet_connection(Json(payload): Json<serde_json::Value>) -> impl IntoResponse {
+async fn handle_verify_fleet_connection(
+    Json(payload): Json<serde_json::Value>,
+) -> impl IntoResponse {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(25))
         .build()
@@ -1289,7 +1293,12 @@ fn save_history_memory_entry(
         Ok(mut w) => match w.write_entry(&entry) {
             Ok(_) => {
                 events::publish(SyncEvent::MemoryUpdated {
-                    action: if is_manual { "manual_created" } else { "created" }.to_string(),
+                    action: if is_manual {
+                        "manual_created"
+                    } else {
+                        "created"
+                    }
+                    .to_string(),
                     id: Some(entry.id.to_string()),
                     project_path: Some(entry.project_path.clone()),
                 });
@@ -1485,7 +1494,10 @@ fn empty_project_graph_payload() -> serde_json::Value {
 }
 
 fn build_project_graph_payload(project_map: &serde_json::Value) -> serde_json::Value {
-    let Some(projects) = project_map.get("projects").and_then(|value| value.as_array()) else {
+    let Some(projects) = project_map
+        .get("projects")
+        .and_then(|value| value.as_array())
+    else {
         return empty_project_graph_payload();
     };
 
@@ -2156,9 +2168,7 @@ async fn handle_get_global_rules() -> impl IntoResponse {
     Json(load_global_rules()).into_response()
 }
 
-async fn handle_set_global_rules(
-    Json(payload): Json<GlobalRulesPayload>,
-) -> impl IntoResponse {
+async fn handle_set_global_rules(Json(payload): Json<GlobalRulesPayload>) -> impl IntoResponse {
     match save_global_rules(&payload) {
         Ok(_) => {
             events::publish(SyncEvent::RuleUpdated {
@@ -3195,11 +3205,17 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(handle_dashboard))
         .route("/api/memory", get(handle_memory))
-        .route("/api/memory/timeline/query", post(handle_memory_timeline_query))
+        .route(
+            "/api/memory/timeline/query",
+            post(handle_memory_timeline_query),
+        )
         .route("/api/memory/search", get(handle_memory_search))
         .route("/api/memory/stream", get(handle_memory_stream))
         .route("/api/events", get(handle_events))
-        .route("/api/internal/events/fire", post(handle_internal_fire_event))
+        .route(
+            "/api/internal/events/fire",
+            post(handle_internal_fire_event),
+        )
         .route("/api/memory/manual", post(handle_manual_memory))
         .route("/api/memory/{id}", put(handle_edit_memory))
         .route("/api/memory/{id}", delete(handle_delete_memory))
@@ -3212,9 +3228,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/fleet/profiles", post(handle_create_fleet_profile))
         .route("/api/fleet/profiles/{id}", get(handle_get_fleet_profile))
         .route("/api/fleet/profiles/{id}", put(handle_update_fleet_profile))
-        .route("/api/fleet/profiles/{id}", delete(handle_delete_fleet_profile))
+        .route(
+            "/api/fleet/profiles/{id}",
+            delete(handle_delete_fleet_profile),
+        )
         .route("/api/fleet/verify", post(handle_verify_fleet_connection))
-        .route("/api/fleet/binaries/{os_type}", get(handle_get_fleet_binary))
+        .route(
+            "/api/fleet/binaries/{os_type}",
+            get(handle_get_fleet_binary),
+        )
         // ── Codebase Manager ────────────────────────────────────────        // Non-Codebase Chat Sync Engine
         .route("/api/sync/topic", post(handle_sync_topic))
         // Settings Layer
@@ -3257,6 +3279,7 @@ pub fn build_router(state: AppState) -> Router {
             post(handle_set_inference_settings),
         )
         .route("/api/inference/models", get(handle_list_inference_models))
+        .nest("/api/work", crate::project_api::router())
         .route("/api/inference/probe", post(handle_inference_probe))
         .route("/api/chat/normalize", post(handle_normalize_prompt))
         .route("/api/chat/benchmark", post(handle_normalize_benchmark))

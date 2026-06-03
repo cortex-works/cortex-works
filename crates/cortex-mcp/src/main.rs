@@ -45,15 +45,11 @@ mod tools;
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc,
-    LazyLock,
+    Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
 };
 
-use tracing_subscriber::{
-    EnvFilter, fmt,
-    fmt::format::FmtSpan,
-};
+use tracing_subscriber::{EnvFilter, fmt, fmt::format::FmtSpan};
 
 /// Shared multi-thread Tokio runtime for all per-tool-call async bridging.
 ///
@@ -81,8 +77,7 @@ fn init_tracing() {
 
     let _ = fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(default_filter)),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter)),
         )
         .with_writer(std::io::stderr)
         .with_target(true)
@@ -757,7 +752,9 @@ fn wait_for_grpc_storage_ready() {
     );
 
     for attempt in 0..((READY_TIMEOUT_SECS * 1000) / READY_POLL_MS) {
-        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok() {
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+            .is_ok()
+        {
             if attempt > 0 {
                 tracing::info!(
                     target: "cortex_db",

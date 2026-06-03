@@ -48,10 +48,8 @@ fn delegate(args: &Value) -> Result<String, String> {
         "delegating sub-task via centralized inference settings"
     );
 
-    let (reply, fallback_error) = match swarm::delegate(swarm::DelegateRequest {
-        agent_role,
-        task,
-    }) {
+    let (reply, fallback_error) = match swarm::delegate(swarm::DelegateRequest { agent_role, task })
+    {
         Ok(reply) => (reply, None),
         Err(err) => (
             format!(
@@ -144,83 +142,83 @@ fn map_reduce(args: &Value) -> Result<String, String> {
     Ok(result)
 }
 
-
-
 // ── Schema registration ───────────────────────────────────────────────────────
 
 pub fn register_tools() -> Vec<CortexTool> {
-    vec![CortexTool {
-        name: "cortex_swarm_delegate".to_string(),
-        schema: json!({
-            "name": "cortex_swarm_delegate",
-            "description": concat!(
-                "Delegate a sub-task to a secondary LLM (sub-agent) and synchronously ",
-                "return its reply. Routing uses the centralized inference settings ",
-                "served by cortex-sync / cortex-daemon. ",
-                "Use this to break complex tasks across multiple specialised agents."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "required": ["agent_role", "task"],
-                "properties": {
-                    "agent_role": {
-                        "type": "string",
-                        "description": concat!(
-                            "System prompt / persona for the sub-agent. ",
-                            "Example: 'You are an expert Rust backend developer. ",
-                            "Answer concisely and only about Rust.'",
-                        ),
-                    },
-                    "task": {
-                        "type": "string",
-                        "description": "The specific task or question for the sub-agent to answer.",
-                    },
-                },
-            },
-        }),
-        handler: ToolHandler::Sync(swarm_handler),
-        is_rules_reader: false,
-        is_mutation: false,
-    },
-    CortexTool {
-        name: "cortex_swarm_map_reduce".to_string(),
-        schema: json!({
-            "name": "cortex_swarm_map_reduce",
-            "description": concat!(
-                "Delegate multiple independent tasks to a swarm of sub-agents to be ",
-                "executed concurrently (fan-out). Use this when you need to research, ",
-                "analyze, or write code for several isolated components at the same time. ",
-                "All sub-agents share the same agent_role persona. Results are aggregated ",
-                "into a single Markdown report. Maximum 5 concurrent tasks per call."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "required": ["agent_role", "tasks"],
-                "properties": {
-                    "agent_role": {
-                        "type": "string",
-                        "description": concat!(
-                            "System prompt / persona applied to every sub-agent. ",
-                            "Example: 'You are a senior Rust code reviewer. ",
-                            "Be concise and focus on correctness.'",
-                        ),
-                    },
-                    "tasks": {
-                        "type": "array",
-                        "description": concat!(
-                            "List of independent task strings to dispatch concurrently. ",
-                            "Each element is sent as a separate user message to a dedicated ",
-                            "sub-agent. Maximum 5 items."
-                        ),
-                        "items": { "type": "string" },
-                        "minItems": 1,
-                        "maxItems": 5,
+    vec![
+        CortexTool {
+            name: "cortex_swarm_delegate".to_string(),
+            schema: json!({
+                "name": "cortex_swarm_delegate",
+                "description": concat!(
+                    "Delegate a sub-task to a secondary LLM (sub-agent) and synchronously ",
+                    "return its reply. Routing uses the centralized inference settings ",
+                    "served by cortex-sync / cortex-daemon. ",
+                    "Use this to break complex tasks across multiple specialised agents."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["agent_role", "task"],
+                    "properties": {
+                        "agent_role": {
+                            "type": "string",
+                            "description": concat!(
+                                "System prompt / persona for the sub-agent. ",
+                                "Example: 'You are an expert Rust backend developer. ",
+                                "Answer concisely and only about Rust.'",
+                            ),
+                        },
+                        "task": {
+                            "type": "string",
+                            "description": "The specific task or question for the sub-agent to answer.",
+                        },
                     },
                 },
-            },
-        }),
-        handler: ToolHandler::Sync(swarm_handler),
-        is_rules_reader: false,
-        is_mutation: false,
-    }]
+            }),
+            handler: ToolHandler::Sync(swarm_handler),
+            is_rules_reader: false,
+            is_mutation: false,
+        },
+        CortexTool {
+            name: "cortex_swarm_map_reduce".to_string(),
+            schema: json!({
+                "name": "cortex_swarm_map_reduce",
+                "description": concat!(
+                    "Delegate multiple independent tasks to a swarm of sub-agents to be ",
+                    "executed concurrently (fan-out). Use this when you need to research, ",
+                    "analyze, or write code for several isolated components at the same time. ",
+                    "All sub-agents share the same agent_role persona. Results are aggregated ",
+                    "into a single Markdown report. Maximum 5 concurrent tasks per call."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["agent_role", "tasks"],
+                    "properties": {
+                        "agent_role": {
+                            "type": "string",
+                            "description": concat!(
+                                "System prompt / persona applied to every sub-agent. ",
+                                "Example: 'You are a senior Rust code reviewer. ",
+                                "Be concise and focus on correctness.'",
+                            ),
+                        },
+                        "tasks": {
+                            "type": "array",
+                            "description": concat!(
+                                "List of independent task strings to dispatch concurrently. ",
+                                "Each element is sent as a separate user message to a dedicated ",
+                                "sub-agent. Maximum 5 items."
+                            ),
+                            "items": { "type": "string" },
+                            "minItems": 1,
+                            "maxItems": 5,
+                        },
+                    },
+                },
+            }),
+            handler: ToolHandler::Sync(swarm_handler),
+            is_rules_reader: false,
+            is_mutation: false,
+        },
+    ]
 }

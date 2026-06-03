@@ -275,7 +275,13 @@ pub fn load_all_json(db: &LanceDb) -> Result<Vec<String>> {
 pub fn load_recent_json(db: &LanceDb, limit: usize) -> Result<Vec<String>> {
     block(async {
         let table = get_table(db).await?;
-        let batches: Vec<RecordBatch> = table.query().limit(limit).execute().await?.try_collect().await?;
+        let batches: Vec<RecordBatch> = table
+            .query()
+            .limit(limit)
+            .execute()
+            .await?
+            .try_collect()
+            .await?;
 
         let mut rows: Vec<(String, String)> = Vec::new();
         for batch in &batches {

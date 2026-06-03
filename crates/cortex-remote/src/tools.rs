@@ -847,7 +847,10 @@ async fn run_auto_linter_remote(
     };
 
     let file_str = abs_file.to_string_lossy().to_string();
-    let parent_dir = abs_file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let parent_dir = abs_file
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
 
     struct LinterSpec {
         bin: String,
@@ -865,8 +868,14 @@ async fn run_auto_linter_remote(
             let candidates = [
                 value.get("lint_command").and_then(|v| v.get(key)),
                 value.get("lint_commands").and_then(|v| v.get(key)),
-                value.get("lint").and_then(|v| v.get("commands")).and_then(|v| v.get(key)),
-                value.get("lint").and_then(|v| v.get("overrides")).and_then(|v| v.get(key)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("commands"))
+                    .and_then(|v| v.get(key)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("overrides"))
+                    .and_then(|v| v.get(key)),
             ];
             for candidate in candidates {
                 if let Some(command) = candidate.and_then(|v| v.as_str()) {
@@ -890,8 +899,14 @@ async fn run_auto_linter_remote(
             let candidates = [
                 value.get("lint_command").and_then(|v| v.get(key)),
                 value.get("lint_commands").and_then(|v| v.get(key)),
-                value.get("lint").and_then(|v| v.get("commands")).and_then(|v| v.get(key)),
-                value.get("lint").and_then(|v| v.get("overrides")).and_then(|v| v.get(key)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("commands"))
+                    .and_then(|v| v.get(key)),
+                value
+                    .get("lint")
+                    .and_then(|v| v.get("overrides"))
+                    .and_then(|v| v.get(key)),
             ];
             for candidate in candidates {
                 if let Some(command) = candidate.and_then(|v| v.as_str()) {
@@ -911,8 +926,8 @@ async fn run_auto_linter_remote(
         abs_file: &Path,
     ) -> Option<(PathBuf, String)> {
         for root in workspace_roots {
-            let cmd = json_lookup_lint_command(root, ext)
-                .or_else(|| toml_lookup_lint_command(root, ext));
+            let cmd =
+                json_lookup_lint_command(root, ext).or_else(|| toml_lookup_lint_command(root, ext));
             if let Some(command) = cmd {
                 let expanded = command
                     .replace("{file}", &abs_file.to_string_lossy())
@@ -924,7 +939,9 @@ async fn run_auto_linter_remote(
         None
     }
 
-    let spec = if let Some((root, command)) = resolve_custom_lint_command(workspace_roots, &ext, &abs_file) {
+    let spec = if let Some((root, command)) =
+        resolve_custom_lint_command(workspace_roots, &ext, &abs_file)
+    {
         #[cfg(target_os = "windows")]
         let spec = LinterSpec {
             bin: "cmd".to_string(),
@@ -1050,9 +1067,11 @@ async fn request_auto_fix_completion(arguments: &Value, task: &str) -> Result<St
     let cached = crate::fleet_config::cached();
     let base_url = llm_url_override
         .or_else(|| cached.as_ref().map(|cfg| cfg.inference.base_url.clone()))
-        .ok_or_else(|| anyhow::anyhow!(
-            "AUTO-FIX requires 'llm_url' or cached Fleet inference config on the remote node"
-        ))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "AUTO-FIX requires 'llm_url' or cached Fleet inference config on the remote node"
+            )
+        })?;
     let model = cached
         .as_ref()
         .map(|cfg| cfg.inference.model.clone())
@@ -1134,7 +1153,9 @@ async fn act_auto_fix_tool(arguments: &Value) -> Result<Vec<Value>> {
         .get("edits")
         .and_then(Value::as_array)
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("'edits' must be a non-empty array (same as cortex_act_edit_ast)"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("'edits' must be a non-empty array (same as cortex_act_edit_ast)")
+        })?;
     if edits.is_empty() {
         bail!("'edits' must be a non-empty array (same as cortex_act_edit_ast)");
     }
@@ -1223,7 +1244,9 @@ async fn act_auto_fix_tool(arguments: &Value) -> Result<Vec<Value>> {
                     if !matches_target {
                         return None;
                     }
-                    edit.get("code").and_then(Value::as_str).map(|code| code.to_string())
+                    edit.get("code")
+                        .and_then(Value::as_str)
+                        .map(|code| code.to_string())
                 })
             })
             .unwrap_or_default();

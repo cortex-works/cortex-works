@@ -42,7 +42,9 @@ fn act_auto_fix_handler(
     let edits = args
         .get("edits")
         .and_then(|v| v.as_array())
-        .ok_or_else(|| "'edits' must be a non-empty array (same as cortex_act_edit_ast)".to_string())?
+        .ok_or_else(|| {
+            "'edits' must be a non-empty array (same as cortex_act_edit_ast)".to_string()
+        })?
         .clone();
 
     if edits.is_empty() {
@@ -100,7 +102,9 @@ Last linter output:\n```\n{lint_output}\n```"
                     if !target_ok {
                         return None;
                     }
-                    edit.get("code").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    edit.get("code")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
                 })
             })
             .unwrap_or_default();
@@ -224,7 +228,10 @@ fn chronos_rollback_handler(
 
     for rec in &records {
         if dry_run {
-            restored.push(format!("[dry-run] would restore `{}` in `{}`", rec.symbol, rec.path));
+            restored.push(format!(
+                "[dry-run] would restore `{}` in `{}`",
+                rec.symbol, rec.path
+            ));
             continue;
         }
         let edit_args = json!({
@@ -507,7 +514,10 @@ fn git_push_handler(
         .map_err(|e| format!("Failed to spawn git branch: {e}"))?;
     if !branch_out.status.success() {
         let stderr = String::from_utf8_lossy(&branch_out.stderr);
-        return Err(format!("git branch --show-current failed: {}", stderr.trim()));
+        return Err(format!(
+            "git branch --show-current failed: {}",
+            stderr.trim()
+        ));
     }
     let branch = String::from_utf8_lossy(&branch_out.stdout)
         .trim()
@@ -545,7 +555,10 @@ fn git_push_handler(
 
     if push_out.status.success() {
         let test_note = if has_cargo { " (tests passed ✅)" } else { "" };
-        Ok(format!("Pushed branch '{}' to origin{test_note}.\n{combined}", branch))
+        Ok(format!(
+            "Pushed branch '{}' to origin{test_note}.\n{combined}",
+            branch
+        ))
     } else {
         Err(format!("git push failed:\n{combined}"))
     }
@@ -562,7 +575,9 @@ fn git_manager_handler(
         .get("command")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "'command' is required and must be one of: status, checkout, commit, push".to_string())?;
+        .ok_or_else(|| {
+            "'command' is required and must be one of: status, checkout, commit, push".to_string()
+        })?;
 
     match command {
         "status" => git_status_handler(_name, args, workspace_roots, workspace_names),
@@ -680,7 +695,7 @@ fn os_interact_handler(
         _ => {
             return Err(format!(
                 "Unsupported os interaction action '{action}'. Expected one of: click, press, type, screenshot, capture_sequence, list_windows, window_screenshot."
-            ))
+            ));
         }
     };
 
@@ -703,7 +718,12 @@ fn structured_editor_handler(
 
     match action {
         "data_graph" => {
-            if args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+            if args
+                .get("file")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
                 return Err("Error: Action 'data_graph' requires 'file' and 'edits'.".to_string());
             }
             if args.get("edits").is_none() {
@@ -711,11 +731,19 @@ fn structured_editor_handler(
             }
             let mapped = serde_json::json!({ "file": args["file"], "edits": args["edits"] });
             cortex_act::act::dispatch::execute_single(
-                "cortex_act_edit_data_graph", &mapped, workspace_roots, workspace_names,
+                "cortex_act_edit_data_graph",
+                &mapped,
+                workspace_roots,
+                workspace_names,
             )
         }
         "markup" => {
-            if args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+            if args
+                .get("file")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
                 return Err("Error: Action 'markup' requires 'file' and 'edits'.".to_string());
             }
             if args.get("edits").is_none() {
@@ -723,11 +751,19 @@ fn structured_editor_handler(
             }
             let mapped = serde_json::json!({ "file": args["file"], "edits": args["edits"] });
             cortex_act::act::dispatch::execute_single(
-                "cortex_act_edit_markup", &mapped, workspace_roots, workspace_names,
+                "cortex_act_edit_markup",
+                &mapped,
+                workspace_roots,
+                workspace_names,
             )
         }
         "sql" => {
-            if args.get("file").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+            if args
+                .get("file")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
                 return Err("Error: Action 'sql' requires 'file' and 'edits'.".to_string());
             }
             if args.get("edits").is_none() {
@@ -735,7 +771,10 @@ fn structured_editor_handler(
             }
             let mapped = serde_json::json!({ "file": args["file"], "edits": args["edits"] });
             cortex_act::act::dispatch::execute_single(
-                "cortex_act_sql_surgery", &mapped, workspace_roots, workspace_names,
+                "cortex_act_sql_surgery",
+                &mapped,
+                workspace_roots,
+                workspace_names,
             )
         }
         "scaffold" => {
@@ -743,18 +782,25 @@ fn structured_editor_handler(
                 .get("file_path")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .ok_or("Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.")?;
+                .ok_or(
+                    "Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.",
+                )?;
             let language = args
                 .get("language")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .ok_or("Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.")?;
-            let models = args
-                .get("models")
-                .ok_or("Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.")?;
+                .ok_or(
+                    "Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.",
+                )?;
+            let models = args.get("models").ok_or(
+                "Error: Action 'scaffold' requires 'file_path', 'language', and 'models'.",
+            )?;
             let mapped = serde_json::json!({ "file_path": file_path, "language": language, "models": models });
             cortex_act::act::dispatch::execute_single(
-                "cortex_act_bulk_scaffold", &mapped, workspace_roots, workspace_names,
+                "cortex_act_bulk_scaffold",
+                &mapped,
+                workspace_roots,
+                workspace_names,
             )
         }
         _ => Err(format!(
@@ -762,7 +808,6 @@ fn structured_editor_handler(
         )),
     }
 }
-
 
 /// Router for consolidated data schema/query/transform tools.
 fn data_manager_handler(
@@ -818,11 +863,16 @@ fn data_manager_handler(
         _ => {
             return Err(format!(
                 "Unsupported data operation '{operation}'. Expected one of: schema, query, transform."
-            ))
+            ));
         }
     };
 
-    cortex_act::act::dispatch::execute_single(tool_name, &mapped_args, workspace_roots, workspace_names)
+    cortex_act::act::dispatch::execute_single(
+        tool_name,
+        &mapped_args,
+        workspace_roots,
+        workspace_names,
+    )
 }
 
 /// Router for checkpoint and chronos operations.
@@ -945,10 +995,16 @@ fn resolve_git_root(
     args: &Value,
     workspace_roots: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    if let Some(p) = args.get("repoPath").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    if let Some(p) = args
+        .get("repoPath")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         // Workspace-prefix stripping.
         let stripped = if let Some(rest) = p.strip_prefix('[') {
-            rest.split_once(']').map(|(_, tail)| tail.trim_start_matches('/')).unwrap_or(p)
+            rest.split_once(']')
+                .map(|(_, tail)| tail.trim_start_matches('/'))
+                .unwrap_or(p)
         } else {
             p
         };
@@ -961,10 +1017,9 @@ fn resolve_git_root(
         }
         return Ok(pb);
     }
-    workspace_roots
-        .first()
-        .cloned()
-        .ok_or_else(|| "No workspace root available; pass 'repoPath' to specify the git repo.".to_string())
+    workspace_roots.first().cloned().ok_or_else(|| {
+        "No workspace root available; pass 'repoPath' to specify the git repo.".to_string()
+    })
 }
 
 /// Return all cortex-act tool registry entries (schema + handler + gate flags).
@@ -1090,10 +1145,10 @@ fn act_schemas() -> Vec<Value> {
         json!({
             "name": "cortex_structured_editor",
             "description": "Router for structured file mutations. Use 'action' to select the sub-editor. \
-action='data_graph': edit JSON/YAML via JSONPath targets — requires 'file' (path) and 'edits' (array of {target, action, value}). \
-action='markup': edit Markdown/HTML/XML by section or node — requires 'file' and 'edits' (array of {target, action, code}). \
-action='sql': edit SQL DDL statements by type:name — requires 'file' and 'edits' (array of {target, action, code}). \
-action='scaffold': bulk-generate data models — requires 'file_path', 'language' (rust/typescript/dart/python), and 'models' (array).",
+        action='data_graph': edit JSON/YAML via JSONPath targets — requires 'file' (path) and 'edits' (array of {target, action, value}). \
+        action='markup': edit Markdown/HTML/XML by section or node — requires 'file' and 'edits' (array of {target, action, code}). \
+        action='sql': edit SQL DDL statements by type:name — requires 'file' and 'edits' (array of {target, action, code}). \
+        action='scaffold': bulk-generate data models — requires 'file_path', 'language' (rust/typescript/dart/python), and 'models' (array).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1184,9 +1239,9 @@ action='scaffold': bulk-generate data models — requires 'file_path', 'language
         json!({
             "name": "cortex_code_investigator",
             "description": "Router for code search and symbol analysis. Use 'action' to select the operation. \
-action='analyze_symbol': deep symbol analysis (usages, implementations, blast radius) — requires 'symbol_name'; optional 'read_source' (bool), 'file_path'. \
-action='search_exact': ripgrep-style regex search — requires 'query' (regex pattern); optional 'project_path', 'file_extension', 'include_pattern', 'max_results'. \
-action='search_semantic': concept-based vector search — requires 'query' (natural language); optional 'project_path', 'limit', 'extract_code', 'min_similarity'.",
+        action='analyze_symbol': deep symbol analysis (usages, implementations, blast radius) — requires 'symbol_name'; optional 'read_source' (bool), 'file_path'. \
+        action='search_exact': ripgrep-style regex search — requires 'query' (regex pattern); optional 'project_path', 'file_extension', 'include_pattern', 'max_results'. \
+        action='search_semantic': concept-based vector search — requires 'query' (natural language); optional 'project_path', 'limit', 'extract_code', 'min_similarity'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1260,10 +1315,10 @@ action='search_semantic': concept-based vector search — requires 'query' (natu
         json!({
             "name": "cortex_lsp_manager",
             "description": "Router for LSP queries and parser installation. Use 'action' to select the operation. \
-action='hover': LSP hover (type/doc/signature) — requires 'file_path' and 'line' and 'col' (all 0-based). \
-action='goto_def': LSP go-to-definition — requires 'file_path', 'line', and 'col'. \
-action='install_parser': install a Wasm Tree-sitter grammar — requires 'language' (go/php/cpp/c_sharp/java/ruby/dart). \
-LSP actions require rust-analyzer/pyright/tsserver/gopls in PATH.",
+        action='hover': LSP hover (type/doc/signature) — requires 'file_path' and 'line' and 'col' (all 0-based). \
+        action='goto_def': LSP go-to-definition — requires 'file_path', 'line', and 'col'. \
+        action='install_parser': install a Wasm Tree-sitter grammar — requires 'language' (go/php/cpp/c_sharp/java/ruby/dart). \
+        LSP actions require rust-analyzer/pyright/tsserver/gopls in PATH.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1348,13 +1403,13 @@ LSP actions require rust-analyzer/pyright/tsserver/gopls in PATH.",
         json!({
             "name": "cortex_os_interact",
                 "description": "Router for local UI automation and window management — replaces six separate tools. \
-    action='click': mouse click (requires x, y; optional button). \
-    action='press': key press (requires key_code or key; optional modifiers array). \
-    action='type': type text (requires text; optional press_enter). \
-    action='screenshot': capture monitor (optional monitor_index). \
-    action='capture_sequence': timed storyboard (optional duration_secs, interval_ms, monitor_index). \
-    action='list_windows': list all open windows with title/app/position/size/window_id — no extra params needed. \
-    action='window_screenshot': capture a specific window at 720p JPEG — requires window_id (from list_windows); optional monitor_index fallback.",
+        action='click': mouse click (requires x, y; optional button). \
+        action='press': key press (requires key_code or key; optional modifiers array). \
+        action='type': type text (requires text; optional press_enter). \
+        action='screenshot': capture monitor (optional monitor_index). \
+        action='capture_sequence': timed storyboard (optional duration_secs, interval_ms, monitor_index). \
+        action='list_windows': list all open windows with title/app/position/size/window_id — no extra params needed. \
+        action='window_screenshot': capture a specific window at 720p JPEG — requires window_id (from list_windows); optional monitor_index fallback.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1420,7 +1475,7 @@ LSP actions require rust-analyzer/pyright/tsserver/gopls in PATH.",
         json!({
             "name": "cortex_os_mouse_macro",
             "description": "Execute an ordered sequence of OS-level mouse and keyboard actions (move, click, scroll, type, press, delay) in one call. \
-Always call cortex_os_take_screenshot first to confirm current UI state.",
+        Always call cortex_os_take_screenshot first to confirm current UI state.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -26,14 +26,14 @@ use std::{
 use chrono::{DateTime, Utc};
 use cortex_sync::schema::SourceIde;
 use mdns_sd::{ServiceDaemon, ServiceEvent};
-use rusqlite::{Connection, OpenFlags, params};
-use tauri_plugin_autostart::MacosLauncher;
-use tauri_plugin_autostart::ManagerExt;
+use rusqlite::{params, Connection, OpenFlags};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WindowEvent,
 };
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_autostart::ManagerExt;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared application state
@@ -116,6 +116,7 @@ fn ide_label(value: SourceIde) -> String {
         SourceIde::ChatGptWeb => "chatgpt",
         SourceIde::GeminiWeb => "geminiweb",
         SourceIde::Trae => "trae",
+        SourceIde::Manual => "manual",
         SourceIde::Unknown => "unknown",
     }
     .to_string()
@@ -198,8 +199,16 @@ fn candidate_mcp_paths() -> Vec<PathBuf> {
     }
 
     for name in &file_names {
-        candidates.push(cortex_sync::config::cortex_home_dir().join("bin").join(name));
-        candidates.push(cortex_sync::config::legacy_cortex_home_dir().join("bin").join(name));
+        candidates.push(
+            cortex_sync::config::cortex_home_dir()
+                .join("bin")
+                .join(name),
+        );
+        candidates.push(
+            cortex_sync::config::legacy_cortex_home_dir()
+                .join("bin")
+                .join(name),
+        );
     }
 
     if let Some(path_env) = std::env::var_os("PATH") {
@@ -546,7 +555,10 @@ fn write_string_file(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
-fn sqlite_value_to_string(row: &rusqlite::Row<'_>, index: usize) -> Result<String, rusqlite::Error> {
+fn sqlite_value_to_string(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> Result<String, rusqlite::Error> {
     use rusqlite::types::ValueRef;
 
     match row.get_ref(index)? {
@@ -882,7 +894,9 @@ fn delete_memory_entry(id: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn get_chronos_checkpoints(namespace: Option<String>) -> Result<Vec<ChronosCheckpointPayload>, String> {
+fn get_chronos_checkpoints(
+    namespace: Option<String>,
+) -> Result<Vec<ChronosCheckpointPayload>, String> {
     let db_path = chronos_db_path();
     if !db_path.exists() {
         return Err(format!("Chronos DB not found at {}", db_path.display()));
@@ -909,7 +923,10 @@ fn get_chronos_checkpoints(namespace: Option<String>) -> Result<Vec<ChronosCheck
         ORDER BY tag DESC, created_at DESC
     ";
 
-    let trimmed = namespace.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let trimmed = namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let mut rows = if let Some(value) = trimmed {
         let mut stmt = conn
             .prepare(query_ns)
@@ -1591,7 +1608,9 @@ fn get_daemon_preflight_status() -> Result<DaemonPreflightStatusPayload, String>
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| serde_json::from_value::<DaemonDependencyStatus>(item.clone()).ok())
+                .filter_map(|item| {
+                    serde_json::from_value::<DaemonDependencyStatus>(item.clone()).ok()
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -1632,7 +1651,11 @@ fn install_dependencies(name: String) -> Result<String, String> {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
-        return if out.status.success() { Ok(combined) } else { Err(combined) };
+        return if out.status.success() {
+            Ok(combined)
+        } else {
+            Err(combined)
+        };
     }
 
     #[cfg(target_os = "linux")]
@@ -1648,8 +1671,7 @@ fn install_dependencies(name: String) -> Result<String, String> {
             "pacman"
         } else {
             return Err(
-                "no supported package manager found (apt-get, dnf, or pacman required)"
-                    .to_string(),
+                "no supported package manager found (apt-get, dnf, or pacman required)".to_string(),
             );
         };
 
@@ -1669,7 +1691,11 @@ fn install_dependencies(name: String) -> Result<String, String> {
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
             );
-            return if out.status.success() { Ok(combined) } else { Err(combined) };
+            return if out.status.success() {
+                Ok(combined)
+            } else {
+                Err(combined)
+            };
         } else {
             return Err(format!(
                 "pkexec not found. To install manually run: sudo {} install -y {sanitized}",
@@ -1694,7 +1720,11 @@ fn install_dependencies(name: String) -> Result<String, String> {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
-        return if out.status.success() { Ok(combined) } else { Err(combined) };
+        return if out.status.success() {
+            Ok(combined)
+        } else {
+            Err(combined)
+        };
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -2349,11 +2379,12 @@ fn get_fleet_network_map() -> Result<serde_json::Value, String> {
 
 /// Phase 103: Discover Fleet nodes via mDNS (_cortex-remote._tcp.local).
 #[tauri::command]
-fn discover_fleet_nodes(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredFleetNodePayload>, String> {
+fn discover_fleet_nodes(
+    timeout_ms: Option<u64>,
+) -> Result<Vec<DiscoveredFleetNodePayload>, String> {
     const SERVICE_TYPE: &str = "_cortex-remote._tcp.local.";
 
-    let daemon = ServiceDaemon::new()
-        .map_err(|e| format!("mDNS daemon init failed: {e}"))?;
+    let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS daemon init failed: {e}"))?;
     let receiver = daemon
         .browse(SERVICE_TYPE)
         .map_err(|e| format!("mDNS browse failed: {e}"))?;
@@ -2406,7 +2437,11 @@ fn discover_fleet_nodes(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredFleetNo
     let _ = daemon.shutdown();
 
     let mut rows: Vec<DiscoveredFleetNodePayload> = discovered.into_values().collect();
-    rows.sort_by(|a, b| a.hostname.cmp(&b.hostname).then(a.ip_address.cmp(&b.ip_address)));
+    rows.sort_by(|a, b| {
+        a.hostname
+            .cmp(&b.hostname)
+            .then(a.ip_address.cmp(&b.ip_address))
+    });
     Ok(rows)
 }
 
@@ -2414,10 +2449,7 @@ fn discover_fleet_nodes(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredFleetNo
 ///
 /// Calls `POST http://127.0.0.1:47476/fleet/get-logs` with `{ node_name, lines }`.
 #[tauri::command]
-fn get_fleet_node_logs(
-    node_name: String,
-    lines: Option<u64>,
-) -> Result<serde_json::Value, String> {
+fn get_fleet_node_logs(node_name: String, lines: Option<u64>) -> Result<serde_json::Value, String> {
     const LOGS_URL: &str = "http://127.0.0.1:47476/fleet/get-logs";
 
     ureq::post(LOGS_URL)
@@ -2466,8 +2498,16 @@ fn force_kill_all_jobs(node_name: Option<String>) -> Result<serde_json::Value, S
         Err(format!(
             "Force kill failed for target '{target}' (exit: {}). {}{}",
             output.status,
-            if stdout.is_empty() { String::new() } else { format!("stdout: {stdout}. ") },
-            if stderr.is_empty() { "".to_string() } else { format!("stderr: {stderr}") }
+            if stdout.is_empty() {
+                String::new()
+            } else {
+                format!("stdout: {stdout}. ")
+            },
+            if stderr.is_empty() {
+                "".to_string()
+            } else {
+                format!("stderr: {stderr}")
+            }
         ))
     }
 }

@@ -50,7 +50,10 @@ fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
                     key.copy_from_slice(&bytes);
                     return Ok(key);
                 }
-                tracing::warn!("[db_util] OS keyring entry '{}' has wrong length; regenerating", keyring_label);
+                tracing::warn!(
+                    "[db_util] OS keyring entry '{}' has wrong length; regenerating",
+                    keyring_label
+                );
             }
         }
     }
@@ -92,7 +95,10 @@ fn ensure_master_key() -> Result<[u8; MASTER_KEY_LEN]> {
         // For tests, create_new will succeed because temp dir is fresh.
         // For production, if the file exists (shouldn't), try to read it instead.
         let mut file = if path.exists() {
-            OpenOptions::new().write(true).truncate(true).open(&path)
+            OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&path)
                 .with_context(|| format!("opening existing {}", path.display()))?
         } else {
             OpenOptions::new()
@@ -192,7 +198,9 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
 
 fn migrate_plaintext_auth_secrets(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("SELECT id, auth_secret FROM fleet_profiles")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
 
     for row in rows {
         let (id, auth_secret) = row?;
@@ -235,7 +243,10 @@ fn ensure_fleet_profiles_columns(conn: &Connection) -> Result<()> {
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     for row in rows {
         let column_name = row?;
-        if column_name.trim().eq_ignore_ascii_case("remote_binary_path") {
+        if column_name
+            .trim()
+            .eq_ignore_ascii_case("remote_binary_path")
+        {
             has_remote_binary_path = true;
         }
         if column_name.trim().eq_ignore_ascii_case("env_vars") {
@@ -443,7 +454,10 @@ pub fn update_fleet_profile(id: i64, payload: &FleetProfileUpdate) -> Result<Opt
             .ip_address
             .clone()
             .unwrap_or_else(|| current.ip_address.clone()),
-        os_type: payload.os_type.clone().unwrap_or_else(|| current.os_type.clone()),
+        os_type: payload
+            .os_type
+            .clone()
+            .unwrap_or_else(|| current.os_type.clone()),
         username: payload
             .username
             .clone()
@@ -571,9 +585,7 @@ mod tests {
         F: FnOnce(&std::path::Path),
     {
         // Recover from poisoned lock if a previous test panicked.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().expect("create temp dir");
         let old = std::env::var("CORTEX_HOME").ok();
 

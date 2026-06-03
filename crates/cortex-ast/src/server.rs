@@ -214,9 +214,7 @@ impl ServerState {
                 .workspace_roots
                 .iter()
                 .any(|root| !is_dead_root(root) && hint_path.starts_with(root));
-            if hint_path.is_absolute()
-                && !has_viable_cached_root
-            {
+            if hint_path.is_absolute() && !has_viable_cached_root {
                 if let Some(found) = find_project_root_from_hint(hint) {
                     return Ok(found);
                 }

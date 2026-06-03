@@ -37,15 +37,14 @@
 //! the hub. The hub enforces `Authorization: Bearer <SECRET>` on
 //! every WebSocket upgrade request and fails startup when this variable is unset.
 
+use std::convert::Infallible;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use std::convert::Infallible;
 
 use anyhow::Result;
 use axum::{
-    Json,
-    Router,
+    Json, Router,
     extract::{State, WebSocketUpgrade, ws::WebSocket},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -185,22 +184,21 @@ pub static SCHEDULED_JOBS: LazyLock<DashMap<String, JobInfo>> = LazyLock::new(Da
 #[derive(serde::Serialize, Clone)]
 pub struct PipelineState {
     /// UUID generated at pipeline invocation time.
-    pub id:           String,
+    pub id: String,
     /// Human-readable pipeline name from the tool call.
-    pub name:         String,
+    pub name: String,
     /// Total number of steps in this pipeline.
-    pub total_steps:  usize,
+    pub total_steps: usize,
     /// 0-based index of the step currently executing (or the last one attempted).
     pub current_step: usize,
     /// One of `"RUNNING"`, `"COMPLETED"`, or `"FAILED"`.
-    pub status:       String,
+    pub status: String,
 }
 
 /// Global registry of all pipelines that have been started, indexed by
 /// pipeline UUID.  Entries remain after completion so the UI can show
 /// a recent-run history without a separate log.
-pub static ACTIVE_PIPELINES: LazyLock<DashMap<String, PipelineState>> =
-    LazyLock::new(DashMap::new);
+pub static ACTIVE_PIPELINES: LazyLock<DashMap<String, PipelineState>> = LazyLock::new(DashMap::new);
 
 /// Inbound channel: the synchronous MCP dispatch thread sends `JobInfo` values
 /// here; the fleet tokio runtime receives them and spawns per-job loop tasks.
@@ -296,8 +294,7 @@ pub fn find_mirror(
         let local_root = entry.key().as_str();
         // Accept both exact match and prefix-with-separator to avoid
         // false-positives (e.g. "/foo/bar" should not match "/foo/barbaz").
-        let is_under = file_path == local_root
-            || file_path.starts_with(&format!("{local_root}/"));
+        let is_under = file_path == local_root || file_path.starts_with(&format!("{local_root}/"));
         if !is_under {
             continue;
         }
@@ -449,8 +446,7 @@ async fn artifacts_list_handler() -> impl IntoResponse {
                 return None;
             }
             let size_bytes = path.metadata().map(|m| m.len()).unwrap_or(0);
-            let download_url =
-                format!("http://127.0.0.1:{FLEET_PORT}/artifacts/{filename}");
+            let download_url = format!("http://127.0.0.1:{FLEET_PORT}/artifacts/{filename}");
             Some(serde_json::json!({
                 "filename":     filename,
                 "size_bytes":   size_bytes,
@@ -514,7 +510,10 @@ struct FleetVerifyRequest {
 fn classify_ssh_failure(stderr: &str) -> (&'static str, &'static str) {
     let text = stderr.to_ascii_lowercase();
     if text.contains("permission denied") || text.contains("authentication failed") {
-        return ("auth_failed", "Authentication failed. Check username and auth secret.");
+        return (
+            "auth_failed",
+            "Authentication failed. Check username and auth secret.",
+        );
     }
     if text.contains("connection timed out")
         || text.contains("no route to host")
@@ -537,9 +536,7 @@ fn classify_ssh_failure(stderr: &str) -> (&'static str, &'static str) {
 ///
 /// Tails the cortex-remote log on a Fleet Vault node over SSH and returns the
 /// last N lines. Read-only; does not modify any remote state.
-async fn fleet_get_logs_rest_handler(
-    Json(body): Json<FleetGetLogsRequest>,
-) -> impl IntoResponse {
+async fn fleet_get_logs_rest_handler(Json(body): Json<FleetGetLogsRequest>) -> impl IntoResponse {
     if body.node_name.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "'node_name' must not be empty").into_response();
     }
@@ -550,10 +547,8 @@ async fn fleet_get_logs_rest_handler(
         "lines": body.lines.unwrap_or(100),
     });
 
-    match tokio::task::spawn_blocking(move || {
-        crate::tools::fleet::fleet_get_logs_direct(&args)
-    })
-    .await
+    match tokio::task::spawn_blocking(move || crate::tools::fleet::fleet_get_logs_direct(&args))
+        .await
     {
         Ok(Ok(value)) => {
             let parsed: serde_json::Value =
@@ -580,17 +575,18 @@ async fn fleet_get_logs_rest_handler(
 async fn fleet_stream_logs_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let node_name = params.get("node").map(|s| s.trim()).filter(|s| !s.is_empty());
-    let lines: Option<u64> = params
-        .get("lines")
-        .and_then(|s| s.parse().ok());
+    let node_name = params
+        .get("node")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let lines: Option<u64> = params.get("lines").and_then(|s| s.parse().ok());
 
     if let Some(node_name) = node_name {
         use axum::response::sse::{Event, Sse};
         use futures_util::stream;
 
         let node_name = node_name.to_string();
-        
+
         // Create an SSE stream that fetches and returns logs
         let stream = stream::once(async move {
             let args = serde_json::json!({
@@ -605,22 +601,14 @@ async fn fleet_stream_logs_handler(
             {
                 Ok(Ok(logs_str)) => {
                     // Emit the log content as an SSE event
-                    Ok::<_, Infallible>(
-                        Event::default()
-                            .event("logs")
-                            .data(logs_str)
-                    )
+                    Ok::<_, Infallible>(Event::default().event("logs").data(logs_str))
                 }
-                Ok(Err(e)) => {
-                    Ok(Event::default()
-                        .event("error")
-                        .data(format!("Failed to fetch logs: {e}")))
-                }
-                Err(e) => {
-                    Ok(Event::default()
-                        .event("error")
-                        .data(format!("Internal error: {e}")))
-                }
+                Ok(Err(e)) => Ok(Event::default()
+                    .event("error")
+                    .data(format!("Failed to fetch logs: {e}"))),
+                Err(e) => Ok(Event::default()
+                    .event("error")
+                    .data(format!("Internal error: {e}"))),
             }
         });
 
@@ -630,9 +618,7 @@ async fn fleet_stream_logs_handler(
     }
 }
 
-async fn fleet_verify_rest_handler(
-    Json(body): Json<FleetVerifyRequest>,
-) -> impl IntoResponse {
+async fn fleet_verify_rest_handler(Json(body): Json<FleetVerifyRequest>) -> impl IntoResponse {
     if body.ip_address.trim().is_empty()
         || body.username.trim().is_empty()
         || body.auth_method.trim().is_empty()
@@ -681,7 +667,9 @@ async fn fleet_verify_rest_handler(
                         })
                         .and_then(|profile| {
                             cortex_sync::db_util::decrypt_fleet_auth_secret(&profile.auth_secret)
-                                .map_err(|e| format!("failed to decrypt Fleet Vault auth_secret: {e}"))
+                                .map_err(|e| {
+                                    format!("failed to decrypt Fleet Vault auth_secret: {e}")
+                                })
                         })
                 })
         })
@@ -863,8 +851,6 @@ async fn fleet_verify_rest_handler(
         .into_response()
 }
 
-
-
 /// `POST /fleet/ota`
 ///
 /// Accepts `{ "download_url_template": "…" }` and fans out the OS-appropriate
@@ -873,14 +859,13 @@ async fn fleet_verify_rest_handler(
 async fn ota_rest_handler(Json(body): Json<OtaRequest>) -> impl IntoResponse {
     let template = body.download_url_template;
     if template.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, "'download_url_template' must not be empty")
+        return (
+            StatusCode::BAD_REQUEST,
+            "'download_url_template' must not be empty",
+        )
             .into_response();
     }
-    match tokio::task::spawn_blocking(move || {
-        crate::tools::fleet::ota_dispatch(&template)
-    })
-    .await
-    {
+    match tokio::task::spawn_blocking(move || crate::tools::fleet::ota_dispatch(&template)).await {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -959,7 +944,8 @@ async fn fleet_batch_bootstrap_rest_handler(
             Ok((name, Ok(output))) => {
                 let parsed = serde_json::from_str::<serde_json::Value>(&output)
                     .unwrap_or_else(|_| serde_json::json!({ "raw": output }));
-                results.push(serde_json::json!({ "node_name": name, "ok": true,  "result": parsed }));
+                results
+                    .push(serde_json::json!({ "node_name": name, "ok": true,  "result": parsed }));
             }
             Ok((name, Err(error))) => {
                 results.push(serde_json::json!({ "node_name": name, "ok": false, "error": error }));
@@ -971,7 +957,10 @@ async fn fleet_batch_bootstrap_rest_handler(
     }
 
     let total = results.len();
-    let succeeded = results.iter().filter(|r| r["ok"].as_bool().unwrap_or(false)).count();
+    let succeeded = results
+        .iter()
+        .filter(|r| r["ok"].as_bool().unwrap_or(false))
+        .count();
     Json(serde_json::json!({
         "total":     total,
         "succeeded": succeeded,
@@ -991,9 +980,7 @@ async fn fleet_batch_bootstrap_rest_handler(
 /// { "target_node": "hostname", "tool_name": "cortex_act_shell_exec",
 ///   "parameters": { "command": "whoami", "cwd": "/tmp" } }
 /// ```
-async fn fleet_execute_rest_handler(
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
+async fn fleet_execute_rest_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     let target = match body["target_node"].as_str().filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
         None => {
@@ -1014,7 +1001,10 @@ async fn fleet_execute_rest_handler(
                 .into_response();
         }
     };
-    let parameters = body.get("parameters").cloned().unwrap_or(serde_json::json!({}));
+    let parameters = body
+        .get("parameters")
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
 
     let result = tokio::task::spawn_blocking(move || {
         crate::tools::fleet::fleet_execute_direct(&target, &tool_name, &parameters)
@@ -1044,9 +1034,7 @@ async fn fleet_execute_rest_handler(
 /// ```json
 /// { "target_node": "hostname", "target_path": "/tmp/out.txt", "content": "hello" }
 /// ```
-async fn fleet_wormhole_rest_handler(
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
+async fn fleet_wormhole_rest_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     let target = match body["target_node"].as_str().filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
         None => {
@@ -1092,7 +1080,9 @@ async fn fleet_wormhole_rest_handler(
     .await;
 
     match result {
-        Ok(Ok(response)) => Json(serde_json::json!({ "result": response, "status": "transferred" })).into_response(),
+        Ok(Ok(response)) => {
+            Json(serde_json::json!({ "result": response, "status": "transferred" })).into_response()
+        }
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e })),
@@ -1123,7 +1113,10 @@ pub async fn run_fleet_server() -> Result<()> {
         .route("/fleet/artifacts", get(artifacts_list_handler))
         .route("/fleet/ota", post(ota_rest_handler))
         .route("/fleet/bootstrap", post(fleet_bootstrap_rest_handler))
-        .route("/fleet/batch-bootstrap", post(fleet_batch_bootstrap_rest_handler))
+        .route(
+            "/fleet/batch-bootstrap",
+            post(fleet_batch_bootstrap_rest_handler),
+        )
         .route("/fleet/verify", post(fleet_verify_rest_handler))
         .route("/fleet/execute", post(fleet_execute_rest_handler))
         .route("/fleet/wormhole", post(fleet_wormhole_rest_handler))
@@ -1237,7 +1230,11 @@ async fn network_map_handler() -> impl IntoResponse {
         })
         .collect();
 
-    let fleet_status = if nodes.is_empty() { "OFFLINE" } else { "ONLINE" };
+    let fleet_status = if nodes.is_empty() {
+        "OFFLINE"
+    } else {
+        "ONLINE"
+    };
 
     let body = serde_json::json!({
         "fleet_status":       fleet_status,
@@ -1274,7 +1271,11 @@ async fn register_handler(
         .unwrap_or(false);
     if !authed {
         maybe_log_invalid_bearer_warning();
-        return (StatusCode::UNAUTHORIZED, "Unauthorized: valid Bearer token required").into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: valid Bearer token required",
+        )
+            .into_response();
     }
 
     // ── Identity ──────────────────────────────────────────────────────────
@@ -1306,12 +1307,9 @@ fn maybe_log_invalid_bearer_warning() {
     }
 }
 
-fn sync_fleet_profile_state(
-    hostname: &str,
-    is_online: bool,
-    specs: Option<serde_json::Value>,
-) {
-    if let Err(error) = cortex_sync::db_util::set_fleet_profile_online_state(hostname, is_online, specs)
+fn sync_fleet_profile_state(hostname: &str, is_online: bool, specs: Option<serde_json::Value>) {
+    if let Err(error) =
+        cortex_sync::db_util::set_fleet_profile_online_state(hostname, is_online, specs)
     {
         tracing::warn!(
             target: "cortex_fleet",
@@ -1534,11 +1532,8 @@ async fn handle_node_rpc_request(
             let id = request.get("id")?.clone();
             // Enforce a hard timeout so a slow DB/gRPC call never blocks the
             // drive_socket select loop for longer than a few seconds.
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                fetch_fleet_config(),
-            )
-            .await
+            match tokio::time::timeout(std::time::Duration::from_secs(8), fetch_fleet_config())
+                .await
             {
                 Ok(Ok(result)) => {
                     tracing::info!(hostname, "served central fleet config to remote node");
@@ -1560,7 +1555,10 @@ async fn handle_node_rpc_request(
                     }))
                 }
                 Err(_elapsed) => {
-                    tracing::warn!(hostname, "fleet/get_config timed out after 8s — returning empty config");
+                    tracing::warn!(
+                        hostname,
+                        "fleet/get_config timed out after 8s — returning empty config"
+                    );
                     Some(serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -1640,7 +1638,12 @@ async fn fetch_bootstrap_agent_rules() -> anyhow::Result<String> {
     Ok(response
         .rules
         .into_iter()
-        .filter(|entry| entry.scope.trim().eq_ignore_ascii_case(BOOTSTRAP_RULE_SCOPE))
+        .filter(|entry| {
+            entry
+                .scope
+                .trim()
+                .eq_ignore_ascii_case(BOOTSTRAP_RULE_SCOPE)
+        })
         .map(|entry| entry.rule.trim().to_string())
         .filter(|rule| !rule.is_empty())
         .last()
@@ -1650,7 +1653,9 @@ async fn fetch_bootstrap_agent_rules() -> anyhow::Result<String> {
 async fn fetch_inference_settings() -> anyhow::Result<InferenceSettingsPayload> {
     let response = reqwest::get(format!("{DASHBOARD_BASE_URL}/api/inference/settings"))
         .await
-        .map_err(|error| anyhow::anyhow!("request to cortex-sync inference settings failed: {error}"))?;
+        .map_err(|error| {
+            anyhow::anyhow!("request to cortex-sync inference settings failed: {error}")
+        })?;
     response
         .error_for_status()
         .map_err(|error| anyhow::anyhow!("cortex-sync inference settings returned error: {error}"))?
@@ -1767,11 +1772,11 @@ pub fn init_scheduler() {
 
     tokio::spawn(async move {
         while let Some(info) = rx.recv().await {
-            let id          = info.id.clone();
-            let cron_expr   = info.cron_expr.clone();
+            let id = info.id.clone();
+            let cron_expr = info.cron_expr.clone();
             let target_node = info.target_node.clone();
-            let tool_name   = info.tool_name.clone();
-            let args        = info.args.clone();
+            let tool_name = info.tool_name.clone();
+            let args = info.args.clone();
             SCHEDULED_JOBS.insert(id.clone(), info);
             tokio::spawn(run_job_loop(id, cron_expr, target_node, tool_name, args));
         }
@@ -1815,7 +1820,7 @@ async fn run_job_loop(
     };
 
     loop {
-        let now  = chrono::Utc::now();
+        let now = chrono::Utc::now();
         let Some(next_fire) = schedule.upcoming(chrono::Utc).next() else {
             tracing::info!(target: "cortex_fleet", job_id = %id, "cron schedule exhausted");
             break;
@@ -1839,7 +1844,12 @@ async fn run_job_loop(
             "scheduled job firing"
         );
 
-        fire_scheduled_job(id.clone(), target_node.clone(), tool_name.clone(), args.clone());
+        fire_scheduled_job(
+            id.clone(),
+            target_node.clone(),
+            tool_name.clone(),
+            args.clone(),
+        );
     }
 
     SCHEDULED_JOBS.remove(&id);

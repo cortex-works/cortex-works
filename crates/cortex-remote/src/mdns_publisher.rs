@@ -29,9 +29,7 @@ impl MdnsPublisher {
         username: Option<&str>,
     ) -> anyhow::Result<Self> {
         // Parse address to get port
-        let (bind_host, port_str) = addr
-            .rsplit_once(':')
-            .unwrap_or(("0.0.0.0", "47475"));
+        let (bind_host, port_str) = addr.rsplit_once(':').unwrap_or(("0.0.0.0", "47475"));
         let port: u16 = port_str.parse().unwrap_or(47475);
 
         // Use the bind host if it's not 0.0.0.0, otherwise default to localhost
@@ -68,7 +66,9 @@ impl MdnsPublisher {
             "_cortex-remote._tcp.local.",
             &service_name,
             hostname,
-            broadcast_ip.parse::<IpAddr>().unwrap_or("127.0.0.1".parse().unwrap()),
+            broadcast_ip
+                .parse::<IpAddr>()
+                .unwrap_or("127.0.0.1".parse().unwrap()),
             port,
             Some(properties),
         )?;
@@ -105,4 +105,3 @@ impl Drop for MdnsPublisher {
         );
     }
 }
-

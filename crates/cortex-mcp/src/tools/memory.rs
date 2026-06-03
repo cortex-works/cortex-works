@@ -96,7 +96,9 @@ fn memory_search(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, St
         .filter(|entry| {
             if !tag_filters_lc.is_empty() {
                 let entry_tags: Vec<String> = entry.tags.iter().map(|t| t.to_lowercase()).collect();
-                let has_tag = tag_filters_lc.iter().any(|needle| entry_tags.iter().any(|tag| tag == needle));
+                let has_tag = tag_filters_lc
+                    .iter()
+                    .any(|needle| entry_tags.iter().any(|tag| tag == needle));
                 if !has_tag {
                     return false;
                 }
@@ -131,7 +133,9 @@ fn context_preflight(args: &Value) -> Result<String, String> {
     let results = mem.semantic_search(current_task, 5)?;
 
     if results.is_empty() {
-        return Ok("No relevant prior context found. Proceed with standard instructions.".to_string());
+        return Ok(
+            "No relevant prior context found. Proceed with standard instructions.".to_string(),
+        );
     }
 
     let rendered = results
@@ -205,8 +209,9 @@ fn retrieve(args: &Value) -> Result<String, String> {
         .ok_or("'key' is required")?;
 
     match memory::memory().get(key)? {
-        Some(entry) => serde_json::to_string(&entry)
-            .map_err(|e| format!("Serialisation error: {e}")),
+        Some(entry) => {
+            serde_json::to_string(&entry).map_err(|e| format!("Serialisation error: {e}"))
+        }
         None => Err(format!("No memory entry found for key '{key}'")),
     }
 }
@@ -214,11 +219,15 @@ fn retrieve(args: &Value) -> Result<String, String> {
 fn semantic_search_decisions(args: &Value, workspace_roots: &[PathBuf]) -> Result<String, String> {
     let mut remapped = args.clone();
     if let Some(project_path) = args.get("project_path").and_then(|v| v.as_str()) {
-        remapped["project_path"] = Value::String(
-            cortex_act::act::pathing::resolve_path_string(workspace_roots, project_path),
-        );
+        remapped["project_path"] = Value::String(cortex_act::act::pathing::resolve_path_string(
+            workspace_roots,
+            project_path,
+        ));
     }
-    let top_k = args.get("top_k").cloned().or_else(|| args.get("limit").cloned());
+    let top_k = args
+        .get("top_k")
+        .cloned()
+        .or_else(|| args.get("limit").cloned());
     if let Some(top_k) = top_k {
         remapped["top_k"] = top_k;
     }
@@ -247,8 +256,7 @@ fn list() -> Result<String, String> {
         return Ok("No memory entries stored yet.".to_string());
     }
 
-    serde_json::to_string(&entries)
-        .map_err(|e| format!("Serialisation error: {e}"))
+    serde_json::to_string(&entries).map_err(|e| format!("Serialisation error: {e}"))
 }
 
 fn render_tags(tags: &[String]) -> String {
@@ -294,11 +302,10 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": ["current_task"]
                 }
             }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   false,
+            handler: ToolHandler::Sync(memory_handler),
+            is_mutation: false,
             is_rules_reader: false,
         },
-
         // ── cortex_memory_manager ────────────────────────────────────────
         CortexTool {
             name: "cortex_memory_manager".to_string(),
@@ -334,11 +341,10 @@ pub fn register_tools() -> Vec<CortexTool> {
                     "required": ["action"]
                 }
             }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   true,
+            handler: ToolHandler::Sync(memory_handler),
+            is_mutation: true,
             is_rules_reader: true,
         },
-
         // ── cortex_memory_search ───────────────────────────────────────
         CortexTool {
             name: "cortex_memory_search".to_string(),
@@ -382,8 +388,8 @@ pub fn register_tools() -> Vec<CortexTool> {
                     }
                 }
             }),
-            handler:       ToolHandler::Sync(memory_handler),
-            is_mutation:   false,
+            handler: ToolHandler::Sync(memory_handler),
+            is_mutation: false,
             is_rules_reader: true,
         },
     ]

@@ -31,8 +31,7 @@ pub fn take_screenshot(args: &Value) -> Result<String, String> {
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
 
-    let monitors =
-        xcap::Monitor::all().map_err(|e| format!("Monitor enumeration failed: {e}"))?;
+    let monitors = xcap::Monitor::all().map_err(|e| format!("Monitor enumeration failed: {e}"))?;
 
     let monitor = monitors
         .into_iter()
@@ -51,10 +50,7 @@ pub fn take_screenshot(args: &Value) -> Result<String, String> {
 
     let mut buf = Vec::new();
     image::DynamicImage::from(rgba_img)
-        .write_to(
-            &mut std::io::Cursor::new(&mut buf),
-            image::ImageFormat::Png,
-        )
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
         .map_err(|e| format!("PNG encoding failed: {e}"))?;
 
     let encoded = BASE64_STANDARD.encode(&buf);
@@ -138,8 +134,7 @@ pub fn capture_sequence(args: &Value) -> Result<String, String> {
         }
 
         let frame = (|| -> Result<image::RgbaImage, String> {
-            let monitors = xcap::Monitor::all()
-                .map_err(|e| format!("Monitor enumeration: {e}"))?;
+            let monitors = xcap::Monitor::all().map_err(|e| format!("Monitor enumeration: {e}"))?;
             let monitor = monitors
                 .into_iter()
                 .nth(monitor_index)
@@ -179,16 +174,13 @@ pub fn capture_sequence(args: &Value) -> Result<String, String> {
 
     let width = cols * STORYBOARD_CELL_W;
     let height = rows * STORYBOARD_CELL_H;
-    let mut canvas =
-        image::RgbaImage::from_pixel(width, height, image::Rgba([20, 20, 20, 255]));
+    let mut canvas = image::RgbaImage::from_pixel(width, height, image::Rgba([20, 20, 20, 255]));
 
     for (index, (frame, _)) in frames.into_iter().enumerate() {
         let col = (index as u32) % cols;
         let row = (index as u32) / cols;
-        let x =
-            col * STORYBOARD_CELL_W + (STORYBOARD_CELL_W.saturating_sub(frame.width())) / 2;
-        let y =
-            row * STORYBOARD_CELL_H + (STORYBOARD_CELL_H.saturating_sub(frame.height())) / 2;
+        let x = col * STORYBOARD_CELL_W + (STORYBOARD_CELL_W.saturating_sub(frame.width())) / 2;
+        let y = row * STORYBOARD_CELL_H + (STORYBOARD_CELL_H.saturating_sub(frame.height())) / 2;
         image::imageops::overlay(&mut canvas, &frame, i64::from(x), i64::from(y));
     }
 
@@ -234,8 +226,7 @@ pub fn type_keyboard(args: &Value) -> Result<String, String> {
         .unwrap_or(false);
 
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-    let mut enigo =
-        Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
 
     enigo
         .text(&text)
@@ -275,8 +266,7 @@ pub fn press_key(args: &Value) -> Result<String, String> {
     let mod_label = modifiers.join("+");
 
     use enigo::{Direction, Enigo, Keyboard, Settings};
-    let mut enigo =
-        Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
 
     for modifier in &modifiers {
         let mk = parse_key(modifier)?;
@@ -328,8 +318,7 @@ pub fn click_mouse(args: &Value) -> Result<String, String> {
     let label = button_str.clone();
 
     use enigo::{Button, Coordinate, Direction, Enigo, Mouse, Settings};
-    let mut enigo =
-        Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
 
     let button = match button_str.as_str() {
         "right" => Button::Right,
@@ -352,8 +341,7 @@ pub fn click_mouse(args: &Value) -> Result<String, String> {
 
 /// Return a JSON array of all open desktop windows with their geometry and IDs.
 pub fn list_windows(_args: &Value) -> Result<String, String> {
-    let windows =
-        xcap::Window::all().map_err(|e| format!("Window enumeration failed: {e}"))?;
+    let windows = xcap::Window::all().map_err(|e| format!("Window enumeration failed: {e}"))?;
 
     let items: Vec<Value> = windows
         .into_iter()
@@ -392,8 +380,7 @@ pub fn os_take_screenshot(args: &Value) -> Result<String, String> {
 
     let (rgba_img, label): (image::RgbaImage, String) = if let Some(wid) = window_id {
         // Window capture.
-        let windows =
-            xcap::Window::all().map_err(|e| format!("Window enumeration failed: {e}"))?;
+        let windows = xcap::Window::all().map_err(|e| format!("Window enumeration failed: {e}"))?;
         let window = windows
             .into_iter()
             .nth(wid)
@@ -464,16 +451,12 @@ pub fn mouse_macro(args: &Value) -> Result<String, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| "Missing required parameter: actions (array)".to_string())?;
 
-    let mut enigo =
-        Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("Enigo init: {e:?}"))?;
 
     let mut log: Vec<String> = Vec::with_capacity(actions.len());
 
     for (i, act) in actions.iter().enumerate() {
-        let kind = act
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let kind = act.get("type").and_then(Value::as_str).unwrap_or("");
 
         match kind {
             "move" => {
@@ -488,9 +471,9 @@ pub fn mouse_macro(args: &Value) -> Result<String, String> {
                 let x = act.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
                 let y = act.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
                 let btn = match act.get("button").and_then(Value::as_str).unwrap_or("left") {
-                    "right"  => Button::Right,
+                    "right" => Button::Right,
                     "middle" => Button::Middle,
-                    _        => Button::Left,
+                    _ => Button::Left,
                 };
                 enigo
                     .move_mouse(x, y, Coordinate::Abs)
@@ -501,8 +484,8 @@ pub fn mouse_macro(args: &Value) -> Result<String, String> {
                 log.push(format!("click ({x},{y})"));
             }
             "scroll" => {
-                let x  = act.get("x") .and_then(Value::as_i64).unwrap_or(0) as i32;
-                let y  = act.get("y") .and_then(Value::as_i64).unwrap_or(0) as i32;
+                let x = act.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y = act.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
                 let dx = act.get("dx").and_then(Value::as_i64).unwrap_or(0) as i32;
                 let dy = act.get("dy").and_then(Value::as_i64).unwrap_or(-3) as i32;
                 enigo
@@ -526,7 +509,10 @@ pub fn mouse_macro(args: &Value) -> Result<String, String> {
                 enigo
                     .text(text)
                     .map_err(|e| format!("step {i} type: {e:?}"))?;
-                log.push(format!("type {:?}", text.chars().take(20).collect::<String>()));
+                log.push(format!(
+                    "type {:?}",
+                    text.chars().take(20).collect::<String>()
+                ));
             }
             "press" => {
                 let key_str = act
@@ -568,7 +554,11 @@ pub fn mouse_macro(args: &Value) -> Result<String, String> {
         }
     }
 
-    Ok(format!("Macro executed {} steps: {}", log.len(), log.join(" → ")))
+    Ok(format!(
+        "Macro executed {} steps: {}",
+        log.len(),
+        log.join(" → ")
+    ))
 }
 
 // ── parse_key (shared helper) ────────────────────────────────────────────────
@@ -614,7 +604,7 @@ fn parse_key(name: &str) -> Result<enigo::Key, String> {
         other => {
             return Err(format!(
                 "Unknown key name: '{other}'. Check the tool schema for valid values."
-            ))
+            ));
         }
     };
     Ok(k)

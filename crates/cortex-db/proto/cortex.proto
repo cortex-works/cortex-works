@@ -88,6 +88,99 @@ service CortexStorage {
 
     // Semantic nearest-neighbour search over stored memories.
     rpc SemanticSearch (SearchRequest) returns (SearchResponse);
+
+    // Create a project work project.
+    rpc CreateWorkProject (CreateWorkProjectRequest) returns (WorkProjectResponse);
+
+    // Get one project work project.
+    rpc GetWorkProject (GetWorkProjectRequest) returns (WorkProjectResponse);
+
+    // List project work projects.
+    rpc ListWorkProjects (ListWorkProjectsRequest) returns (ListWorkProjectsResponse);
+
+    // Update one project work project.
+    rpc UpdateWorkProject (UpdateWorkProjectRequest) returns (WorkProjectResponse);
+
+    // Soft-delete one project work project.
+    rpc DeleteWorkProject (DeleteWorkProjectRequest) returns (DeleteWorkProjectResponse);
+
+    // Create one project work task.
+    rpc CreateWorkTask (CreateWorkTaskRequest) returns (WorkTaskResponse);
+
+    // Get one project work task.
+    rpc GetWorkTask (GetWorkTaskRequest) returns (WorkTaskResponse);
+
+    // List project work tasks.
+    rpc ListWorkTasks (ListWorkTasksRequest) returns (ListWorkTasksResponse);
+
+    // Update one project work task.
+    rpc UpdateWorkTask (UpdateWorkTaskRequest) returns (WorkTaskResponse);
+
+    // Move one project work task across board columns.
+    rpc MoveWorkTask (MoveWorkTaskRequest) returns (WorkTaskResponse);
+
+    // Soft-delete one project work task.
+    rpc DeleteWorkTask (DeleteWorkTaskRequest) returns (DeleteWorkTaskResponse);
+
+    // Create one project work doc.
+    rpc CreateWorkDoc (CreateWorkDocRequest) returns (WorkDocResponse);
+
+    // Get one project work doc.
+    rpc GetWorkDoc (GetWorkDocRequest) returns (WorkDocResponse);
+
+    // List project work docs.
+    rpc ListWorkDocs (ListWorkDocsRequest) returns (ListWorkDocsResponse);
+
+    // Update one project work doc.
+    rpc UpdateWorkDoc (UpdateWorkDocRequest) returns (WorkDocResponse);
+
+    // Soft-delete one project work doc.
+    rpc DeleteWorkDoc (DeleteWorkDocRequest) returns (DeleteWorkDocResponse);
+
+    // Create one project work comment.
+    rpc CreateWorkComment (CreateWorkCommentRequest) returns (WorkCommentResponse);
+
+    // List project work comments.
+    rpc ListWorkComments (ListWorkCommentsRequest) returns (ListWorkCommentsResponse);
+
+    // Create one project work link.
+    rpc CreateWorkLink (CreateWorkLinkRequest) returns (WorkLinkResponse);
+
+    // Get one project work link.
+    rpc GetWorkLink (GetWorkLinkRequest) returns (WorkLinkResponse);
+
+    // List project work links.
+    rpc ListWorkLinks (ListWorkLinksRequest) returns (ListWorkLinksResponse);
+
+    // Update one project work link.
+    rpc UpdateWorkLink (UpdateWorkLinkRequest) returns (WorkLinkResponse);
+
+    // Soft-delete one project work link.
+    rpc DeleteWorkLink (DeleteWorkLinkRequest) returns (DeleteWorkLinkResponse);
+
+    // Create one project work attachment metadata record.
+    rpc CreateWorkAttachment (CreateWorkAttachmentRequest) returns (WorkAttachmentResponse);
+
+    // Get one project work attachment metadata record.
+    rpc GetWorkAttachment (GetWorkAttachmentRequest) returns (WorkAttachmentResponse);
+
+    // List project work attachment metadata records.
+    rpc ListWorkAttachments (ListWorkAttachmentsRequest) returns (ListWorkAttachmentsResponse);
+
+    // Update one project work attachment metadata record.
+    rpc UpdateWorkAttachment (UpdateWorkAttachmentRequest) returns (WorkAttachmentResponse);
+
+    // Soft-delete one project work attachment metadata record.
+    rpc DeleteWorkAttachment (DeleteWorkAttachmentRequest) returns (DeleteWorkAttachmentResponse);
+
+    // Append one work event.
+    rpc AppendWorkEvent (AppendWorkEventRequest) returns (WorkEventResponse);
+
+    // List work events.
+    rpc ListWorkEvents (ListWorkEventsRequest) returns (ListWorkEventsResponse);
+
+    // Search tasks and docs.
+    rpc SearchWork (SearchWorkRequest) returns (SearchWorkResponse);
 }
 
 // ── EmbedText ──────────────────────────────────────────────────────────────
@@ -385,4 +478,351 @@ message SearchByTagRequest {
 message ListAllRequest {
     // Reserved for future pagination — pass 0 to return all entries.
     uint32 limit = 1;
+}
+
+// ── Work ───────────────────────────────────────────────────────────────────
+
+message WorkProjectRecord {
+    string id = 1;
+    string key = 2;
+    string data_json = 3;
+}
+
+message WorkTaskRecord {
+    string id = 1;
+    string project_id = 2;
+    string task_key = 3;
+    string data_json = 4;
+}
+
+message WorkDocRecord {
+    string id = 1;
+    string project_id = 2;
+    string data_json = 3;
+}
+
+message WorkCommentRecord {
+    string id = 1;
+    string project_id = 2;
+    string entity_type = 3;
+    string entity_id = 4;
+    string data_json = 5;
+}
+
+message WorkLinkRecord {
+    string id = 1;
+    string project_id = 2;
+    string source_type = 3;
+    string source_id = 4;
+    string target_type = 5;
+    string target_id = 6;
+    string data_json = 7;
+}
+
+message WorkAttachmentRecord {
+    string id = 1;
+    string project_id = 2;
+    string entity_type = 3;
+    string entity_id = 4;
+    string data_json = 5;
+}
+
+message WorkEventRecord {
+    string id = 1;
+    string project_id = 2;
+    string entity_type = 3;
+    string entity_id = 4;
+    string action = 5;
+    string data_json = 6;
+}
+
+message WorkSearchHit {
+    string entity_type = 1;
+    string entity_id = 2;
+    string title = 3;
+    string snippet = 4;
+    string project_id = 5;
+    float score = 6;
+    float distance = 7;
+    bool has_score = 8;
+    bool has_distance = 9;
+}
+
+message CreateWorkProjectRequest {
+    string data_json = 1;
+}
+
+message GetWorkProjectRequest {
+    string id = 1;
+}
+
+message ListWorkProjectsRequest {
+    string status = 1;
+    string q = 2;
+    uint32 limit = 3;
+    uint32 offset = 4;
+}
+
+message UpdateWorkProjectRequest {
+    string id = 1;
+    string data_json = 2;
+}
+
+message DeleteWorkProjectRequest {
+    string id = 1;
+}
+
+message WorkProjectResponse {
+    bool found = 1;
+    WorkProjectRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkProjectsResponse {
+    repeated WorkProjectRecord items = 1;
+}
+
+message DeleteWorkProjectResponse {
+    bool deleted = 1;
+    string message = 2;
+}
+
+message CreateWorkTaskRequest {
+    string project_id = 1;
+    string data_json = 2;
+}
+
+message GetWorkTaskRequest {
+    string id = 1;
+}
+
+message ListWorkTasksRequest {
+    string project_id = 1;
+    string status = 2;
+    string priority = 3;
+    string q = 4;
+    uint32 limit = 5;
+    uint32 offset = 6;
+}
+
+message UpdateWorkTaskRequest {
+    string id = 1;
+    string data_json = 2;
+}
+
+message MoveWorkTaskRequest {
+    string id = 1;
+    string status = 2;
+    int64 sort_order = 3;
+    bool has_sort_order = 4;
+}
+
+message DeleteWorkTaskRequest {
+    string id = 1;
+}
+
+message WorkTaskResponse {
+    bool found = 1;
+    WorkTaskRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkTasksResponse {
+    repeated WorkTaskRecord items = 1;
+}
+
+message DeleteWorkTaskResponse {
+    bool deleted = 1;
+    string message = 2;
+}
+
+message CreateWorkDocRequest {
+    string project_id = 1;
+    string data_json = 2;
+}
+
+message GetWorkDocRequest {
+    string id = 1;
+}
+
+message ListWorkDocsRequest {
+    string project_id = 1;
+    string status = 2;
+    string q = 3;
+    uint32 limit = 4;
+    uint32 offset = 5;
+}
+
+message UpdateWorkDocRequest {
+    string id = 1;
+    string data_json = 2;
+}
+
+message DeleteWorkDocRequest {
+    string id = 1;
+}
+
+message WorkDocResponse {
+    bool found = 1;
+    WorkDocRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkDocsResponse {
+    repeated WorkDocRecord items = 1;
+}
+
+message DeleteWorkDocResponse {
+    bool deleted = 1;
+    string message = 2;
+}
+
+message CreateWorkCommentRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    string data_json = 4;
+}
+
+message ListWorkCommentsRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    uint32 limit = 4;
+    uint32 offset = 5;
+}
+
+message WorkCommentResponse {
+    bool found = 1;
+    WorkCommentRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkCommentsResponse {
+    repeated WorkCommentRecord items = 1;
+}
+
+message CreateWorkLinkRequest {
+    string project_id = 1;
+    string source_type = 2;
+    string source_id = 3;
+    string target_type = 4;
+    string target_id = 5;
+    string data_json = 6;
+}
+
+message GetWorkLinkRequest {
+    string id = 1;
+}
+
+message ListWorkLinksRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    uint32 limit = 4;
+    uint32 offset = 5;
+}
+
+message UpdateWorkLinkRequest {
+    string id = 1;
+    string data_json = 2;
+}
+
+message DeleteWorkLinkRequest {
+    string id = 1;
+}
+
+message WorkLinkResponse {
+    bool found = 1;
+    WorkLinkRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkLinksResponse {
+    repeated WorkLinkRecord items = 1;
+}
+
+message DeleteWorkLinkResponse {
+    bool deleted = 1;
+    string message = 2;
+}
+
+message CreateWorkAttachmentRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    string data_json = 4;
+}
+
+message GetWorkAttachmentRequest {
+    string id = 1;
+}
+
+message ListWorkAttachmentsRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    uint32 limit = 4;
+    uint32 offset = 5;
+}
+
+message UpdateWorkAttachmentRequest {
+    string id = 1;
+    string data_json = 2;
+}
+
+message DeleteWorkAttachmentRequest {
+    string id = 1;
+}
+
+message WorkAttachmentResponse {
+    bool found = 1;
+    WorkAttachmentRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkAttachmentsResponse {
+    repeated WorkAttachmentRecord items = 1;
+}
+
+message DeleteWorkAttachmentResponse {
+    bool deleted = 1;
+    string message = 2;
+}
+
+message AppendWorkEventRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    string action = 4;
+    string data_json = 5;
+}
+
+message ListWorkEventsRequest {
+    string project_id = 1;
+    string entity_type = 2;
+    string entity_id = 3;
+    uint32 limit = 4;
+    uint32 offset = 5;
+}
+
+message WorkEventResponse {
+    bool found = 1;
+    WorkEventRecord item = 2;
+    string message = 3;
+}
+
+message ListWorkEventsResponse {
+    repeated WorkEventRecord items = 1;
+}
+
+message SearchWorkRequest {
+    string query = 1;
+    string project_id = 2;
+    uint32 limit = 3;
+    uint32 offset = 4;
+}
+
+message SearchWorkResponse {
+    repeated WorkSearchHit hits = 1;
 }

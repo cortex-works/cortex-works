@@ -91,8 +91,12 @@ struct PendingEvent {
 
 fn state_path() -> PathBuf {
     crate::config::prefer_primary_or_legacy_path(
-        crate::config::cortexast_dir().join("state").join("windsurf_state.json"),
-        crate::config::legacy_cortexast_dir().join("state").join("windsurf_state.json"),
+        crate::config::cortexast_dir()
+            .join("state")
+            .join("windsurf_state.json"),
+        crate::config::legacy_cortexast_dir()
+            .join("state")
+            .join("windsurf_state.json"),
     )
 }
 
@@ -558,7 +562,9 @@ impl WindsurfWatcher {
             // Fall through — caller already logged the error; daemon continues for other adapters.
             return;
         }
-        tracing::info!("[windsurf] Active — OS events only (kqueue/inotify). Zero CPU between writes.");
+        tracing::info!(
+            "[windsurf] Active — OS events only (kqueue/inotify). Zero CPU between writes."
+        );
 
         loop {
             // Check shutdown before blocking on the channel.

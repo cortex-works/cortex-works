@@ -8,7 +8,7 @@
 //! Supported languages: `rust`, `typescript`, `dart`, `python`.
 //! Model types:         `struct`, `class`, `interface`.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -113,11 +113,11 @@ fn run_bulk_scaffold(file_path: &str, language: &str, models: &[Value]) -> Resul
 fn skip_if_duplicate(existing: &str, name: &str, language: &str) -> Result<()> {
     // Lightweight heuristic: look for the definition keyword immediately before the name.
     let pattern: String = match language {
-        "rust"       => format!("struct {name}"),
+        "rust" => format!("struct {name}"),
         "typescript" => format!("interface {name}"),
-        "dart"       => format!("class {name}"),
-        "python"     => format!("class {name}"),
-        _            => format!("{name}"),
+        "dart" => format!("class {name}"),
+        "python" => format!("class {name}"),
+        _ => format!("{name}"),
     };
     if existing.contains(&pattern) {
         bail!(
@@ -142,13 +142,18 @@ fn validate_language(lang: &str) -> Result<()> {
 
 // ── Per-language code generators ──────────────────────────────────────────────
 
-fn generate_model(language: &str, model_type: &str, name: &str, fields: &[Value]) -> Result<String> {
+fn generate_model(
+    language: &str,
+    model_type: &str,
+    name: &str,
+    fields: &[Value],
+) -> Result<String> {
     match language {
-        "rust"       => gen_rust(model_type, name, fields),
+        "rust" => gen_rust(model_type, name, fields),
         "typescript" => gen_typescript(model_type, name, fields),
-        "dart"       => gen_dart(model_type, name, fields),
-        "python"     => gen_python(model_type, name, fields),
-        _            => unreachable!("validated above"),
+        "dart" => gen_dart(model_type, name, fields),
+        "python" => gen_python(model_type, name, fields),
+        _ => unreachable!("validated above"),
     }
 }
 
@@ -159,7 +164,9 @@ fn gen_rust(model_type: &str, name: &str, fields: &[Value]) -> Result<String> {
     let _ = model_type; // intentionally ignored; Rust has no class/interface keyword.
 
     let mut lines = Vec::new();
-    lines.push(format!("#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]"));
+    lines.push(format!(
+        "#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]"
+    ));
     lines.push(format!("pub struct {name} {{"));
 
     for field in fields {
@@ -179,16 +186,16 @@ fn gen_rust(model_type: &str, name: &str, fields: &[Value]) -> Result<String> {
 
 fn map_to_rust_type(t: &str) -> String {
     match t.to_lowercase().trim() {
-        "string" | "str"       => "String".to_string(),
+        "string" | "str" => "String".to_string(),
         "int" | "integer" | "i64" | "i32" => "i64".to_string(),
         "float" | "f64" | "f32" | "number" => "f64".to_string(),
-        "bool" | "boolean"     => "bool".to_string(),
-        "datetime" | "date"    => "String".to_string(), // serde-parseable ISO string
-        other                  => {
+        "bool" | "boolean" => "bool".to_string(),
+        "datetime" | "date" => "String".to_string(), // serde-parseable ISO string
+        other => {
             // Capitalise first letter for custom types; wrap Vec/Option as-is.
             let mut c = other.chars();
             match c.next() {
-                None    => String::new(),
+                None => String::new(),
                 Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
             }
         }
@@ -200,7 +207,7 @@ fn map_to_rust_type(t: &str) -> String {
 fn gen_typescript(model_type: &str, name: &str, fields: &[Value]) -> Result<String> {
     // Prefer `interface` for pure data shapes; `class` for runtime objects.
     let keyword = match model_type {
-        "class"     => "class",
+        "class" => "class",
         "struct" | "interface" | _ => "interface",
     };
 
@@ -231,7 +238,7 @@ fn map_to_ts_type(t: &str) -> String {
         other => {
             let mut c = other.chars();
             match c.next() {
-                None    => String::new(),
+                None => String::new(),
                 Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
             }
         }
@@ -271,14 +278,14 @@ fn gen_dart(model_type: &str, name: &str, fields: &[Value]) -> Result<String> {
 
     // fromJson factory
     lines.push(String::new());
-    lines.push(format!("  factory {name}.fromJson(Map<String, dynamic> json) {{"));
+    lines.push(format!(
+        "  factory {name}.fromJson(Map<String, dynamic> json) {{"
+    ));
     lines.push(format!("    return {name}("));
     for field in fields {
         let (fname, ftype, _) = extract_field(field)?;
         let dart_type = map_to_dart_type(&ftype);
-        lines.push(format!(
-            "      {fname}: json['{fname}'] as {dart_type},",
-        ));
+        lines.push(format!("      {fname}: json['{fname}'] as {dart_type},",));
     }
     lines.push("    );".to_string());
     lines.push("  }".to_string());
@@ -300,13 +307,13 @@ fn gen_dart(model_type: &str, name: &str, fields: &[Value]) -> Result<String> {
 fn map_to_dart_type(t: &str) -> String {
     match t.to_lowercase().trim() {
         "string" | "str" | "text" | "datetime" | "date" => "String".to_string(),
-        "int" | "integer" | "i64" | "i32"               => "int".to_string(),
-        "float" | "f64" | "f32" | "number"              => "double".to_string(),
-        "bool" | "boolean"                               => "bool".to_string(),
+        "int" | "integer" | "i64" | "i32" => "int".to_string(),
+        "float" | "f64" | "f32" | "number" => "double".to_string(),
+        "bool" | "boolean" => "bool".to_string(),
         other => {
             let mut c = other.chars();
             match c.next() {
-                None    => String::new(),
+                None => String::new(),
                 Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
             }
         }
@@ -344,15 +351,15 @@ fn gen_python(model_type: &str, name: &str, fields: &[Value]) -> Result<String> 
 
 fn map_to_python_type(t: &str) -> String {
     match t.to_lowercase().trim() {
-        "string" | "str" | "text"                       => "str".to_string(),
-        "int" | "integer" | "i64" | "i32"               => "int".to_string(),
-        "float" | "f64" | "f32" | "number"              => "float".to_string(),
-        "bool" | "boolean"                               => "bool".to_string(),
-        "datetime" | "date"                              => "str".to_string(),
+        "string" | "str" | "text" => "str".to_string(),
+        "int" | "integer" | "i64" | "i32" => "int".to_string(),
+        "float" | "f64" | "f32" | "number" => "float".to_string(),
+        "bool" | "boolean" => "bool".to_string(),
+        "datetime" | "date" => "str".to_string(),
         other => {
             let mut c = other.chars();
             match c.next() {
-                None    => String::new(),
+                None => String::new(),
                 Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
             }
         }

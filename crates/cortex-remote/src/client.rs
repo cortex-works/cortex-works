@@ -18,21 +18,20 @@
 //! Messages are plain JSON-RPC 2.0 text frames — same schema as the HTTP
 //! `/message` endpoint in passive mode.  No envelope wrapper is applied.
 
-use std::process::Command;
 use std::net::UdpSocket;
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
-use sysinfo::System;
 #[cfg(target_os = "windows")]
 use std::ffi::OsStr;
+use sysinfo::System;
 #[cfg(target_os = "windows")]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
 use tokio_tungstenite::tungstenite::{
-    Error as WsError,
-    Message,
+    Error as WsError, Message,
     client::IntoClientRequest,
     http::{HeaderName, HeaderValue, header::AUTHORIZATION},
 };
@@ -130,12 +129,11 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
         let hdrs = req.headers_mut();
 
         if !token.is_empty() {
-            let v = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|e| {
-                    SessionFailure::other(format!(
-                        "auth token contains characters not valid in an HTTP header: {e}"
-                    ))
-                })?;
+            let v = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| {
+                SessionFailure::other(format!(
+                    "auth token contains characters not valid in an HTTP header: {e}"
+                ))
+            })?;
             hdrs.insert(AUTHORIZATION, v);
         }
 
@@ -145,7 +143,9 @@ async fn connect_once(url: &str, token: &str) -> Result<(), SessionFailure> {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| whoami::fallible::hostname().unwrap_or_else(|_| "unknown".to_string()));
+            .unwrap_or_else(|| {
+                whoami::fallible::hostname().unwrap_or_else(|_| "unknown".to_string())
+            });
         if let Ok(v) = HeaderValue::from_str(&hostname) {
             hdrs.insert(HeaderName::from_static("x-node-hostname"), v);
         }
@@ -370,7 +370,9 @@ fn telemetry_notification(system: &mut System, include_static: bool) -> serde_js
         (Some(used), Some(total)) if total > 0 => Some(used as f32 / total as f32),
         _ => None,
     };
-    let low_priority = cpu_usage_percent.map(|value| value >= 85.0).unwrap_or(false)
+    let low_priority = cpu_usage_percent
+        .map(|value| value >= 85.0)
+        .unwrap_or(false)
         || vram_pressure.map(|value| value >= 0.9).unwrap_or(false);
 
     serde_json::json!({
@@ -444,7 +446,11 @@ fn get_service_status(system: &mut System) -> &'static str {
             if out.status.success() {
                 // "PID" present => running
                 let text = String::from_utf8_lossy(&out.stdout);
-                return if text.contains("\"PID\"") { "active" } else { "inactive" };
+                return if text.contains("\"PID\"") {
+                    "active"
+                } else {
+                    "inactive"
+                };
             }
         }
         return "unknown";
@@ -532,7 +538,8 @@ async fn request_fleet_config(
         "method": "fleet/get_config",
         "params": {}
     });
-    let request_text = serde_json::to_string(&request).context("serialize fleet/get_config request")?;
+    let request_text =
+        serde_json::to_string(&request).context("serialize fleet/get_config request")?;
     ws_stream
         .send(Message::Text(request_text.into()))
         .await
@@ -544,8 +551,9 @@ async fn request_fleet_config(
         };
         match msg_result.context("WS receive error while awaiting fleet config")? {
             Message::Text(text) => {
-                let payload: serde_json::Value = serde_json::from_str(text.as_ref())
-                    .with_context(|| "failed to parse JSON-RPC frame while awaiting fleet config")?;
+                let payload: serde_json::Value = serde_json::from_str(text.as_ref()).with_context(
+                    || "failed to parse JSON-RPC frame while awaiting fleet config",
+                )?;
 
                 let response_id = payload.get("id");
                 let matches_request = response_id
@@ -557,12 +565,11 @@ async fn request_fleet_config(
                     if let Some(error) = payload.get("error") {
                         anyhow::bail!("fleet/get_config failed: {error}");
                     }
-                    let result = payload
-                        .get("result")
-                        .cloned()
-                        .ok_or_else(|| anyhow::anyhow!("fleet/get_config response missing result"))?;
-                    let config: FleetConfigPayload = serde_json::from_value(result)
-                        .context("decode fleet config payload")?;
+                    let result = payload.get("result").cloned().ok_or_else(|| {
+                        anyhow::anyhow!("fleet/get_config response missing result")
+                    })?;
+                    let config: FleetConfigPayload =
+                        serde_json::from_value(result).context("decode fleet config payload")?;
                     crate::fleet_config::cache(config)?;
                     tracing::info!("central fleet config synchronized");
                     return Ok(());
@@ -591,8 +598,14 @@ async fn request_fleet_config(
             Message::Close(frame) => {
                 anyhow::bail!(
                     "WS server closed connection before fleet config sync: code={} reason={}",
-                    frame.as_ref().map(|value| u16::from(value.code)).unwrap_or(0),
-                    frame.as_ref().map(|value| value.reason.as_ref()).unwrap_or("")
+                    frame
+                        .as_ref()
+                        .map(|value| u16::from(value.code))
+                        .unwrap_or(0),
+                    frame
+                        .as_ref()
+                        .map(|value| value.reason.as_ref())
+                        .unwrap_or("")
                 );
             }
             _ => {}
@@ -625,57 +638,55 @@ pub async fn run(url: &str) -> anyhow::Result<()> {
                     "WS session closed cleanly; will reconnect"
                 );
             }
-            Err(failure) => {
-                match failure.kind {
-                    FailureKind::AuthRejected => {
-                        auth_reject_count = auth_reject_count.saturating_add(1);
-                        orphan_count = 0;
-                        tracing::warn!(
+            Err(failure) => match failure.kind {
+                FailureKind::AuthRejected => {
+                    auth_reject_count = auth_reject_count.saturating_add(1);
+                    orphan_count = 0;
+                    tracing::warn!(
+                        url,
+                        attempt = auth_reject_count,
+                        max_attempts = AUTH_REJECT_MAX_ATTEMPTS,
+                        error = %failure.message,
+                        "WS auth rejected by hub"
+                    );
+                    if auth_reject_count >= AUTH_REJECT_MAX_ATTEMPTS {
+                        tracing::error!(
                             url,
-                            attempt = auth_reject_count,
-                            max_attempts = AUTH_REJECT_MAX_ATTEMPTS,
-                            error = %failure.message,
-                            "WS auth rejected by hub"
+                            "Fatal: Fleet Hub rejected connection. Invalid secret."
                         );
-                        if auth_reject_count >= AUTH_REJECT_MAX_ATTEMPTS {
-                            tracing::error!(
-                                url,
-                                "Fatal: Fleet Hub rejected connection. Invalid secret."
-                            );
-                            std::process::exit(1);
-                        }
-                    }
-                    FailureKind::HubUnreachable => {
-                        orphan_count = orphan_count.saturating_add(1);
-                        auth_reject_count = 0;
-                        tracing::warn!(
-                            url,
-                            attempt = orphan_count,
-                            max_attempts = ORPHAN_MAX_ATTEMPTS,
-                            error = %failure.message,
-                            delay_secs = RECONNECT_DELAY.as_secs(),
-                            "Hub unreachable; will retry"
-                        );
-                        if orphan_count >= ORPHAN_MAX_ATTEMPTS {
-                            tracing::info!(
-                                url,
-                                "Hub unreachable for too long. Assuming orphan state. Shutting down."
-                            );
-                            std::process::exit(0);
-                        }
-                    }
-                    FailureKind::Other => {
-                        auth_reject_count = 0;
-                        orphan_count = 0;
-                        tracing::warn!(
-                            url,
-                            error = %failure.message,
-                            delay_secs = RECONNECT_DELAY.as_secs(),
-                            "WS connection failed; will reconnect"
-                        );
+                        std::process::exit(1);
                     }
                 }
-            }
+                FailureKind::HubUnreachable => {
+                    orphan_count = orphan_count.saturating_add(1);
+                    auth_reject_count = 0;
+                    tracing::warn!(
+                        url,
+                        attempt = orphan_count,
+                        max_attempts = ORPHAN_MAX_ATTEMPTS,
+                        error = %failure.message,
+                        delay_secs = RECONNECT_DELAY.as_secs(),
+                        "Hub unreachable; will retry"
+                    );
+                    if orphan_count >= ORPHAN_MAX_ATTEMPTS {
+                        tracing::info!(
+                            url,
+                            "Hub unreachable for too long. Assuming orphan state. Shutting down."
+                        );
+                        std::process::exit(0);
+                    }
+                }
+                FailureKind::Other => {
+                    auth_reject_count = 0;
+                    orphan_count = 0;
+                    tracing::warn!(
+                        url,
+                        error = %failure.message,
+                        delay_secs = RECONNECT_DELAY.as_secs(),
+                        "WS connection failed; will reconnect"
+                    );
+                }
+            },
         }
 
         tokio::time::sleep(RECONNECT_DELAY).await;
@@ -688,11 +699,19 @@ fn start_mdns_advertisement(connect_url: &str) -> Option<ServiceDaemon> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| whoami::fallible::hostname().unwrap_or_else(|_| "cortex-remote".to_string()));
+        .unwrap_or_else(|| {
+            whoami::fallible::hostname().unwrap_or_else(|_| "cortex-remote".to_string())
+        });
     let instance_name = hostname.clone();
     let host_label = hostname
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect::<String>();
     let host_name = format!("{host_label}.local.");
     let username = whoami::username();

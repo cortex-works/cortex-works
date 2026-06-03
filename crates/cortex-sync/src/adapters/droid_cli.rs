@@ -43,8 +43,12 @@ struct PendingEvent {
 
 fn state_path() -> PathBuf {
     crate::config::prefer_primary_or_legacy_path(
-        crate::config::cortexast_dir().join("state").join("droid_state.json"),
-        crate::config::legacy_cortexast_dir().join("state").join("droid_state.json"),
+        crate::config::cortexast_dir()
+            .join("state")
+            .join("droid_state.json"),
+        crate::config::legacy_cortexast_dir()
+            .join("state")
+            .join("droid_state.json"),
     )
 }
 
@@ -92,7 +96,9 @@ impl DroidWatcher {
         if !self.storage_root.exists() {
             return;
         }
-        tracing::info!("[droid_cli] Active — OS events only (kqueue/inotify). Zero CPU between writes.");
+        tracing::info!(
+            "[droid_cli] Active — OS events only (kqueue/inotify). Zero CPU between writes."
+        );
 
         let (notify_tx, notify_rx) = std::sync::mpsc::channel();
         let mut watcher = match RecommendedWatcher::new(

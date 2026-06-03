@@ -284,9 +284,7 @@ async fn llm_synthesize_report_openai(
     let base_url = dr_cfg
         .resolve_base_url()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let model = dr_cfg
-        .resolve_model()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let model = dr_cfg.resolve_model().map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let max_sources = dr_cfg.resolve_max_sources();
     let max_chars_per_source = dr_cfg.resolve_max_chars_per_source();
@@ -676,21 +674,24 @@ pub async fn deep_research(
             .await;
     }
 
-    let (synthesized_report, synthesis_method) =
-        match llm_synthesize_report_openai(&state, &query, &all_findings).await {
-            Ok(Some(report)) => (Some(report), Some("openai_chat_completions".to_string())),
-            Ok(None) => {
-                (
-                    synthesize_technical_report(&query, &all_findings),
-                    Some("heuristic_v1".to_string()),
-                )
-            }
-            Err(e) => {
-                return Err(anyhow::anyhow!(
-                    "deep research synthesis failed; validate central inference settings in cortex-scout.json: {e}"
-                ));
-            }
-        };
+    let (synthesized_report, synthesis_method) = match llm_synthesize_report_openai(
+        &state,
+        &query,
+        &all_findings,
+    )
+    .await
+    {
+        Ok(Some(report)) => (Some(report), Some("openai_chat_completions".to_string())),
+        Ok(None) => (
+            synthesize_technical_report(&query, &all_findings),
+            Some("heuristic_v1".to_string()),
+        ),
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "deep research synthesis failed; validate central inference settings in cortex-scout.json: {e}"
+            ));
+        }
+    };
 
     // When LLM synthesis succeeds, clear key_findings to avoid sending redundant
     // token-heavy raw content back to the caller alongside the synthesized report.

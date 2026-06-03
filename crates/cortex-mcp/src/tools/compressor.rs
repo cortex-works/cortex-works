@@ -20,13 +20,8 @@ use serde_json::Value;
 const DEFAULT_COMPRESSOR_SYSTEM_PROMPT: &str = "Compress the user request into dense technical shorthand with sections [FILE]/[ACT]/[LOGIC]/[CONTEXT]. Keep it concise and actionable.";
 
 fn fallback_compress(user_prompt: &str) -> String {
-    let normalized = user_prompt
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "[FILE]/unknown [ACT]/summarize [LOGIC]/offline-fallback [CONTEXT]/{normalized}"
-    )
+    let normalized = user_prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("[FILE]/unknown [ACT]/summarize [LOGIC]/offline-fallback [CONTEXT]/{normalized}")
 }
 
 // ─── Public entry point ───────────────────────────────────────────────────────
