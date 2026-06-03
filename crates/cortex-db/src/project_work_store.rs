@@ -50,6 +50,10 @@ pub struct WorkActor {
     pub kind: String,
     pub id: String,
     pub source_surface: String,
+    pub display_name: String,
+    pub source_ide: String,
+    pub machine_name: String,
+    pub os_user: String,
 }
 
 impl Default for WorkActor {
@@ -58,6 +62,10 @@ impl Default for WorkActor {
             kind: "studio_user".to_string(),
             id: "local".to_string(),
             source_surface: "studio".to_string(),
+            display_name: String::new(),
+            source_ide: String::new(),
+            machine_name: String::new(),
+            os_user: String::new(),
         }
     }
 }
@@ -70,6 +78,11 @@ pub struct WorkProject {
     pub key: String,
     pub description: String,
     pub status: String,
+    pub codebase_path: String,
+    pub overview_doc_id: String,
+    pub source: String,
+    pub last_activity_at: String,
+    pub settings: Value,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: String,
@@ -91,6 +104,17 @@ pub struct WorkTask {
     pub assignee_agent_id: String,
     pub acceptance_criteria: Vec<String>,
     pub sort_order: i64,
+    pub parent_id: String,
+    pub sprint_id: String,
+    pub task_type: String,
+    pub source_surface: String,
+    pub codebase_path: String,
+    pub estimate_points: i64,
+    pub progress: i64,
+    pub due_at: String,
+    pub closed_at: String,
+    pub refs: Vec<String>,
+    pub reporter_agent_id: String,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: String,
@@ -109,6 +133,11 @@ pub struct WorkDoc {
     pub version: i64,
     pub status: String,
     pub labels: Vec<String>,
+    pub parent_id: String,
+    pub doc_type: String,
+    pub path: String,
+    pub created_by: String,
+    pub updated_by: String,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: String,
@@ -139,7 +168,10 @@ pub struct WorkLink {
     pub source_id: String,
     pub target_type: String,
     pub target_id: String,
+    pub target_uri: String,
     pub relation: String,
+    pub confidence: f32,
+    pub created_by: String,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: String,
@@ -153,10 +185,16 @@ pub struct WorkAttachment {
     pub project_id: String,
     pub entity_type: String,
     pub entity_id: String,
+    #[serde(alias = "file_name")]
     pub name: String,
+    #[serde(alias = "mime_type")]
     pub content_type: String,
     pub storage_uri: String,
+    #[serde(alias = "file_size")]
     pub size_bytes: i64,
+    pub content_hash: String,
+    pub summary: String,
+    pub created_by: String,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: String,
@@ -173,6 +211,10 @@ pub struct WorkEvent {
     pub action: String,
     pub actor: WorkActor,
     pub summary: String,
+    pub source_surface: String,
+    pub before_json: String,
+    pub after_json: String,
+    pub memory_entry_id: String,
     pub created_at: String,
     pub data: Value,
 }
@@ -1242,6 +1284,11 @@ fn normalize_project_for_create(mut item: WorkProject) -> Result<WorkProject> {
     });
     item.description = item.description.trim().to_string();
     item.status = normalize_project_status(&item.status);
+    item.codebase_path = item.codebase_path.trim().to_string();
+    item.overview_doc_id = item.overview_doc_id.trim().to_string();
+    item.source = item.source.trim().to_string();
+    item.last_activity_at = item.last_activity_at.trim().to_string();
+    item.settings = normalize_data(item.settings);
     item.created_at = default_time(item.created_at, &now);
     item.updated_at = now.clone();
     if item.status == WORK_PROJECT_STATUS_ARCHIVED && item.archived_at.is_empty() {
@@ -1267,6 +1314,23 @@ fn normalize_project_for_update(
     });
     item.description = item.description.trim().to_string();
     item.status = normalize_project_status(&item.status);
+    item.codebase_path = if item.codebase_path.trim().is_empty() {
+        existing.codebase_path.clone()
+    } else {
+        item.codebase_path.trim().to_string()
+    };
+    item.overview_doc_id = if item.overview_doc_id.trim().is_empty() {
+        existing.overview_doc_id.clone()
+    } else {
+        item.overview_doc_id.trim().to_string()
+    };
+    item.source = if item.source.trim().is_empty() {
+        existing.source.clone()
+    } else {
+        item.source.trim().to_string()
+    };
+    item.last_activity_at = item.last_activity_at.trim().to_string();
+    item.settings = normalize_data(item.settings);
     item.created_at = default_time(item.created_at, &existing.created_at);
     item.updated_at = now_iso();
     item.archived_at = if item.status == WORK_PROJECT_STATUS_ARCHIVED {
@@ -1309,6 +1373,15 @@ async fn normalize_task_for_create(db: &LanceDb, mut item: WorkTask) -> Result<W
     } else {
         next_sort_order_async(db, &item.project_id, &item.status).await?
     };
+    item.parent_id = item.parent_id.trim().to_string();
+    item.sprint_id = item.sprint_id.trim().to_string();
+    item.task_type = item.task_type.trim().to_string();
+    item.source_surface = item.source_surface.trim().to_string();
+    item.codebase_path = item.codebase_path.trim().to_string();
+    item.due_at = item.due_at.trim().to_string();
+    item.closed_at = item.closed_at.trim().to_string();
+    item.refs = normalize_string_list(item.refs);
+    item.reporter_agent_id = item.reporter_agent_id.trim().to_string();
     item.created_at = default_time(item.created_at, &now);
     item.updated_at = now;
     item.data = normalize_data(item.data);
@@ -1338,6 +1411,47 @@ fn normalize_task_for_update(mut item: WorkTask, existing: &WorkTask) -> Result<
     } else {
         existing.sort_order
     };
+    item.parent_id = if item.parent_id.trim().is_empty() {
+        existing.parent_id.clone()
+    } else {
+        item.parent_id.trim().to_string()
+    };
+    item.sprint_id = if item.sprint_id.trim().is_empty() {
+        existing.sprint_id.clone()
+    } else {
+        item.sprint_id.trim().to_string()
+    };
+    item.task_type = if item.task_type.trim().is_empty() {
+        existing.task_type.clone()
+    } else {
+        item.task_type.trim().to_string()
+    };
+    item.source_surface = if item.source_surface.trim().is_empty() {
+        existing.source_surface.clone()
+    } else {
+        item.source_surface.trim().to_string()
+    };
+    item.codebase_path = if item.codebase_path.trim().is_empty() {
+        existing.codebase_path.clone()
+    } else {
+        item.codebase_path.trim().to_string()
+    };
+    item.due_at = if item.due_at.trim().is_empty() {
+        existing.due_at.clone()
+    } else {
+        item.due_at.trim().to_string()
+    };
+    item.closed_at = item.closed_at.trim().to_string();
+    item.refs = if item.refs.is_empty() {
+        existing.refs.clone()
+    } else {
+        normalize_string_list(item.refs)
+    };
+    item.reporter_agent_id = if item.reporter_agent_id.trim().is_empty() {
+        existing.reporter_agent_id.clone()
+    } else {
+        item.reporter_agent_id.trim().to_string()
+    };
     item.created_at = default_time(item.created_at, &existing.created_at);
     item.updated_at = now_iso();
     item.archived_at = item.archived_at.trim().to_string();
@@ -1366,6 +1480,11 @@ fn normalize_doc_for_create(mut item: WorkDoc) -> Result<WorkDoc> {
     item.version = if item.version <= 0 { 1 } else { item.version };
     item.status = normalize_doc_status(&item.status);
     item.labels = normalize_string_list(item.labels);
+    item.parent_id = item.parent_id.trim().to_string();
+    item.doc_type = item.doc_type.trim().to_string();
+    item.path = item.path.trim().to_string();
+    item.created_by = item.created_by.trim().to_string();
+    item.updated_by = item.updated_by.trim().to_string();
     item.created_at = default_time(item.created_at, &now);
     item.updated_at = now;
     item.data = normalize_data(item.data);
@@ -1388,6 +1507,27 @@ fn normalize_doc_for_update(mut item: WorkDoc, existing: &WorkDoc) -> Result<Wor
     item.version = existing.version + 1;
     item.status = normalize_doc_status(&item.status);
     item.labels = normalize_string_list(item.labels);
+    item.parent_id = if item.parent_id.trim().is_empty() {
+        existing.parent_id.clone()
+    } else {
+        item.parent_id.trim().to_string()
+    };
+    item.doc_type = if item.doc_type.trim().is_empty() {
+        existing.doc_type.clone()
+    } else {
+        item.doc_type.trim().to_string()
+    };
+    item.path = if item.path.trim().is_empty() {
+        existing.path.clone()
+    } else {
+        item.path.trim().to_string()
+    };
+    item.created_by = if item.created_by.trim().is_empty() {
+        existing.created_by.clone()
+    } else {
+        item.created_by.trim().to_string()
+    };
+    item.updated_by = item.updated_by.trim().to_string();
     item.created_at = default_time(item.created_at, &existing.created_at);
     item.updated_at = now_iso();
     item.archived_at = item.archived_at.trim().to_string();
@@ -1429,6 +1569,7 @@ fn normalize_link_for_create(mut item: WorkLink) -> Result<WorkLink> {
     item.source_id = item.source_id.trim().to_string();
     item.target_type = item.target_type.trim().to_string();
     item.target_id = item.target_id.trim().to_string();
+    item.target_uri = item.target_uri.trim().to_string();
     item.relation = if item.relation.trim().is_empty() {
         "references".to_string()
     } else {
@@ -1440,9 +1581,12 @@ fn normalize_link_for_create(mut item: WorkLink) -> Result<WorkLink> {
     if item.source_type.is_empty() || item.source_id.is_empty() {
         bail!("link source is required");
     }
-    if item.target_type.is_empty() || item.target_id.is_empty() {
-        bail!("link target is required");
+    let has_target_entity = !item.target_type.is_empty() && !item.target_id.is_empty();
+    let has_target_uri = !item.target_uri.is_empty();
+    if !has_target_entity && !has_target_uri {
+        bail!("link target is required (target_type+target_id or target_uri)");
     }
+    item.created_by = item.created_by.trim().to_string();
     item.created_at = default_time(item.created_at, &now);
     item.updated_at = default_time(item.updated_at, &item.created_at);
     item.data = normalize_data(item.data);
@@ -1456,16 +1600,24 @@ fn normalize_link_for_update(mut item: WorkLink, existing: &WorkLink) -> Result<
     item.source_id = item.source_id.trim().to_string();
     item.target_type = item.target_type.trim().to_string();
     item.target_id = item.target_id.trim().to_string();
+    item.target_uri = item.target_uri.trim().to_string();
     if item.source_type.is_empty() || item.source_id.is_empty() {
         bail!("link source is required");
     }
-    if item.target_type.is_empty() || item.target_id.is_empty() {
-        bail!("link target is required");
+    let has_target_entity = !item.target_type.is_empty() && !item.target_id.is_empty();
+    let has_target_uri = !item.target_uri.is_empty();
+    if !has_target_entity && !has_target_uri {
+        bail!("link target is required (target_type+target_id or target_uri)");
     }
     item.relation = if item.relation.trim().is_empty() {
         existing.relation.clone()
     } else {
         item.relation.trim().to_string()
+    };
+    item.created_by = if item.created_by.trim().is_empty() {
+        existing.created_by.clone()
+    } else {
+        item.created_by.trim().to_string()
     };
     item.created_at = default_time(item.created_at, &existing.created_at);
     item.updated_at = now_iso();
@@ -1483,6 +1635,9 @@ fn normalize_attachment_for_create(mut item: WorkAttachment) -> Result<WorkAttac
     item.name = item.name.trim().to_string();
     item.content_type = item.content_type.trim().to_string();
     item.storage_uri = item.storage_uri.trim().to_string();
+    item.content_hash = item.content_hash.trim().to_string();
+    item.summary = item.summary.trim().to_string();
+    item.created_by = item.created_by.trim().to_string();
     if item.project_id.is_empty() {
         bail!("project_id is required");
     }
@@ -1512,6 +1667,13 @@ fn normalize_attachment_for_update(
     }
     item.content_type = item.content_type.trim().to_string();
     item.storage_uri = item.storage_uri.trim().to_string();
+    item.content_hash = item.content_hash.trim().to_string();
+    item.summary = item.summary.trim().to_string();
+    item.created_by = if item.created_by.trim().is_empty() {
+        existing.created_by.clone()
+    } else {
+        item.created_by.trim().to_string()
+    };
     item.created_at = default_time(item.created_at, &existing.created_at);
     item.updated_at = now_iso();
     item.deleted_at = item.deleted_at.trim().to_string();
@@ -1527,6 +1689,8 @@ fn normalize_event_for_create(mut item: WorkEvent) -> Result<WorkEvent> {
     item.entity_id = item.entity_id.trim().to_string();
     item.action = item.action.trim().to_string();
     item.summary = item.summary.trim().to_string();
+    item.source_surface = item.source_surface.trim().to_string();
+    item.memory_entry_id = item.memory_entry_id.trim().to_string();
     if item.project_id.is_empty() {
         bail!("project_id is required");
     }

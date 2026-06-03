@@ -202,11 +202,7 @@ export function moveTask(
 ): Promise<WorkEnvelope<WorkTask>> {
   return request(`/tasks/${encodeURIComponent(id)}/move`, {
     method: "POST",
-    body: JSON.stringify({
-      status,
-      sort_order: sortOrder,
-      actor: actor ?? DEFAULT_ACTOR,
-    }),
+    body: bodyFor({ status, sort_order: sortOrder }, actor),
   });
 }
 
@@ -279,6 +275,42 @@ export function createComment(
   });
 }
 
+export function listTaskComments(
+  taskId: string,
+  query?: WorkRelationQuery,
+): Promise<WorkEnvelope<WorkComment[]>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/comments${withRelation(query)}`);
+}
+
+export function createTaskComment(
+  taskId: string,
+  item: Partial<WorkComment>,
+  actor?: WorkActor,
+): Promise<WorkEnvelope<WorkComment>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/comments`, {
+    method: "POST",
+    body: bodyFor(item, actor),
+  });
+}
+
+export function listDocComments(
+  docId: string,
+  query?: WorkRelationQuery,
+): Promise<WorkEnvelope<WorkComment[]>> {
+  return request(`/docs/${encodeURIComponent(docId)}/comments${withRelation(query)}`);
+}
+
+export function createDocComment(
+  docId: string,
+  item: Partial<WorkComment>,
+  actor?: WorkActor,
+): Promise<WorkEnvelope<WorkComment>> {
+  return request(`/docs/${encodeURIComponent(docId)}/comments`, {
+    method: "POST",
+    body: bodyFor(item, actor),
+  });
+}
+
 // ─── Links ───────────────────────────────────────────────────────────────────
 
 export function listProjectLinks(
@@ -294,6 +326,24 @@ export function createLink(
   actor?: WorkActor,
 ): Promise<WorkEnvelope<WorkLink>> {
   return request(`/projects/${encodeURIComponent(projectId)}/links`, {
+    method: "POST",
+    body: bodyFor(item, actor),
+  });
+}
+
+export function listTaskLinks(
+  taskId: string,
+  query?: WorkRelationQuery,
+): Promise<WorkEnvelope<WorkLink[]>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/links${withRelation(query)}`);
+}
+
+export function createTaskLink(
+  taskId: string,
+  item: Partial<WorkLink>,
+  actor?: WorkActor,
+): Promise<WorkEnvelope<WorkLink>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/links`, {
     method: "POST",
     body: bodyFor(item, actor),
   });
@@ -321,6 +371,24 @@ export function createAttachment(
   actor?: WorkActor,
 ): Promise<WorkEnvelope<WorkAttachment>> {
   return request(`/projects/${encodeURIComponent(projectId)}/attachments`, {
+    method: "POST",
+    body: bodyFor(item, actor),
+  });
+}
+
+export function listTaskAttachments(
+  taskId: string,
+  query?: WorkRelationQuery,
+): Promise<WorkEnvelope<WorkAttachment[]>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/attachments${withRelation(query)}`);
+}
+
+export function createTaskAttachment(
+  taskId: string,
+  item: Partial<WorkAttachment>,
+  actor?: WorkActor,
+): Promise<WorkEnvelope<WorkAttachment>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/attachments`, {
     method: "POST",
     body: bodyFor(item, actor),
   });
@@ -354,6 +422,34 @@ export function appendActivity(
   return request(`/projects/${encodeURIComponent(projectId)}/activity`, {
     method: "POST",
     body: bodyFor(item, actor),
+  });
+}
+
+// ─── Overview ────────────────────────────────────────────────────────────────
+
+export function updateProjectOverview(
+  projectId: string,
+  body: string,
+  title?: string,
+  path?: string,
+  actor?: WorkActor,
+): Promise<WorkEnvelope<WorkProject>> {
+  return request(`/projects/${encodeURIComponent(projectId)}/overview`, {
+    method: "PUT",
+    body: bodyFor({ body, title, path }, actor),
+  });
+}
+
+// ─── Memory Link ─────────────────────────────────────────────────────────────
+
+export function linkRecentMemory(
+  taskId: string,
+  limit = 5,
+  actor?: WorkActor,
+): Promise<WorkEnvelope<WorkLink[]>> {
+  return request(`/tasks/${encodeURIComponent(taskId)}/link-recent-memory`, {
+    method: "POST",
+    body: bodyFor({ limit }, actor),
   });
 }
 

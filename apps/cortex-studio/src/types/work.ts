@@ -39,6 +39,10 @@ export interface WorkActor {
   kind: string;
   id: string;
   source_surface: string;
+  display_name?: string;
+  source_ide?: string;
+  machine_name?: string;
+  os_user?: string;
 }
 
 export const DEFAULT_WORK_ACTOR: WorkActor = {
@@ -53,6 +57,11 @@ export interface WorkProject {
   key: string;
   description: string;
   status: WorkProjectStatus | string;
+  codebase_path?: string;
+  overview_doc_id?: string;
+  source?: string;
+  last_activity_at?: string;
+  settings?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
   archived_at?: string | null;
@@ -72,6 +81,17 @@ export interface WorkTask {
   assignee_agent_id: string;
   acceptance_criteria: string[];
   sort_order?: number | null;
+  parent_id?: string;
+  sprint_id?: string;
+  task_type?: string;
+  source_surface?: string;
+  codebase_path?: string;
+  estimate_points?: number;
+  progress?: number;
+  due_at?: string;
+  closed_at?: string;
+  refs?: string[];
+  reporter_agent_id?: string;
   created_at: string;
   updated_at: string;
   archived_at?: string | null;
@@ -88,6 +108,11 @@ export interface WorkDoc {
   version: number;
   status: WorkDocStatus | string;
   labels: string[];
+  parent_id?: string;
+  doc_type?: string;
+  path?: string;
+  created_by?: string;
+  updated_by?: string;
   created_at: string;
   updated_at: string;
   archived_at?: string | null;
@@ -114,7 +139,10 @@ export interface WorkLink {
   source_id: string;
   target_type: WorkEntityType | string;
   target_id: string;
+  target_uri?: string;
   relation: string;
+  confidence?: number;
+  created_by?: string;
   created_at: string;
   updated_at: string;
   deleted_at?: string | null;
@@ -130,6 +158,9 @@ export interface WorkAttachment {
   content_type: string;
   storage_uri: string;
   size_bytes?: number | null;
+  content_hash?: string;
+  summary?: string;
+  created_by?: string;
   created_at: string;
   updated_at: string;
   deleted_at?: string | null;
@@ -144,6 +175,10 @@ export interface WorkEvent {
   action: string;
   actor?: WorkActor | null;
   summary: string;
+  source_surface?: string;
+  before_json?: string;
+  after_json?: string;
+  memory_entry_id?: string;
   created_at: string;
   data?: Record<string, unknown>;
 }
@@ -199,6 +234,7 @@ export interface WorkEnvelope<T> {
   ok: boolean;
   item?: T;
   items?: T;
+  total?: number;
   deleted?: boolean;
   message?: string;
   error?: string;

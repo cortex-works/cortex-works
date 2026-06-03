@@ -19,6 +19,7 @@ import {
   searchWork,
   updateDoc,
   updateProject,
+  updateProjectOverview,
   updateTask,
 } from "../../lib/workApi";
 import {
@@ -316,6 +317,11 @@ export default function WorkPage() {
   const [docDirty, setDocDirty] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
 
+  const [overviewBody, setOverviewBody] = useState("");
+  const [overviewSaving, setOverviewSaving] = useState(false);
+  const [overviewDirty, setOverviewDirty] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+
   const [searchResults, setSearchResults] = useState<WorkSearchResult[] | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -415,9 +421,26 @@ export default function WorkPage() {
     }
   }, [docs, editingDoc, docDirty]);
 
+  // ─── Sync overview body from overview doc ────────────────────────────────
+  useEffect(() => {
+    if (overviewDirty) return;
+    const project = projects.find((p) => p.id === selectedProjectId);
+    const overviewDocId = project?.overview_doc_id;
+    if (overviewDocId) {
+      const overviewDoc = docs.find((d) => d.id === overviewDocId);
+      setOverviewBody(overviewDoc?.body ?? "");
+    } else {
+      setOverviewBody("");
+    }
+  }, [docs, projects, selectedProjectId, overviewDirty]);
+
   // ─── Listen to cortex-sync SSE events for live refresh ────────────────────
   const refreshData = useCallback(() => {
     setDataReloadKey((key) => key + 1);
+  }, []);
+
+  const refreshProjects = useCallback(() => {
+    setProjectReloadKey((key) => key + 1);
   }, []);
 
   useEffect(() => {
@@ -426,15 +449,31 @@ export default function WorkPage() {
       const type = custom.detail?.type;
       if (!type || !type.startsWith("work_")) return;
       const projectId = custom.detail?.project_id;
-      if (projectId && projectId !== selectedProjectIdRef.current) {
-        // Project list likely changed → reload project list as well
-        setProjectReloadKey((key) => key + 1);
+
+      // project-level events always refresh project list
+      if (type === "work_project_updated") {
+        refreshProjects();
+        refreshData();
+        return;
       }
-      refreshData();
+
+      if (!projectId) {
+        // no project_id → just refresh current data
+        refreshData();
+        return;
+      }
+
+      if (projectId === selectedProjectIdRef.current) {
+        // event belongs to the currently selected project → refresh data
+        refreshData();
+      } else {
+        // event belongs to a different project → refresh project list only
+        refreshProjects();
+      }
     }
     window.addEventListener("cortex-sync-event", onSyncEvent as EventListener);
     return () => window.removeEventListener("cortex-sync-event", onSyncEvent as EventListener);
-  }, [refreshData]);
+  }, [refreshData, refreshProjects]);
 
   const selectedProjectIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -628,6 +667,21 @@ export default function WorkPage() {
       refreshData();
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSaveOverview() {
+    if (!selectedProjectId || !selectedProject) return;
+    setOverviewSaving(true);
+    setOverviewError(null);
+    try {
+      await updateProjectOverview(selectedProjectId, overviewBody);
+      setOverviewDirty(false);
+      refreshData();
+    } catch (err) {
+      setOverviewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOverviewSaving(false);
     }
   }
 
@@ -888,6 +942,13 @@ export default function WorkPage() {
             onSelectDoc={handleSelectDoc}
             onCreateActivity={handleAppendActivity}
             loading={dataLoading}
+            overviewBody={overviewBody}
+            overviewDirty={overviewDirty}
+            overviewSaving={overviewSaving}
+            overviewError={overviewError}
+            onOverviewBodyChange={setOverviewBody}
+            onOverviewDirty={() => setOverviewDirty(true)}
+            onSaveOverview={handleSaveOverview}
           />
         )}
 
@@ -958,6 +1019,13 @@ interface OverviewTabProps {
   recentDocs: WorkDoc[];
   recentActivity: WorkEvent[];
   loading: boolean;
+  overviewBody: string;
+  overviewDirty: boolean;
+  overviewSaving: boolean;
+  overviewError: string | null;
+  onOverviewBodyChange: (body: string) => void;
+  onOverviewDirty: () => void;
+  onSaveOverview: () => Promise<void>;
   onOpenTask: (task: WorkTask) => void;
   onSelectDoc: (doc: WorkDoc) => void;
   onCreateActivity: (item: Partial<WorkEvent>) => Promise<void>;
@@ -970,6 +1038,13 @@ function OverviewTab({
   recentDocs,
   recentActivity,
   loading,
+  overviewBody,
+  overviewDirty,
+  overviewSaving,
+  overviewError,
+  onOverviewBodyChange,
+  onOverviewDirty,
+  onSaveOverview,
   onOpenTask,
   onSelectDoc,
   onCreateActivity,
@@ -995,6 +1070,43 @@ function OverviewTab({
                 {project.description?.trim() ||
                   "No description yet. Add one to give your team context for this project."}
               </p>
+            </div>
+          )}
+
+          {/* Overview doc editor */}
+          {projectId && (
+            <div className="rounded-xl border border-border bg-surface-1 flex flex-col">
+              <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
+                <h3 className="text-[12px] font-semibold uppercase tracking-widest text-zinc-500">
+                  Project overview
+                </h3>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10.5px] text-zinc-500">
+                    {overviewDirty ? "Unsaved changes" : "Saved"}
+                  </span>
+                  <button
+                    onClick={onSaveOverview}
+                    disabled={overviewSaving || !overviewDirty}
+                    className="text-[11px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-2 py-0.5 rounded-md transition-colors disabled:opacity-50"
+                  >
+                    {overviewSaving ? "Saving…" : "Save"}
+                  </button>
+                </div>
+              </div>
+              {overviewError && (
+                <div className="mx-4 mt-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-300">
+                  {overviewError}
+                </div>
+              )}
+              <textarea
+                value={overviewBody}
+                onChange={(e) => {
+                  onOverviewBodyChange(e.target.value);
+                  onOverviewDirty();
+                }}
+                className="flex-1 min-h-[200px] bg-transparent px-4 py-3 text-[13px] text-zinc-200 leading-relaxed font-mono focus:outline-none resize-y"
+                placeholder="Write a project overview in markdown…"
+              />
             </div>
           )}
 

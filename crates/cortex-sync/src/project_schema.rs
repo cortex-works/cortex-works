@@ -61,6 +61,9 @@ pub struct WorkProjectCreatePayload {
     pub name: String,
     pub key: String,
     pub description: String,
+    pub codebase_path: String,
+    pub source: String,
+    pub settings: Value,
     pub data: Value,
 }
 
@@ -71,6 +74,10 @@ pub struct WorkProjectUpdatePayload {
     pub key: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
+    pub codebase_path: Option<String>,
+    pub overview_doc_id: Option<String>,
+    pub source: Option<String>,
+    pub settings: Option<Value>,
     pub data: Option<Value>,
 }
 
@@ -86,6 +93,15 @@ pub struct WorkTaskCreatePayload {
     pub assignee_agent_id: String,
     pub acceptance_criteria: Vec<String>,
     pub sort_order: Option<i64>,
+    pub parent_id: String,
+    pub sprint_id: String,
+    pub task_type: String,
+    pub source_surface: String,
+    pub codebase_path: String,
+    pub estimate_points: i64,
+    pub due_at: String,
+    pub refs: Vec<String>,
+    pub reporter_agent_id: String,
     pub data: Value,
 }
 
@@ -101,6 +117,17 @@ pub struct WorkTaskUpdatePayload {
     pub assignee_agent_id: Option<String>,
     pub acceptance_criteria: Option<Vec<String>>,
     pub sort_order: Option<i64>,
+    pub parent_id: Option<String>,
+    pub sprint_id: Option<String>,
+    pub task_type: Option<String>,
+    pub source_surface: Option<String>,
+    pub codebase_path: Option<String>,
+    pub estimate_points: Option<i64>,
+    pub progress: Option<i64>,
+    pub due_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub refs: Option<Vec<String>>,
+    pub reporter_agent_id: Option<String>,
     pub data: Option<Value>,
 }
 
@@ -119,6 +146,10 @@ pub struct WorkDocCreatePayload {
     pub body: String,
     pub status: String,
     pub labels: Vec<String>,
+    pub parent_id: String,
+    pub doc_type: String,
+    pub path: String,
+    pub created_by: String,
     pub data: Value,
 }
 
@@ -130,6 +161,11 @@ pub struct WorkDocUpdatePayload {
     pub body: Option<String>,
     pub status: Option<String>,
     pub labels: Option<Vec<String>>,
+    pub parent_id: Option<String>,
+    pub doc_type: Option<String>,
+    pub path: Option<String>,
+    pub created_by: Option<String>,
+    pub updated_by: Option<String>,
     pub data: Option<Value>,
 }
 
@@ -149,7 +185,10 @@ pub struct WorkLinkCreatePayload {
     pub source_id: String,
     pub target_type: String,
     pub target_id: String,
+    pub target_uri: String,
     pub relation: String,
+    pub confidence: f32,
+    pub created_by: String,
     pub data: Value,
 }
 
@@ -160,7 +199,10 @@ pub struct WorkLinkUpdatePayload {
     pub source_id: Option<String>,
     pub target_type: Option<String>,
     pub target_id: Option<String>,
+    pub target_uri: Option<String>,
     pub relation: Option<String>,
+    pub confidence: Option<f32>,
+    pub created_by: Option<String>,
     pub data: Option<Value>,
 }
 
@@ -170,9 +212,15 @@ pub struct WorkAttachmentCreatePayload {
     pub entity_type: String,
     pub entity_id: String,
     pub name: String,
+    #[serde(alias = "file_name")]
     pub content_type: String,
+    #[serde(alias = "mime_type")]
     pub storage_uri: String,
+    #[serde(alias = "file_size")]
     pub size_bytes: i64,
+    pub content_hash: String,
+    pub summary: String,
+    pub created_by: String,
     pub data: Value,
 }
 
@@ -182,9 +230,15 @@ pub struct WorkAttachmentUpdatePayload {
     pub entity_type: Option<String>,
     pub entity_id: Option<String>,
     pub name: Option<String>,
+    #[serde(alias = "file_name")]
     pub content_type: Option<String>,
+    #[serde(alias = "mime_type")]
     pub storage_uri: Option<String>,
+    #[serde(alias = "file_size")]
     pub size_bytes: Option<i64>,
+    pub content_hash: Option<String>,
+    pub summary: Option<String>,
+    pub created_by: Option<String>,
     pub data: Option<Value>,
 }
 
@@ -195,6 +249,10 @@ pub struct WorkEventCreatePayload {
     pub entity_id: String,
     pub action: String,
     pub summary: String,
+    pub source_surface: String,
+    pub before_json: String,
+    pub after_json: String,
+    pub memory_entry_id: String,
     pub data: Value,
 }
 
@@ -254,4 +312,28 @@ pub fn validate_relation_filter(
     } else {
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(default)]
+pub struct WorkListResponse<T: Serialize + Default> {
+    pub ok: bool,
+    pub items: T,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct WorkOverviewUpdatePayload {
+    pub body: String,
+    pub title: Option<String>,
+    pub path: Option<String>,
+    pub actor: Option<WorkActor>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct WorkMemoryLinkPayload {
+    pub limit: Option<usize>,
+    pub actor: Option<WorkActor>,
 }

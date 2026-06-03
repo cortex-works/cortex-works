@@ -21,11 +21,11 @@ use crate::{
         WorkAttachmentCreatePayload, WorkAttachmentUpdatePayload, WorkComment,
         WorkCommentCreatePayload, WorkDoc, WorkDocCreatePayload, WorkDocUpdatePayload, WorkEvent,
         WorkEventCreatePayload, WorkLink, WorkLinkCreatePayload, WorkLinkUpdatePayload,
-        WorkListQuery, WorkMutation, WorkOverview, WorkOverviewStats, WorkProject,
-        WorkProjectCreatePayload, WorkProjectUpdatePayload, WorkRelationQuery, WorkSearchQuery,
-        WorkSearchResult, WorkTask, WorkTaskCreatePayload, WorkTaskMovePayload,
-        WorkTaskUpdatePayload, clamp_limit, empty_to_none, merge_data, normalize_offset,
-        validate_relation_filter,
+        WorkListQuery, WorkMemoryLinkPayload, WorkMutation, WorkOverview, WorkOverviewStats,
+        WorkOverviewUpdatePayload, WorkProject, WorkProjectCreatePayload, WorkProjectUpdatePayload,
+        WorkRelationQuery, WorkSearchQuery, WorkSearchResult, WorkTask, WorkTaskCreatePayload,
+        WorkTaskMovePayload, WorkTaskUpdatePayload, clamp_limit, empty_to_none, merge_data,
+        normalize_offset, validate_relation_filter,
     },
     storage_client::{client as storage_client, proto::*},
 };
@@ -41,7 +41,10 @@ pub fn router() -> Router<AppState> {
                 .patch(update_project)
                 .delete(delete_project),
         )
-        .route("/projects/{project_id}/overview", get(get_project_overview))
+        .route(
+            "/projects/{project_id}/overview",
+            get(get_project_overview).put(update_project_overview),
+        )
         .route(
             "/projects/{project_id}/tasks",
             get(list_project_tasks).post(create_project_task),
@@ -52,12 +55,32 @@ pub fn router() -> Router<AppState> {
         )
         .route("/tasks/{task_id}/move", post(move_task))
         .route(
+            "/tasks/{task_id}/comments",
+            get(list_task_comments).post(create_task_comment),
+        )
+        .route(
+            "/tasks/{task_id}/links",
+            get(list_task_links).post(create_task_link),
+        )
+        .route(
+            "/tasks/{task_id}/attachments",
+            get(list_task_attachments).post(create_task_attachment),
+        )
+        .route(
+            "/tasks/{task_id}/link-recent-memory",
+            post(link_recent_memory),
+        )
+        .route(
             "/projects/{project_id}/docs",
             get(list_project_docs).post(create_project_doc),
         )
         .route(
             "/docs/{doc_id}",
             get(get_doc).patch(update_doc).delete(delete_doc),
+        )
+        .route(
+            "/docs/{doc_id}/comments",
+            get(list_doc_comments).post(create_doc_comment),
         )
         .route(
             "/projects/{project_id}/comments",
@@ -142,6 +165,9 @@ async fn create_project(
         name: payload.item.name,
         key: payload.item.key,
         description: payload.item.description,
+        codebase_path: payload.item.codebase_path,
+        source: payload.item.source,
+        settings: payload.item.settings,
         data: payload.item.data,
         ..WorkProject::default()
     })
@@ -192,6 +218,18 @@ async fn update_project(
     }
     if let Some(status) = payload.item.status {
         project.status = status;
+    }
+    if let Some(codebase_path) = payload.item.codebase_path {
+        project.codebase_path = codebase_path;
+    }
+    if let Some(overview_doc_id) = payload.item.overview_doc_id {
+        project.overview_doc_id = overview_doc_id;
+    }
+    if let Some(source) = payload.item.source {
+        project.source = source;
+    }
+    if let Some(settings) = payload.item.settings {
+        project.settings = settings;
     }
     project.data = merge_data(project.data, payload.item.data);
 
@@ -312,6 +350,7 @@ async fn create_project_task(
     Json(mut payload): Json<WorkMutation<WorkTaskCreatePayload>>,
 ) -> ApiResult<Json<Value>> {
     let actor = payload.actor.take().unwrap_or_default();
+    let _project = fetch_project_required(&project_id).await?;
     let mut task = WorkTask {
         project_id: project_id.clone(),
         task_key: payload.item.task_key.unwrap_or_default(),
@@ -323,6 +362,15 @@ async fn create_project_task(
         assignee_agent_id: payload.item.assignee_agent_id,
         acceptance_criteria: payload.item.acceptance_criteria,
         sort_order: payload.item.sort_order.unwrap_or_default(),
+        parent_id: payload.item.parent_id,
+        sprint_id: payload.item.sprint_id,
+        task_type: payload.item.task_type,
+        source_surface: payload.item.source_surface,
+        codebase_path: payload.item.codebase_path,
+        estimate_points: payload.item.estimate_points,
+        due_at: payload.item.due_at,
+        refs: payload.item.refs,
+        reporter_agent_id: payload.item.reporter_agent_id,
         data: payload.item.data,
         ..WorkTask::default()
     };
@@ -394,6 +442,39 @@ async fn update_task(
     }
     if let Some(sort_order) = payload.item.sort_order {
         task.sort_order = sort_order;
+    }
+    if let Some(parent_id) = payload.item.parent_id {
+        task.parent_id = parent_id;
+    }
+    if let Some(sprint_id) = payload.item.sprint_id {
+        task.sprint_id = sprint_id;
+    }
+    if let Some(task_type) = payload.item.task_type {
+        task.task_type = task_type;
+    }
+    if let Some(source_surface) = payload.item.source_surface {
+        task.source_surface = source_surface;
+    }
+    if let Some(codebase_path) = payload.item.codebase_path {
+        task.codebase_path = codebase_path;
+    }
+    if let Some(estimate_points) = payload.item.estimate_points {
+        task.estimate_points = estimate_points;
+    }
+    if let Some(progress) = payload.item.progress {
+        task.progress = progress;
+    }
+    if let Some(due_at) = payload.item.due_at {
+        task.due_at = due_at;
+    }
+    if let Some(closed_at) = payload.item.closed_at {
+        task.closed_at = closed_at;
+    }
+    if let Some(refs) = payload.item.refs {
+        task.refs = refs;
+    }
+    if let Some(reporter_agent_id) = payload.item.reporter_agent_id {
+        task.reporter_agent_id = reporter_agent_id;
     }
     task.data = merge_data(task.data, payload.item.data);
 
@@ -505,6 +586,7 @@ async fn create_project_doc(
     Json(mut payload): Json<WorkMutation<WorkDocCreatePayload>>,
 ) -> ApiResult<Json<Value>> {
     let actor = payload.actor.take().unwrap_or_default();
+    let _project = fetch_project_required(&project_id).await?;
     let doc = create_doc_rpc(WorkDoc {
         project_id: project_id.clone(),
         title: payload.item.title,
@@ -512,6 +594,10 @@ async fn create_project_doc(
         body: payload.item.body,
         status: payload.item.status,
         labels: payload.item.labels,
+        parent_id: payload.item.parent_id,
+        doc_type: payload.item.doc_type,
+        path: payload.item.path,
+        created_by: payload.item.created_by,
         data: payload.item.data,
         ..WorkDoc::default()
     })
@@ -566,6 +652,21 @@ async fn update_doc(
     }
     if let Some(labels) = payload.item.labels {
         doc.labels = labels;
+    }
+    if let Some(parent_id) = payload.item.parent_id {
+        doc.parent_id = parent_id;
+    }
+    if let Some(doc_type) = payload.item.doc_type {
+        doc.doc_type = doc_type;
+    }
+    if let Some(path) = payload.item.path {
+        doc.path = path;
+    }
+    if let Some(created_by) = payload.item.created_by {
+        doc.created_by = created_by;
+    }
+    if let Some(updated_by) = payload.item.updated_by {
+        doc.updated_by = updated_by;
     }
     doc.data = merge_data(doc.data, payload.item.data);
 
@@ -696,7 +797,10 @@ async fn create_project_link(
         source_id: payload.item.source_id,
         target_type: payload.item.target_type,
         target_id: payload.item.target_id,
+        target_uri: payload.item.target_uri,
         relation: payload.item.relation,
+        confidence: payload.item.confidence,
+        created_by: payload.item.created_by,
         data: payload.item.data,
         ..WorkLink::default()
     })
@@ -755,8 +859,17 @@ async fn update_link(
     if let Some(target_id) = payload.item.target_id {
         link.target_id = target_id;
     }
+    if let Some(target_uri) = payload.item.target_uri {
+        link.target_uri = target_uri;
+    }
     if let Some(relation) = payload.item.relation {
         link.relation = relation;
+    }
+    if let Some(confidence) = payload.item.confidence {
+        link.confidence = confidence;
+    }
+    if let Some(created_by) = payload.item.created_by {
+        link.created_by = created_by;
     }
     link.data = merge_data(link.data, payload.item.data);
 
@@ -850,6 +963,9 @@ async fn create_project_attachment(
         content_type: payload.item.content_type,
         storage_uri: payload.item.storage_uri,
         size_bytes: payload.item.size_bytes,
+        content_hash: payload.item.content_hash,
+        summary: payload.item.summary,
+        created_by: payload.item.created_by,
         data: payload.item.data,
         ..WorkAttachment::default()
     })
@@ -909,6 +1025,15 @@ async fn update_attachment(
     }
     if let Some(size_bytes) = payload.item.size_bytes {
         attachment.size_bytes = size_bytes;
+    }
+    if let Some(content_hash) = payload.item.content_hash {
+        attachment.content_hash = content_hash;
+    }
+    if let Some(summary) = payload.item.summary {
+        attachment.summary = summary;
+    }
+    if let Some(created_by) = payload.item.created_by {
+        attachment.created_by = created_by;
     }
     attachment.data = merge_data(attachment.data, payload.item.data);
 
@@ -1018,6 +1143,430 @@ async fn search_work(Query(query): Query<WorkSearchQuery>) -> ApiResult<Json<Val
     )
     .await?;
     Ok(ok_items(items))
+}
+
+async fn update_project_overview(
+    Path(project_id): Path<String>,
+    Json(mut payload): Json<WorkMutation<WorkOverviewUpdatePayload>>,
+) -> ApiResult<Json<Value>> {
+    let actor = payload.actor.take().unwrap_or_default();
+    let mut project = fetch_project_required(&project_id).await?;
+
+    let title = payload.item.title.unwrap_or_else(|| "Overview".to_string());
+    let title = if title.trim().is_empty() {
+        "Overview".to_string()
+    } else {
+        title.trim().to_string()
+    };
+    let path = payload
+        .item
+        .path
+        .unwrap_or_else(|| "/Overview.md".to_string());
+    let path = if path.trim().is_empty() {
+        "/Overview.md".to_string()
+    } else {
+        path.trim().to_string()
+    };
+
+    if !project.overview_doc_id.is_empty() {
+        if let Some(mut doc) = fetch_doc(&project.overview_doc_id).await? {
+            doc.body = payload.item.body;
+            doc.title = title;
+            doc.path = path;
+            let doc = update_doc_rpc(doc).await?;
+            project.updated_at = now_iso();
+            project = update_project_rpc(project).await?;
+            append_activity_event(
+                &project.id,
+                "doc",
+                &doc.id,
+                "updated",
+                actor,
+                format!("Updated overview doc {}", doc_heading(&doc)),
+                json!({ "item": doc }),
+            )
+            .await?;
+            events::publish(SyncEvent::WorkDocUpdated {
+                action: "updated".to_string(),
+                id: doc.id.clone(),
+                project_id: project.id.clone(),
+            });
+            return Ok(ok_item(project));
+        }
+    }
+
+    let doc = create_doc_rpc(WorkDoc {
+        project_id: project.id.clone(),
+        title: title.clone(),
+        body: payload.item.body,
+        doc_type: "overview".to_string(),
+        path: path.clone(),
+        ..WorkDoc::default()
+    })
+    .await?;
+
+    project.overview_doc_id = doc.id.clone();
+    project.updated_at = now_iso();
+    project = update_project_rpc(project).await?;
+
+    append_activity_event(
+        &project.id,
+        "doc",
+        &doc.id,
+        "created",
+        actor,
+        format!("Created overview doc {}", doc_heading(&doc)),
+        json!({ "item": doc }),
+    )
+    .await?;
+    events::publish(SyncEvent::WorkDocUpdated {
+        action: "created".to_string(),
+        id: doc.id.clone(),
+        project_id: project.id.clone(),
+    });
+
+    Ok(ok_item(project))
+}
+
+async fn list_task_comments(
+    Path(task_id): Path<String>,
+    Query(query): Query<WorkRelationQuery>,
+) -> ApiResult<Json<Value>> {
+    let task = fetch_task_required(&task_id).await?;
+    let items = list_comments_rpc(
+        &task.project_id,
+        WorkRelationQuery {
+            entity_type: Some("task".to_string()),
+            entity_id: Some(task_id.clone()),
+            limit: query.limit,
+            offset: query.offset,
+            ..WorkRelationQuery::default()
+        },
+    )
+    .await?;
+    Ok(ok_items(items))
+}
+
+async fn create_task_comment(
+    Path(task_id): Path<String>,
+    Json(mut payload): Json<WorkMutation<WorkCommentCreatePayload>>,
+) -> ApiResult<Json<Value>> {
+    let actor = payload.actor.take().unwrap_or_default();
+    let task = fetch_task_required(&task_id).await?;
+    let _project = fetch_project_required(&task.project_id).await?;
+    let comment = create_comment_rpc(WorkComment {
+        project_id: task.project_id.clone(),
+        entity_type: "task".to_string(),
+        entity_id: task_id.clone(),
+        body: payload.item.body,
+        actor: actor.clone(),
+        data: payload.item.data,
+        ..WorkComment::default()
+    })
+    .await?;
+
+    append_activity_event(
+        &comment.project_id,
+        "comment",
+        &comment.id,
+        "created",
+        actor,
+        format!("Added comment on task {}", task_heading(&task)),
+        json!({ "item": comment.clone() }),
+    )
+    .await?;
+    events::publish(SyncEvent::WorkCommentUpdated {
+        action: "created".to_string(),
+        id: comment.id.clone(),
+        project_id: comment.project_id.clone(),
+        entity_type: "task".to_string(),
+        entity_id: task_id.clone(),
+    });
+
+    Ok(ok_item(comment))
+}
+
+async fn list_doc_comments(
+    Path(doc_id): Path<String>,
+    Query(query): Query<WorkRelationQuery>,
+) -> ApiResult<Json<Value>> {
+    let doc = fetch_doc_required(&doc_id).await?;
+    let items = list_comments_rpc(
+        &doc.project_id,
+        WorkRelationQuery {
+            entity_type: Some("doc".to_string()),
+            entity_id: Some(doc_id.clone()),
+            limit: query.limit,
+            offset: query.offset,
+            ..WorkRelationQuery::default()
+        },
+    )
+    .await?;
+    Ok(ok_items(items))
+}
+
+async fn create_doc_comment(
+    Path(doc_id): Path<String>,
+    Json(mut payload): Json<WorkMutation<WorkCommentCreatePayload>>,
+) -> ApiResult<Json<Value>> {
+    let actor = payload.actor.take().unwrap_or_default();
+    let doc = fetch_doc_required(&doc_id).await?;
+    let _project = fetch_project_required(&doc.project_id).await?;
+    let comment = create_comment_rpc(WorkComment {
+        project_id: doc.project_id.clone(),
+        entity_type: "doc".to_string(),
+        entity_id: doc_id.clone(),
+        body: payload.item.body,
+        actor: actor.clone(),
+        data: payload.item.data,
+        ..WorkComment::default()
+    })
+    .await?;
+
+    append_activity_event(
+        &comment.project_id,
+        "comment",
+        &comment.id,
+        "created",
+        actor,
+        format!("Added comment on doc {}", doc_heading(&doc)),
+        json!({ "item": comment.clone() }),
+    )
+    .await?;
+    events::publish(SyncEvent::WorkCommentUpdated {
+        action: "created".to_string(),
+        id: comment.id.clone(),
+        project_id: comment.project_id.clone(),
+        entity_type: "doc".to_string(),
+        entity_id: doc_id.clone(),
+    });
+
+    Ok(ok_item(comment))
+}
+
+async fn list_task_links(
+    Path(task_id): Path<String>,
+    Query(query): Query<WorkRelationQuery>,
+) -> ApiResult<Json<Value>> {
+    let task = fetch_task_required(&task_id).await?;
+    let items = list_links_rpc(
+        &task.project_id,
+        WorkRelationQuery {
+            entity_type: Some("task".to_string()),
+            entity_id: Some(task_id.clone()),
+            limit: query.limit,
+            offset: query.offset,
+            ..WorkRelationQuery::default()
+        },
+    )
+    .await?;
+    Ok(ok_items(items))
+}
+
+async fn create_task_link(
+    Path(task_id): Path<String>,
+    Json(mut payload): Json<WorkMutation<WorkLinkCreatePayload>>,
+) -> ApiResult<Json<Value>> {
+    let actor = payload.actor.take().unwrap_or_default();
+    let task = fetch_task_required(&task_id).await?;
+    let _project = fetch_project_required(&task.project_id).await?;
+    let link = create_link_rpc(WorkLink {
+        project_id: task.project_id.clone(),
+        source_type: "task".to_string(),
+        source_id: task_id.clone(),
+        target_type: payload.item.target_type,
+        target_id: payload.item.target_id,
+        target_uri: payload.item.target_uri,
+        relation: payload.item.relation,
+        confidence: payload.item.confidence,
+        created_by: payload.item.created_by,
+        data: payload.item.data,
+        ..WorkLink::default()
+    })
+    .await?;
+
+    append_activity_event(
+        &link.project_id,
+        "link",
+        &link.id,
+        "created",
+        actor,
+        format!(
+            "Linked task {} to {} {}",
+            task_heading(&task),
+            link.target_type,
+            link.target_id
+        ),
+        json!({ "item": link.clone() }),
+    )
+    .await?;
+    events::publish(SyncEvent::WorkLinkUpdated {
+        action: "created".to_string(),
+        id: link.id.clone(),
+        project_id: link.project_id.clone(),
+    });
+
+    Ok(ok_item(link))
+}
+
+async fn list_task_attachments(
+    Path(task_id): Path<String>,
+    Query(query): Query<WorkRelationQuery>,
+) -> ApiResult<Json<Value>> {
+    let task = fetch_task_required(&task_id).await?;
+    let items = list_attachments_rpc(
+        &task.project_id,
+        WorkRelationQuery {
+            entity_type: Some("task".to_string()),
+            entity_id: Some(task_id.clone()),
+            limit: query.limit,
+            offset: query.offset,
+            ..WorkRelationQuery::default()
+        },
+    )
+    .await?;
+    Ok(ok_items(items))
+}
+
+async fn create_task_attachment(
+    Path(task_id): Path<String>,
+    Json(mut payload): Json<WorkMutation<WorkAttachmentCreatePayload>>,
+) -> ApiResult<Json<Value>> {
+    let actor = payload.actor.take().unwrap_or_default();
+    let task = fetch_task_required(&task_id).await?;
+    let _project = fetch_project_required(&task.project_id).await?;
+    let attachment = create_attachment_rpc(WorkAttachment {
+        project_id: task.project_id.clone(),
+        entity_type: "task".to_string(),
+        entity_id: task_id.clone(),
+        name: payload.item.name,
+        content_type: payload.item.content_type,
+        storage_uri: payload.item.storage_uri,
+        size_bytes: payload.item.size_bytes,
+        content_hash: payload.item.content_hash,
+        summary: payload.item.summary,
+        created_by: payload.item.created_by,
+        data: payload.item.data,
+        ..WorkAttachment::default()
+    })
+    .await?;
+
+    append_activity_event(
+        &attachment.project_id,
+        "attachment",
+        &attachment.id,
+        "created",
+        actor,
+        format!(
+            "Attached {} to task {}",
+            attachment.name,
+            task_heading(&task)
+        ),
+        json!({ "item": attachment.clone() }),
+    )
+    .await?;
+    events::publish(SyncEvent::WorkAttachmentUpdated {
+        action: "created".to_string(),
+        id: attachment.id.clone(),
+        project_id: attachment.project_id.clone(),
+        entity_type: "task".to_string(),
+        entity_id: task_id.clone(),
+    });
+
+    Ok(ok_item(attachment))
+}
+
+async fn link_recent_memory(
+    Path(task_id): Path<String>,
+    Json(mut payload): Json<WorkMutation<WorkMemoryLinkPayload>>,
+) -> ApiResult<Json<Value>> {
+    let actor = payload.actor.take().unwrap_or_default();
+    let task = fetch_task_required(&task_id).await?;
+    let _project = fetch_project_required(&task.project_id).await?;
+
+    let limit = payload.item.limit.unwrap_or(5).min(20);
+    let mut client = storage_client();
+    let memory_response = client
+        .list_all_memory(ListAllRequest {
+            limit: limit as u32,
+        })
+        .await
+        .map_err(grpc_status)?;
+
+    let mut created_links = Vec::new();
+    for hit in memory_response.into_inner().hits {
+        let memory_id = hit.key.clone();
+        let link = create_link_rpc(WorkLink {
+            project_id: task.project_id.clone(),
+            source_type: "task".to_string(),
+            source_id: task_id.clone(),
+            target_type: "memory".to_string(),
+            target_id: memory_id.clone(),
+            relation: "references".to_string(),
+            ..WorkLink::default()
+        })
+        .await?;
+
+        append_activity_event(
+            &link.project_id,
+            "link",
+            &link.id,
+            "created",
+            actor.clone(),
+            format!(
+                "Linked task {} to memory {}",
+                task_heading(&task),
+                memory_id
+            ),
+            json!({ "item": link.clone() }),
+        )
+        .await?;
+        events::publish(SyncEvent::WorkLinkUpdated {
+            action: "created".to_string(),
+            id: link.id.clone(),
+            project_id: link.project_id.clone(),
+        });
+        created_links.push(link);
+    }
+
+    append_activity_event(
+        &task.project_id,
+        "task",
+        &task.id,
+        "linked_memory",
+        actor,
+        format!(
+            "Linked task {} to {} recent memory entries",
+            task_heading(&task),
+            created_links.len()
+        ),
+        json!({ "count": created_links.len() }),
+    )
+    .await?;
+
+    Ok(ok_items(created_links))
+}
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+async fn fetch_project_required(project_id: &str) -> ApiResult<WorkProject> {
+    fetch_project(project_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("work project not found"))
+}
+
+async fn fetch_task_required(task_id: &str) -> ApiResult<WorkTask> {
+    fetch_task(task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("work task not found"))
+}
+
+async fn fetch_doc_required(doc_id: &str) -> ApiResult<WorkDoc> {
+    fetch_doc(doc_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("work doc not found"))
 }
 
 async fn list_projects_rpc(query: WorkListQuery) -> ApiResult<Vec<WorkProject>> {
@@ -1615,7 +2164,8 @@ fn ok_item<T: Serialize>(item: T) -> Json<Value> {
 }
 
 fn ok_items<T: Serialize>(items: Vec<T>) -> Json<Value> {
-    Json(json!({ "ok": true, "items": items }))
+    let total = items.len();
+    Json(json!({ "ok": true, "items": items, "total": total }))
 }
 
 fn ok_deleted(deleted: bool) -> Json<Value> {
