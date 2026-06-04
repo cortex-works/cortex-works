@@ -137,6 +137,7 @@ function NewProjectModal({ open, onClose, onCreate }: NewProjectModalProps) {
 
   return (
     <div
+      data-testid="new-project-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
       onClick={onClose}
     >
@@ -168,6 +169,7 @@ function NewProjectModal({ open, onClose, onCreate }: NewProjectModalProps) {
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
+              data-testid="input-project-name"
               className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[13px] text-zinc-100 focus:outline-none focus:ring-1 focus:ring-accent/50"
               placeholder="e.g. Cortex Sync v2"
             />
@@ -179,6 +181,7 @@ function NewProjectModal({ open, onClose, onCreate }: NewProjectModalProps) {
             <input
               value={key}
               onChange={(e) => setKey(e.target.value.toUpperCase())}
+              data-testid="input-project-key"
               className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12.5px] font-mono text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
               placeholder="CS — auto-derived from name if blank"
             />
@@ -205,6 +208,7 @@ function NewProjectModal({ open, onClose, onCreate }: NewProjectModalProps) {
           <button
             onClick={handleCreate}
             disabled={saving}
+            data-testid="btn-create-project"
             className="text-[12px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-3 py-1.5 rounded-md transition-colors disabled:opacity-50"
           >
             {saving ? "Creating…" : "Create project"}
@@ -250,6 +254,7 @@ function QuickCreateTask({ projectId, onCreated }: QuickCreateTaskProps) {
   return (
     <form
       onSubmit={handleSubmit}
+      data-testid="quick-create-task"
       className="rounded-xl border border-border bg-surface-2 px-4 py-3 space-y-2"
     >
       <div className="flex items-center justify-between">
@@ -261,6 +266,7 @@ function QuickCreateTask({ projectId, onCreated }: QuickCreateTaskProps) {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="New task title…"
+          data-testid="input-quick-task-title"
           className="flex-1 rounded-md border border-border bg-surface-1 px-2.5 py-1.5 text-[12.5px] text-zinc-100 focus:outline-none focus:ring-1 focus:ring-accent/50"
         />
         <select
@@ -276,6 +282,7 @@ function QuickCreateTask({ projectId, onCreated }: QuickCreateTaskProps) {
         <button
           type="submit"
           disabled={saving || !title.trim()}
+          data-testid="btn-quick-add"
           className="text-[12px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-3 py-1.5 rounded-md transition-colors disabled:opacity-50"
         >
           {saving ? "…" : "Add"}
@@ -728,6 +735,7 @@ export default function WorkPage() {
           />
           <button
             onClick={() => setNewProjectOpen(true)}
+            data-testid="btn-new-project"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-[12px] text-zinc-300 hover:text-zinc-100 hover:bg-surface-3 transition-colors"
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -738,6 +746,7 @@ export default function WorkPage() {
           <button
             onClick={openNewTask}
             disabled={!selectedProjectId}
+            data-testid="btn-new-task"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-accent/40 bg-accent/15 text-accent hover:bg-accent/25 transition-colors text-[12px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -752,6 +761,7 @@ export default function WorkPage() {
             }}
             disabled={dataLoading || projectsLoading}
             title="Refresh"
+            data-testid="btn-refresh"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border text-[12px] text-zinc-400 hover:text-zinc-200 hover:bg-surface-3 disabled:opacity-40 transition-colors"
           >
             <svg
@@ -775,6 +785,7 @@ export default function WorkPage() {
           <button
             key={key}
             onClick={() => setTab(key)}
+            data-testid={`tab-${key}`}
             className={[
               "px-3 py-1.5 text-[12.5px] font-medium transition-colors border-b-2 -mb-px",
               tab === key
@@ -793,10 +804,12 @@ export default function WorkPage() {
               if (e.key === "Enter") handleSearch();
             }}
             placeholder="Search work…"
+            data-testid="search-input"
             className="w-56 rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/40"
           />
           <button
             onClick={handleSearch}
+            data-testid="btn-search"
             className="text-[12px] px-2.5 py-1.5 rounded-md border border-border text-zinc-300 hover:text-zinc-100 hover:bg-surface-3 transition-colors"
           >
             Search
@@ -996,6 +1009,7 @@ export default function WorkPage() {
       <TaskDrawer
         task={editingTask}
         mode={taskDrawerMode ?? "edit"}
+        open={taskDrawerMode !== null}
         saving={taskSaving}
         onClose={() => {
           setTaskDrawerMode(null);
@@ -1307,12 +1321,13 @@ interface BoardTabProps {
 
 function BoardTab({ groups, loading, onOpenTask, onMoveTask, onAddTask }: BoardTabProps) {
   return (
-    <div className="flex gap-3 overflow-x-auto pb-2">
+    <div data-testid="board-tab" className="flex gap-3 overflow-x-auto pb-2">
       {WORK_BOARD_COLUMNS.map((column) => {
         const tasks = groups[column] ?? [];
         return (
           <div
             key={column}
+            data-testid={`board-column-${column}`}
             className="flex-1 min-w-[260px] max-w-[320px] flex flex-col rounded-xl border border-border bg-surface-1"
           >
             <div className="px-3 py-2 border-b border-border flex items-center justify-between">
@@ -1403,7 +1418,7 @@ function DocsTab({
   onDelete,
 }: DocsTabProps) {
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-4 h-full min-h-[500px]">
+    <div data-testid="docs-tab" className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-4 h-full min-h-[500px]">
       <div className="rounded-xl border border-border bg-surface-1 flex flex-col">
         <div className="px-3 py-2 border-b border-border flex items-center justify-between">
           <h3 className="text-[12px] font-semibold uppercase tracking-widest text-zinc-500">
@@ -1411,6 +1426,7 @@ function DocsTab({
           </h3>
           <button
             onClick={onNew}
+            data-testid="btn-new-doc"
             className="text-[11px] text-accent hover:text-accent/80 px-1.5 py-0.5 rounded border border-accent/30 hover:bg-accent/10"
           >
             + New
@@ -1462,6 +1478,7 @@ function DocsTab({
                   onChangeTitle(e.target.value);
                   onDirty();
                 }}
+                data-testid="input-doc-title"
                 className="flex-1 bg-transparent text-[15px] font-semibold text-zinc-100 focus:outline-none"
                 placeholder="Untitled doc"
               />
@@ -1474,12 +1491,14 @@ function DocsTab({
               <button
                 onClick={onSave}
                 disabled={saving || !dirty}
+                data-testid="btn-save-doc"
                 className="text-[12px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-2.5 py-1 rounded-md transition-colors disabled:opacity-50"
               >
                 {saving ? "Saving…" : "Save"}
               </button>
               <button
                 onClick={() => onDelete(selectedDoc)}
+                data-testid="btn-delete-doc"
                 className="text-[11.5px] text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-2 py-1 rounded-md border border-rose-500/30"
               >
                 Delete
@@ -1496,6 +1515,7 @@ function DocsTab({
                 onChangeBody(e.target.value);
                 onDirty();
               }}
+              data-testid="input-doc-body"
               className="flex-1 min-h-[400px] bg-transparent px-4 py-3 text-[13px] text-zinc-200 leading-relaxed font-mono focus:outline-none resize-none"
               placeholder="Write markdown…"
             />
@@ -1532,7 +1552,7 @@ interface ActivityTabProps {
 
 function ActivityTab({ events, loading }: ActivityTabProps) {
   return (
-    <div className="rounded-xl border border-border bg-surface-1">
+    <div data-testid="activity-tab" className="rounded-xl border border-border bg-surface-1">
       <div className="px-4 py-3 border-b border-border">
         <h3 className="text-[12px] font-semibold uppercase tracking-widest text-zinc-500">
           Project activity

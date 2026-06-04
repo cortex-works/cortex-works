@@ -53,6 +53,7 @@ export default function TaskCard({ task, onOpen }: TaskCardProps) {
   return (
     <button
       type="button"
+      data-testid={`task-card-${task.task_key || task.id.slice(0, 8)}`}
       onClick={() => onOpen(task)}
       className="w-full text-left rounded-lg border border-border bg-surface-2 hover:border-zinc-600 hover:bg-surface-3 transition-colors px-3 py-2.5 shadow-sm focus:outline-none focus:ring-1 focus:ring-accent/40"
     >

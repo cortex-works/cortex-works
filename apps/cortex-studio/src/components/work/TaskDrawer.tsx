@@ -51,6 +51,7 @@ const DRAWER_TAB_LABELS: Record<DrawerTab, string> = {
 interface TaskDrawerProps {
   task: WorkTask | null;
   mode: "create" | "edit";
+  open?: boolean;
   saving?: boolean;
   onClose: () => void;
   onSave: (task: Partial<WorkTask>) => Promise<void> | void;
@@ -121,7 +122,7 @@ function humanize(value?: string | null): string {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDelete }: TaskDrawerProps) {
+export default function TaskDrawer({ task, mode, open: openProp, saving, onClose, onSave, onDelete }: TaskDrawerProps) {
   const [draft, setDraft] = useState<DraftState>(() => fromTask(task));
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -198,7 +199,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const open = task !== null;
+  const open = openProp ?? (task !== null);
 
   async function handleSave() {
     if (!draft.title.trim()) {
@@ -298,6 +299,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
 
   return (
     <div
+      data-testid="task-drawer"
       className="fixed inset-0 z-50 flex items-stretch justify-end bg-black/55 backdrop-blur-sm"
       onClick={onClose}
     >
@@ -332,6 +334,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
               <button
                 key={key}
                 onClick={() => setActiveTab(key)}
+                data-testid={`drawer-tab-${key}`}
                 className={[
                   "px-2.5 py-1.5 text-[11px] font-medium transition-colors border-b-2 -mb-px",
                   activeTab === key
@@ -361,6 +364,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
                 value={draft.title}
                 autoFocus
                 onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
+                data-testid="input-task-title"
                 className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[13px] text-zinc-100 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 placeholder="Short, imperative task title"
               />
@@ -383,6 +387,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
                 <select
                   value={draft.status}
                   onChange={(e) => setDraft((prev) => ({ ...prev, status: e.target.value }))}
+                  data-testid="select-task-status"
                   className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2 py-1.5 text-[12.5px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 >
                   {WORK_TASK_STATUSES.map((status) => (
@@ -397,6 +402,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
                 <select
                   value={draft.priority}
                   onChange={(e) => setDraft((prev) => ({ ...prev, priority: e.target.value }))}
+                  data-testid="select-task-priority"
                   className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2 py-1.5 text-[12.5px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 >
                   {WORK_TASK_PRIORITIES.map((priority) => (
@@ -469,11 +475,13 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
                 onChange={(e) => setNewComment(e.target.value)}
                 rows={2}
                 placeholder="Add a comment…"
+                data-testid="input-comment"
                 className="w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50 resize-y min-h-[50px]"
               />
               <button
                 onClick={handleAddComment}
                 disabled={!newComment.trim()}
+                data-testid="btn-add-comment"
                 className="text-[11px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-2.5 py-1 rounded-md transition-colors disabled:opacity-50"
               >
                 Add comment
@@ -641,6 +649,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
               <button
                 onClick={handleDelete}
                 disabled={saving}
+                data-testid="btn-delete-task"
                 className="text-[12px] text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50"
               >
                 {confirmingDelete ? "Click again to confirm" : "Delete"}
@@ -651,6 +660,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
             <button
               onClick={onClose}
               disabled={saving}
+              data-testid="btn-cancel-task"
               className="text-[12px] text-zinc-400 hover:text-zinc-200 hover:bg-surface-3 px-3 py-1.5 rounded-md transition-colors disabled:opacity-50"
             >
               Cancel
@@ -658,6 +668,7 @@ export default function TaskDrawer({ task, mode, saving, onClose, onSave, onDele
             <button
               onClick={handleSave}
               disabled={saving}
+              data-testid="btn-save-task"
               className="text-[12px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-3 py-1.5 rounded-md transition-colors disabled:opacity-50"
             >
               {saving ? "Saving…" : mode === "create" ? "Create task" : "Save changes"}

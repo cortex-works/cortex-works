@@ -13,6 +13,7 @@ export default function ProjectSelector({ projects, value, onChange, disabled }:
       <span className="text-[10px] font-semibold uppercase tracking-widest text-zinc-600">Project</span>
       <div className="relative">
         <select
+          data-testid="work-project-selector"
           value={value ?? ""}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
