@@ -101,6 +101,15 @@ pub enum IndexEvent {
     },
 }
 
+/// Stub symbol type (AST crate removed — fields unused but struct needed for loop type-check).
+pub(crate) struct StubSymbol {
+    pub name: String,
+    pub kind: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub signature: Option<String>,
+}
+
 /// Owned handle to the background indexer task.
 ///
 /// Push [`IndexEvent`]s through `tx`.  The task stays alive as long as this
@@ -360,12 +369,9 @@ fn process_file(project_path: &str, file_path: &str) {
         tracing::warn!("[indexer] delete_file_nodes failed for {rel}: {e}");
     }
 
-    // ── Extract symbols via cortex-ast tree-sitter engine ─────────────────
-    //
-    // Returns [] for unsupported extensions, minified files, or parse errors.
-    // We still persist the sentinel row so the file is not retried every time.
-    let path = PathBuf::from(file_path);
-    let symbols = cortexast::inspector::extract_symbols_from_source(&path, &content);
+    // ── Extract symbols (AST removed — stub returns empty) ───────────────
+    let _path = PathBuf::from(file_path);
+    let symbols: Vec<StubSymbol> = Vec::new();
 
     // ── Build upsert batch ────────────────────────────────────────────────
     let mut nodes: Vec<CodeIndexNode> = Vec::with_capacity(symbols.len() + 1);

@@ -8,17 +8,9 @@
 [workspace]
 resolver = "2"
 members = [
-    # ── Core AI Engine Crates ───────────────────────────────────────────────
-    "crates/cortex-ast",          # 👁  Eyes   — scans & analyses code (AST)
-    "crates/cortex-act",          # ✋ Hands  — edits files & runs commands
+    # ── Core Crates ───────────────────────────────────────────────────────
     "crates/cortex-sync",         # 🧠 Memory — IDE chat history + vector embeddings
-    "crates/cortex-mesh",         # 🗺  Router — IPC/WebSocket hub, replaces cortex-relay
     "crates/cortex-db",           # 🗄  Store  — shared SQLite / Vector connection pool
-    "crates/cortex-mcp",          # 🚀 Gateway — unified single-binary MCP server
-    # ── Web Research & Scraping ────────────────────────────────────────────
-    "crates/cortex-scout",         # 🌐 Scout  — web fetch / search / deep-research
-    # ── Remote Agent ──────────────────────────────────────────────────────
-    "crates/cortex-remote",        # 🤝 Remote — MCP HTTP/SSE agent for target machines
     # Tauri daemon manager — controls cortex-sync from the system tray
     "apps/cortex-daemon",
     # Cortex-Studio desktop dashboard (Tauri v2 + React)
@@ -139,16 +131,10 @@ tracing            = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # ── Internal crates — note: alias = { path, package } when package name differs ─
-# cortex-ast package name is "cortexast" (no hyphen)
-cortex-ast  = { path = "crates/cortex-ast",  package = "cortexast"    }
-# cortex-act package name matches key exactly
-cortex-act  = { path = "crates/cortex-act" }
 # cortex-sync package name uses underscore
 cortex-sync = { path = "crates/cortex-sync", package = "cortex_sync"  }
-# cortex-mesh and cortex-db match their keys
-cortex-mesh = { path = "crates/cortex-mesh" }
+# cortex-db matches its key
 cortex-db   = { path = "crates/cortex-db" }
-cortex-scout = { path = "crates/cortex-scout" }
 
 # ── Dev profile — optimised for fast iteration ──────────────────────────────
 # `cargo build` / `cargo check` use this by default.
