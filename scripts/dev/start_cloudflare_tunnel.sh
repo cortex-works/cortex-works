@@ -46,16 +46,35 @@ if [ "$CORTEX_TUNNEL_REQUIRE_ACCESS" = "true" ]; then
   echo ""
 fi
 
+# Dry-run: print config and exit, no prerequisites needed
+if [ "$DRY_RUN" = "true" ]; then
+  LOG_FILE="$CORTEX_TUNNEL_LOG_DIR/cortex-cloudflared.log"
+  echo "[dry-run] Mode: $CORTEX_TUNNEL_MODE"
+  echo "[dry-run] Binary: $CLOUDFLARED_BIN"
+  echo "[dry-run] Log file: $LOG_FILE"
+  if [ "$CORTEX_TUNNEL_MODE" = "token" ]; then
+    if [ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
+      echo "[dry-run] Token: <set, redacted>"
+    else
+      echo "[dry-run] Token: <not set>"
+    fi
+    echo "[dry-run] Would execute:"
+    echo "  $CLOUDFLARED_BIN tunnel --no-autoupdate --loglevel $CORTEX_TUNNEL_LOG_LEVEL run --token <REDACTED>"
+  fi
+  exit 0
+fi
+
+# ── Real run: check prerequisites ──────────────────────────────────────
+
 # Check cloudflared
 if ! command -v "$CLOUDFLARED_BIN" &>/dev/null; then
   echo "ERROR: $CLOUDFLARED_BIN not found. Install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
   exit 1
 fi
 
-# Health check
+# Health check (warning only, does not block)
 if [ "$NO_HEALTH_CHECK" = "false" ]; then
-  HEALTH_URL="${CORTEX_WORK_API_URL%/}/../health"
-  HEALTH_URL=$(echo "$HEALTH_URL" | sed 's|/api/work/../health|/api/health|')
+  HEALTH_URL=$(echo "$CORTEX_WORK_API_URL" | sed 's|/api/work$||')/api/health
   if ! curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
     echo "WARNING: Work API not healthy at $HEALTH_URL"
     echo "  Start cortex-db-server and cortex-sync first."
@@ -82,14 +101,6 @@ if [ "$CORTEX_TUNNEL_MODE" = "token" ]; then
   fi
 
   LOG_FILE="$CORTEX_TUNNEL_LOG_DIR/cortex-cloudflared.log"
-
-  if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] Would execute:"
-    echo "  $CLOUDFLARED_BIN tunnel --no-autoupdate --loglevel $CORTEX_TUNNEL_LOG_LEVEL run --token <REDACTED>"
-    echo "  Log file: $LOG_FILE"
-    exit 0
-  fi
-
   echo "Starting tunnel (log: $LOG_FILE)..."
   exec "$CLOUDFLARED_BIN" tunnel \
     --no-autoupdate \
