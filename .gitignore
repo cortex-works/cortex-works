@@ -32,6 +32,7 @@ crates/cortex-sync/src-tauri/gen/
 .env
 .env.local
 .env.*.local
+.env.tunnel
 
 # ─── macOS ─────────────────────────────────────────────────────────────────
 .DS_Store

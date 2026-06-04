@@ -125,7 +125,8 @@ fn tools() -> Value {
                 "properties": {
                     "q": {"type": "string", "description": "Search query"},
                     "project_id": {"type": "string"},
-                    "limit": {"type": "number"}
+                    "limit": {"type": "number"},
+                    "offset": {"type": "number"}
                 },
                 "required": ["q"]
             }
@@ -173,7 +174,10 @@ fn tools() -> Value {
                     "task_id": {"type": "string"},
                     "name": {"type": "string"},
                     "content_type": {"type": "string"},
-                    "storage_uri": {"type": "string"}
+                    "storage_uri": {"type": "string"},
+                    "size_bytes": {"type": "number"},
+                    "content_hash": {"type": "string"},
+                    "summary": {"type": "string"}
                 },
                 "required": ["action","project_id","task_id"]
             }
@@ -183,39 +187,33 @@ fn tools() -> Value {
 
 // ── HTTP client (ureq, synchronous) ─────────────────────────────────────
 
-fn rest_get(path: &str) -> Result<Value> {
+fn rest_call(method: &str, path: &str, payload: Option<Value>) -> Result<Value> {
     let url = format!("{}{}", api_base(), path);
-    let resp = ureq::get(&url).call()?;
-    let body: Value = resp.into_json()?;
-    Ok(body)
-}
-
-fn rest_post(path: &str, payload: Value) -> Result<Value> {
-    let url = format!("{}{}", api_base(), path);
-    let resp = ureq::post(&url).send_json(&payload)?;
-    let body: Value = resp.into_json()?;
-    Ok(body)
-}
-
-fn rest_patch(path: &str, payload: Value) -> Result<Value> {
-    let url = format!("{}{}", api_base(), path);
-    let resp = ureq::patch(&url).send_json(&payload)?;
-    let body: Value = resp.into_json()?;
-    Ok(body)
-}
-
-fn rest_put(path: &str, payload: Value) -> Result<Value> {
-    let url = format!("{}{}", api_base(), path);
-    let resp = ureq::put(&url).send_json(&payload)?;
-    let body: Value = resp.into_json()?;
-    Ok(body)
-}
-
-fn rest_delete(path: &str) -> Result<Value> {
-    let url = format!("{}{}", api_base(), path);
-    let resp = ureq::delete(&url).send_json(&default_actor())?;
-    let body: Value = resp.into_json()?;
-    Ok(body)
+    let result = match method {
+        "GET" => ureq::get(&url).call(),
+        "POST" => {
+            let body = payload.unwrap_or(Value::Object(Default::default()));
+            ureq::post(&url).send_json(&body)
+        }
+        "PATCH" => {
+            let body = payload.unwrap_or(Value::Object(Default::default()));
+            ureq::patch(&url).send_json(&body)
+        }
+        "PUT" => {
+            let body = payload.unwrap_or(Value::Object(Default::default()));
+            ureq::put(&url).send_json(&body)
+        }
+        "DELETE" => ureq::delete(&url).send_json(&default_actor()),
+        _ => anyhow::bail!("unsupported method: {}", method),
+    };
+    match result {
+        Ok(resp) => Ok(resp.into_json()?),
+        Err(ureq::Error::Status(status, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            anyhow::bail!("HTTP {} {}: {}", status, path, body)
+        }
+        Err(e) => anyhow::bail!("{} {}: {:#}", method, path, e),
+    }
 }
 
 fn mutation_body(item: Value, actor: Option<Value>) -> Value {
@@ -233,14 +231,15 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                 if let Some(s) = args.get("status").and_then(|v| v.as_str()) {
                     qs.push_str(&format!("&status={}", s));
                 }
-                rest_get(&format!("/projects?{}", qs.trim_start_matches('&')))?
+                rest_call(
+                    "GET",
+                    &format!("/projects?{}", qs.trim_start_matches('&')),
+                    None,
+                )?
             }
             "get" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
-                rest_get(&format!("/projects/{}", pid))?
+                let pid = required_str(&args, "project_id")?;
+                rest_call("GET", &format!("/projects/{}", pid), None)?
             }
             "create" => {
                 let mut item = serde_json::json!({});
@@ -249,39 +248,35 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                         item[k] = v.clone();
                     }
                 }
-                rest_post("/projects", mutation_body(item, args.get("actor").cloned()))?
+                rest_call(
+                    "POST",
+                    "/projects",
+                    Some(mutation_body(item, args.get("actor").cloned())),
+                )?
             }
             "update" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
+                let pid = required_str(&args, "project_id")?;
                 let mut item = serde_json::json!({});
                 for k in ["name", "key", "description", "codebase_path"] {
                     if let Some(v) = args.get(k) {
                         item[k] = v.clone();
                     }
                 }
-                rest_patch(
+                rest_call(
+                    "PATCH",
                     &format!("/projects/{}", pid),
-                    mutation_body(item, args.get("actor").cloned()),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             "archive" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
-                rest_delete(&format!("/projects/{}", pid))?
+                let pid = required_str(&args, "project_id")?;
+                rest_call("DELETE", &format!("/projects/{}", pid), None)?
             }
             _ => anyhow::bail!("unknown action: {}", action),
         },
         "cortex_work_task" => match action {
             "list" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
+                let pid = required_str(&args, "project_id")?;
                 let mut qs = String::new();
                 if let Some(s) = args.get("status").and_then(|v| v.as_str()) {
                     qs.push_str(&format!("&status={}", s));
@@ -292,24 +287,18 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                 if let Some(s) = args.get("q").and_then(|v| v.as_str()) {
                     qs.push_str(&format!("&q={}", s));
                 }
-                rest_get(&format!(
-                    "/projects/{}/tasks?{}",
-                    pid,
-                    qs.trim_start_matches('&')
-                ))?
+                rest_call(
+                    "GET",
+                    &format!("/projects/{}/tasks?{}", pid, qs.trim_start_matches('&')),
+                    None,
+                )?
             }
             "get" => {
-                let tid = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("task_id required"))?;
-                rest_get(&format!("/tasks/{}", tid))?
+                let tid = required_str(&args, "task_id")?;
+                rest_call("GET", &format!("/tasks/{}", tid), None)?
             }
             "create" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
+                let pid = required_str(&args, "project_id")?;
                 let mut item = serde_json::json!({});
                 for k in [
                     "title",
@@ -324,16 +313,14 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                         item[k] = v.clone();
                     }
                 }
-                rest_post(
+                rest_call(
+                    "POST",
                     &format!("/projects/{}/tasks", pid),
-                    mutation_body(item, args.get("actor").cloned()),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             "update" => {
-                let tid = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("task_id required"))?;
+                let tid = required_str(&args, "task_id")?;
                 let mut item = serde_json::json!({});
                 for k in [
                     "title",
@@ -348,16 +335,14 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                         item[k] = v.clone();
                     }
                 }
-                rest_patch(
+                rest_call(
+                    "PATCH",
                     &format!("/tasks/{}", tid),
-                    mutation_body(item, args.get("actor").cloned()),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             "move" => {
-                let tid = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("task_id required"))?;
+                let tid = required_str(&args, "task_id")?;
                 let mut item = serde_json::json!({});
                 if let Some(v) = args.get("status") {
                     item["status"] = v.clone();
@@ -365,79 +350,61 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                 if let Some(v) = args.get("sort_order") {
                     item["sort_order"] = v.clone();
                 }
-                rest_post(
+                rest_call(
+                    "POST",
                     &format!("/tasks/{}/move", tid),
-                    mutation_body(item, args.get("actor").cloned()),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             "delete" => {
-                let tid = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("task_id required"))?;
-                rest_delete(&format!("/tasks/{}", tid))?
+                let tid = required_str(&args, "task_id")?;
+                rest_call("DELETE", &format!("/tasks/{}", tid), None)?
             }
             _ => anyhow::bail!("unknown action: {}", action),
         },
         "cortex_work_doc" => match action {
             "list" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
-                rest_get(&format!("/projects/{}/docs", pid))?
+                let pid = required_str(&args, "project_id")?;
+                rest_call("GET", &format!("/projects/{}/docs", pid), None)?
             }
             "get" => {
-                let did = args
-                    .get("doc_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("doc_id required"))?;
-                rest_get(&format!("/docs/{}", did))?
+                let did = required_str(&args, "doc_id")?;
+                rest_call("GET", &format!("/docs/{}", did), None)?
             }
             "create" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
+                let pid = required_str(&args, "project_id")?;
                 let mut item = serde_json::json!({});
                 for k in ["title", "body", "doc_type", "path"] {
                     if let Some(v) = args.get(k) {
                         item[k] = v.clone();
                     }
                 }
-                rest_post(
+                rest_call(
+                    "POST",
                     &format!("/projects/{}/docs", pid),
-                    mutation_body(item, args.get("actor").cloned()),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             "update" => {
-                let did = args
-                    .get("doc_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("doc_id required"))?;
+                let did = required_str(&args, "doc_id")?;
                 let mut item = serde_json::json!({});
                 for k in ["title", "body", "doc_type", "path"] {
                     if let Some(v) = args.get(k) {
                         item[k] = v.clone();
                     }
                 }
-                rest_patch(
+                rest_call(
+                    "PATCH",
                     &format!("/docs/{}", did),
-                    mutation_body(item, args.get("actor").cloned()),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             "delete" => {
-                let did = args
-                    .get("doc_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("doc_id required"))?;
-                rest_delete(&format!("/docs/{}", did))?
+                let did = required_str(&args, "doc_id")?;
+                rest_call("DELETE", &format!("/docs/{}", did), None)?
             }
             "update_overview" => {
-                let pid = args
-                    .get("project_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
+                let pid = required_str(&args, "project_id")?;
                 let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
                 let title = args
                     .get("title")
@@ -447,101 +414,92 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .unwrap_or("/Overview.md");
-                rest_put(
+                let item = serde_json::json!({"body": body, "title": title, "path": path});
+                rest_call(
+                    "PUT",
                     &format!("/projects/{}/overview", pid),
-                    serde_json::json!({"body": body, "title": title, "path": path, "actor": default_actor()}),
+                    Some(mutation_body(item, args.get("actor").cloned())),
                 )?
             }
             _ => anyhow::bail!("unknown action: {}", action),
         },
         "cortex_work_search" => {
-            let q = args
-                .get("q")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("q required"))?;
-            let mut qs = format!("q={}", q);
+            let q = required_str(&args, "q")?;
+            let mut body = serde_json::json!({"q": q});
             if let Some(pid) = args.get("project_id").and_then(|v| v.as_str()) {
-                qs.push_str(&format!("&project_id={}", pid));
+                body["project_id"] = serde_json::json!(pid);
             }
             if let Some(l) = args.get("limit").and_then(|v| v.as_u64()) {
-                qs.push_str(&format!("&limit={}", l));
+                body["limit"] = serde_json::json!(l);
             }
-            rest_get(&format!("/search?{}", qs))?
+            if let Some(o) = args.get("offset").and_then(|v| v.as_u64()) {
+                body["offset"] = serde_json::json!(o);
+            }
+            rest_call("POST", "/search", Some(body))?
         }
         "cortex_work_comment" => {
-            let pid = args
-                .get("project_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
-            let etype = args
-                .get("entity_type")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("entity_type required"))?;
-            let eid = args
-                .get("entity_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("entity_id required"))?;
+            let _pid = required_str(&args, "project_id")?;
+            let etype = required_str(&args, "entity_type")?;
+            let eid = required_str(&args, "entity_id")?;
+            let path_prefix = if etype == "doc" { "docs" } else { "tasks" };
             match action {
-                "list" => rest_get(&format!("/tasks/{}/comments", eid))?,
+                "list" => rest_call("GET", &format!("/{}/{}/comments", path_prefix, eid), None)?,
                 "create" => {
                     let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                    let item =
-                        serde_json::json!({"entity_type": etype, "entity_id": eid, "body": body});
-                    rest_post(
-                        &format!("/projects/{}/comments", pid),
-                        mutation_body(item, args.get("actor").cloned()),
+                    let item = serde_json::json!({"body": body});
+                    rest_call(
+                        "POST",
+                        &format!("/{}/{}/comments", path_prefix, eid),
+                        Some(mutation_body(item, args.get("actor").cloned())),
                     )?
                 }
                 _ => anyhow::bail!("unknown action: {}", action),
             }
         }
         "cortex_work_link" => {
-            let pid = args
-                .get("project_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
-            let tid = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("task_id required"))?;
+            let _pid = required_str(&args, "project_id")?;
+            let tid = required_str(&args, "task_id")?;
             match action {
-                "list" => rest_get(&format!("/tasks/{}/links", tid))?,
+                "list" => rest_call("GET", &format!("/tasks/{}/links", tid), None)?,
                 "create" => {
-                    let mut item = serde_json::json!({"source_type": "task", "source_id": tid});
+                    let mut item = serde_json::json!({});
                     for k in ["target_type", "target_id", "target_uri", "relation"] {
                         if let Some(v) = args.get(k) {
                             item[k] = v.clone();
                         }
                     }
-                    rest_post(
-                        &format!("/projects/{}/links", pid),
-                        mutation_body(item, args.get("actor").cloned()),
+                    rest_call(
+                        "POST",
+                        &format!("/tasks/{}/links", tid),
+                        Some(mutation_body(item, args.get("actor").cloned())),
                     )?
                 }
                 _ => anyhow::bail!("unknown action: {}", action),
             }
         }
         "cortex_work_attachment" => {
-            let pid = args
-                .get("project_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("project_id required"))?;
-            let tid = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("task_id required"))?;
+            let _pid = required_str(&args, "project_id")?;
+            let tid = required_str(&args, "task_id")?;
             match action {
-                "list" => rest_get(&format!("/tasks/{}/attachments", tid))?,
+                "list" => rest_call("GET", &format!("/tasks/{}/attachments", tid), None)?,
                 "create" => {
-                    let mut item = serde_json::json!({"entity_type": "task", "entity_id": tid});
-                    for k in ["name", "content_type", "storage_uri"] {
+                    let mut item = serde_json::json!({});
+                    for k in [
+                        "name",
+                        "content_type",
+                        "storage_uri",
+                        "size_bytes",
+                        "content_hash",
+                        "summary",
+                    ] {
                         if let Some(v) = args.get(k) {
                             item[k] = v.clone();
                         }
                     }
-                    rest_post(
-                        &format!("/projects/{}/attachments", pid),
-                        mutation_body(item, args.get("actor").cloned()),
+                    rest_call(
+                        "POST",
+                        &format!("/tasks/{}/attachments", tid),
+                        Some(mutation_body(item, args.get("actor").cloned())),
                     )?
                 }
                 _ => anyhow::bail!("unknown action: {}", action),
@@ -550,6 +508,12 @@ fn call_tool(name: &str, args: Value) -> Result<Value> {
         _ => anyhow::bail!("unknown tool: {}", name),
     };
     Ok(result)
+}
+
+fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("{} required", key))
 }
 
 // ── MCP request handler ─────────────────────────────────────────────────
