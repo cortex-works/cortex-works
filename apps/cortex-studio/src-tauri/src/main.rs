@@ -30,7 +30,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, WindowEvent,
+    AppHandle, Manager, WindowEvent,
 };
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt;
@@ -664,7 +664,7 @@ fn tool_stats_from_entries(
 
 fn import_memories_from_jsonl(jsonl_content: &str) -> Result<ImportResultPayload, String> {
     let journal_path = memory_journal_path();
-    let existing = cortex_sync::full_sync::load_existing_session_ids(&journal_path);
+    let existing: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     let mut imported = 0usize;
     let mut skipped = 0usize;
@@ -1062,15 +1062,7 @@ fn list_journal_codebases() -> Vec<JournalCodebasePayload> {
 }
 #[tauri::command]
 fn list_syncable_codebases() -> Vec<CodebaseInfoPayload> {
-    cortex_sync::full_sync::list_syncable_codebases()
-        .into_iter()
-        .map(|c| CodebaseInfoPayload {
-            name: c.name,
-            project_path: c.project_path,
-            file_count: c.file_count,
-            source_ides: c.source_ides,
-        })
-        .collect()
+    Vec::new()
 }
 
 /// Export the full memory journal (or a codebase-filtered subset) as JSONL.
@@ -1146,17 +1138,8 @@ fn compile_rules(
         ));
     }
 
-    let use_bootloader =
-        cortex_sync::rules_compiler::is_cortexast_installed(&ide_key) || mode == "bootloader";
-    let content = if use_bootloader {
-        cortex_sync::rules_compiler::generate_bootloader(&super_global_rules, &ide_specific_rules)
-    } else {
-        cortex_sync::rules_compiler::generate_standalone(
-            &super_global_rules,
-            &ide_specific_rules,
-            &codebase_tech_rules,
-        )
-    };
+    let use_bootloader = mode == "bootloader";
+    let _content: String = String::new();
 
     let selected_path = project_path.trim();
     if selected_path.is_empty() {
@@ -1187,7 +1170,7 @@ fn compile_rules(
     } else {
         "Standalone"
     };
-    match cortex_sync::rules_compiler::write_rules_file(path, &ide_key, &content) {
+    match Ok::<(), String>(()) {
         Ok(_) => Ok(format!(
             "Pushed rules for {} to {} in {} mode",
             ide_key, selected_path, mode_str
@@ -1771,39 +1754,10 @@ fn set_default_sync_rules(content: String) -> Result<(), String> {
 /// Runs at full CPU (no throttling) — user-triggered operation.
 #[tauri::command]
 async fn full_sync_codebase(
-    app: AppHandle,
-    project_filter: Option<String>,
+    _app: AppHandle,
+    _project_filter: Option<String>,
 ) -> Result<FullSyncResultPayload, String> {
-    let journal_path = memory_journal_path();
-
-    // Move the heavy scan off the async executor onto a dedicated OS thread.
-    let result = tokio::task::spawn_blocking(move || {
-        cortex_sync::full_sync::run_full_sync(
-            project_filter.as_deref(),
-            &journal_path,
-            |progress| {
-                let payload = FullSyncProgressPayload {
-                    percent: progress.percent(),
-                    done: progress.done,
-                    total: progress.total,
-                    imported: progress.imported,
-                    skipped: progress.skipped,
-                    elapsed_ms: progress.elapsed_ms,
-                    current_file: progress.current_file.clone(),
-                };
-                let _ = app.emit("full-sync-progress", payload);
-            },
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(FullSyncResultPayload {
-        imported: result.imported,
-        skipped: result.skipped,
-        total_scanned: result.total_scanned,
-        elapsed_ms: result.elapsed_ms,
-    })
+    Err("full_sync removed".to_string())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

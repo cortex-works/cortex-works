@@ -25,18 +25,13 @@ pub mod bootstrapper;
 pub mod config;
 pub mod db_util;
 pub mod events;
-pub mod fleet_binary_provider;
-pub mod full_sync;
 pub mod garbage_collector;
 pub mod indexer;
 pub mod keyring_store;
 pub mod platform;
 pub mod project_api;
 pub mod project_schema;
-pub mod rag;
-pub mod rules_compiler;
 pub mod schema;
-pub mod settings_sync;
 pub mod storage_client;
 pub mod writer;
 

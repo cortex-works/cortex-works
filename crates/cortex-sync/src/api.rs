@@ -28,8 +28,8 @@ use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State},
     http::StatusCode,
-    response::sse::{Event, KeepAlive, Sse},
     response::IntoResponse,
+    response::sse::{Event, KeepAlive, Sse},
     routing::{delete, get, post, put},
 };
 use chrono::{DateTime, TimeZone, Utc};
@@ -41,9 +41,7 @@ use uuid::Uuid;
 
 use crate::db_util;
 use crate::events::{self, SyncEvent};
-use crate::schema::{
-    HeavyArtifact, MemoryEntry, SourceIde, TopicMessage,
-};
+use crate::schema::{HeavyArtifact, MemoryEntry, SourceIde, TopicMessage};
 use crate::storage_client::client as storage_client;
 use crate::storage_client::proto::{
     CountJournalMemoryRequest, DeleteJournalMemoryRequest, GetJournalMemoryRequest,
