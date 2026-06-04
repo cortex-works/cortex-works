@@ -27,6 +27,19 @@
       "**/*.vsix"
     ]
   },
+    "mcp": {
+  	 "playwright": {
+      "type": "local",
+      "command": ["npx", "-y", "@playwright/mcp@latest"],
+      "enabled": true
+    }
+  },
+   "permission": {
+    "edit": "allow",
+    "bash": "allow",
+    "webfetch": "allow",
+    "external_directory": "allow"
+  },
   "plugin": [
     "@ramtinj95/opencode-tokenscope@1.6.5",
     "@tarquinen/opencode-dcp@3.1.12"
