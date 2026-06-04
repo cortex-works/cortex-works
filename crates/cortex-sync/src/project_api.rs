@@ -108,7 +108,7 @@ pub fn router() -> Router<AppState> {
             "/projects/{project_id}/activity",
             get(list_project_activity).post(append_project_activity),
         )
-        .route("/search", get(search_work))
+        .route("/search", get(search_work).post(search_work_post))
 }
 
 struct ApiError {
@@ -186,6 +186,7 @@ async fn create_project(
     events::publish(SyncEvent::WorkProjectUpdated {
         action: "created".to_string(),
         id: project.id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_item(project))
@@ -247,6 +248,7 @@ async fn update_project(
     events::publish(SyncEvent::WorkProjectUpdated {
         action: "updated".to_string(),
         id: project.id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_item(project))
@@ -281,6 +283,7 @@ async fn delete_project(
     events::publish(SyncEvent::WorkProjectUpdated {
         action: "deleted".to_string(),
         id: project.id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_deleted(true))
@@ -395,6 +398,7 @@ async fn create_project_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
+        updated_at: None,
     });
 
     Ok(ok_item(task))
@@ -494,6 +498,7 @@ async fn update_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
+        updated_at: None,
     });
 
     Ok(ok_item(task))
@@ -532,6 +537,7 @@ async fn move_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
+        updated_at: None,
     });
 
     Ok(ok_item(task))
@@ -568,6 +574,7 @@ async fn delete_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
+        updated_at: None,
     });
 
     Ok(ok_deleted(true))
@@ -617,6 +624,7 @@ async fn create_project_doc(
         action: "created".to_string(),
         id: doc.id.clone(),
         project_id: doc.project_id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_item(doc))
@@ -685,6 +693,7 @@ async fn update_doc(
         action: "updated".to_string(),
         id: doc.id.clone(),
         project_id: doc.project_id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_item(doc))
@@ -720,6 +729,7 @@ async fn delete_doc(
         action: "deleted".to_string(),
         id: doc.id.clone(),
         project_id: doc.project_id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_deleted(true))
@@ -1145,6 +1155,20 @@ async fn search_work(Query(query): Query<WorkSearchQuery>) -> ApiResult<Json<Val
     Ok(ok_items(items))
 }
 
+async fn search_work_post(Json(query): Json<WorkSearchQuery>) -> ApiResult<Json<Value>> {
+    let search_query =
+        empty_to_none(query.q).ok_or_else(|| ApiError::bad_request("q is required"))?;
+
+    let items = search_work_rpc(
+        &search_query,
+        empty_to_none(query.project_id),
+        clamp_limit(query.limit, 20),
+        normalize_offset(query.offset),
+    )
+    .await?;
+    Ok(ok_items(items))
+}
+
 async fn update_project_overview(
     Path(project_id): Path<String>,
     Json(mut payload): Json<WorkMutation<WorkOverviewUpdatePayload>>,
@@ -1190,6 +1214,7 @@ async fn update_project_overview(
                 action: "updated".to_string(),
                 id: doc.id.clone(),
                 project_id: project.id.clone(),
+                updated_at: None,
             });
             return Ok(ok_item(project));
         }
@@ -1223,6 +1248,7 @@ async fn update_project_overview(
         action: "created".to_string(),
         id: doc.id.clone(),
         project_id: project.id.clone(),
+        updated_at: None,
     });
 
     Ok(ok_item(project))
@@ -1500,7 +1526,7 @@ async fn link_recent_memory(
             project_id: task.project_id.clone(),
             source_type: "task".to_string(),
             source_id: task_id.clone(),
-            target_type: "memory".to_string(),
+            target_type: "memory_entry".to_string(),
             target_id: memory_id.clone(),
             relation: "references".to_string(),
             ..WorkLink::default()

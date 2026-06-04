@@ -461,5 +461,13 @@ export function searchWork(
   if (!query.q || query.q.trim() === "") {
     return Promise.resolve({ ok: true, items: [] } as WorkEnvelope<WorkSearchResult[]>);
   }
-  return request(`/search${withSearch(query)}`);
+  return request(`/search`, {
+    method: "POST",
+    body: JSON.stringify({
+      q: query.q,
+      project_id: query.project_id,
+      limit: clampLimit(query.limit ?? DEFAULT_LIMIT),
+      offset: clampOffset(query.offset),
+    }),
+  });
 }

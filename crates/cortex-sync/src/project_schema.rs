@@ -211,12 +211,12 @@ pub struct WorkLinkUpdatePayload {
 pub struct WorkAttachmentCreatePayload {
     pub entity_type: String,
     pub entity_id: String,
-    pub name: String,
     #[serde(alias = "file_name")]
+    pub name: String,
+    #[serde(alias = "mime_type", alias = "content_type")]
     pub content_type: String,
-    #[serde(alias = "mime_type")]
     pub storage_uri: String,
-    #[serde(alias = "file_size")]
+    #[serde(alias = "file_size", alias = "size_bytes")]
     pub size_bytes: i64,
     pub content_hash: String,
     pub summary: String,
@@ -229,12 +229,12 @@ pub struct WorkAttachmentCreatePayload {
 pub struct WorkAttachmentUpdatePayload {
     pub entity_type: Option<String>,
     pub entity_id: Option<String>,
-    pub name: Option<String>,
     #[serde(alias = "file_name")]
+    pub name: Option<String>,
+    #[serde(alias = "mime_type", alias = "content_type")]
     pub content_type: Option<String>,
-    #[serde(alias = "mime_type")]
     pub storage_uri: Option<String>,
-    #[serde(alias = "file_size")]
+    #[serde(alias = "file_size", alias = "size_bytes")]
     pub size_bytes: Option<i64>,
     pub content_hash: Option<String>,
     pub summary: Option<String>,

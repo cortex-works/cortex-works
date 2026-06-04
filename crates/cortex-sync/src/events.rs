@@ -31,17 +31,20 @@ pub enum SyncEvent {
     WorkProjectUpdated {
         action: String,
         id: String,
+        updated_at: Option<String>,
     },
     WorkTaskUpdated {
         action: String,
         id: String,
         project_id: String,
         status: Option<String>,
+        updated_at: Option<String>,
     },
     WorkDocUpdated {
         action: String,
         id: String,
         project_id: String,
+        updated_at: Option<String>,
     },
     WorkAttachmentUpdated {
         action: String,
