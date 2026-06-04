@@ -93,15 +93,6 @@ function withRelation(query?: WorkRelationQuery): string {
   });
 }
 
-function withSearch(query: WorkSearchQuery): string {
-  return buildQuery({
-    project_id: query.project_id,
-    q: query.q,
-    limit: clampLimit(query.limit ?? DEFAULT_LIMIT),
-    offset: clampOffset(query.offset),
-  });
-}
-
 function withSimpleList(limit?: number, offset?: number): string {
   return buildQuery({
     limit: clampLimit(limit ?? DEFAULT_LIMIT),

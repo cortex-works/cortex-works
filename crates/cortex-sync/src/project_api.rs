@@ -186,7 +186,7 @@ async fn create_project(
     events::publish(SyncEvent::WorkProjectUpdated {
         action: "created".to_string(),
         id: project.id.clone(),
-        updated_at: None,
+        updated_at: Some(project.updated_at.clone()),
     });
 
     Ok(ok_item(project))
@@ -248,7 +248,7 @@ async fn update_project(
     events::publish(SyncEvent::WorkProjectUpdated {
         action: "updated".to_string(),
         id: project.id.clone(),
-        updated_at: None,
+        updated_at: Some(project.updated_at.clone()),
     });
 
     Ok(ok_item(project))
@@ -283,7 +283,7 @@ async fn delete_project(
     events::publish(SyncEvent::WorkProjectUpdated {
         action: "deleted".to_string(),
         id: project.id.clone(),
-        updated_at: None,
+        updated_at: Some(project.updated_at.clone()),
     });
 
     Ok(ok_deleted(true))
@@ -398,7 +398,7 @@ async fn create_project_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
-        updated_at: None,
+        updated_at: Some(task.updated_at.clone()),
     });
 
     Ok(ok_item(task))
@@ -498,7 +498,7 @@ async fn update_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
-        updated_at: None,
+        updated_at: Some(task.updated_at.clone()),
     });
 
     Ok(ok_item(task))
@@ -537,7 +537,7 @@ async fn move_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
-        updated_at: None,
+        updated_at: Some(task.updated_at.clone()),
     });
 
     Ok(ok_item(task))
@@ -574,7 +574,7 @@ async fn delete_task(
         id: task.id.clone(),
         project_id: task.project_id.clone(),
         status: Some(task.status.clone()),
-        updated_at: None,
+        updated_at: Some(task.updated_at.clone()),
     });
 
     Ok(ok_deleted(true))
@@ -624,7 +624,7 @@ async fn create_project_doc(
         action: "created".to_string(),
         id: doc.id.clone(),
         project_id: doc.project_id.clone(),
-        updated_at: None,
+        updated_at: Some(doc.updated_at.clone()),
     });
 
     Ok(ok_item(doc))
@@ -693,7 +693,7 @@ async fn update_doc(
         action: "updated".to_string(),
         id: doc.id.clone(),
         project_id: doc.project_id.clone(),
-        updated_at: None,
+        updated_at: Some(doc.updated_at.clone()),
     });
 
     Ok(ok_item(doc))
@@ -729,7 +729,7 @@ async fn delete_doc(
         action: "deleted".to_string(),
         id: doc.id.clone(),
         project_id: doc.project_id.clone(),
-        updated_at: None,
+        updated_at: Some(doc.updated_at.clone()),
     });
 
     Ok(ok_deleted(true))
@@ -1214,7 +1214,7 @@ async fn update_project_overview(
                 action: "updated".to_string(),
                 id: doc.id.clone(),
                 project_id: project.id.clone(),
-                updated_at: None,
+                updated_at: Some(doc.updated_at.clone()),
             });
             return Ok(ok_item(project));
         }
@@ -1248,7 +1248,7 @@ async fn update_project_overview(
         action: "created".to_string(),
         id: doc.id.clone(),
         project_id: project.id.clone(),
-        updated_at: None,
+        updated_at: Some(doc.updated_at.clone()),
     });
 
     Ok(ok_item(project))
