@@ -431,6 +431,7 @@ export default function WorkPage() {
   // ─── Sync overview body from overview doc ────────────────────────────────
   useEffect(() => {
     if (overviewDirty) return;
+    if (docs.length === 0) return; // don't clear while docs are loading
     const project = projects.find((p) => p.id === selectedProjectId);
     const overviewDocId = project?.overview_doc_id;
     if (overviewDocId) {
@@ -685,6 +686,7 @@ export default function WorkPage() {
       await updateProjectOverview(selectedProjectId, overviewBody);
       setOverviewDirty(false);
       refreshData();
+      refreshProjects();
     } catch (err) {
       setOverviewError(err instanceof Error ? err.message : String(err));
     } finally {

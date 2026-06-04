@@ -1,0 +1,23 @@
+//! # cortex-mesh — library surface
+//!
+//! Exposes the tool logic so `cortex-mcp` can call into it directly.
+//! The standalone binary (`src/main.rs`) is kept behind feature = "standalone".
+
+pub mod tools;
+
+use serde_json::Value;
+
+/// Dispatch a single mesh tool call.
+///
+/// # Returns
+/// * `Ok(text)` — tool succeeded.
+/// * `Err(msg)` — tool failed.
+pub fn dispatch(name: &str, args: &Value) -> Result<String, String> {
+    match name {
+        "cortex_mesh_manage_map" => tools::manage_map::run(args),
+        "cortex_mesh_cross_read_interface" => tools::cross_read::run(args),
+        "cortex_mesh_remote_shell" => tools::remote_shell::run(args),
+        "cortex_mesh_remote_tool_call" => tools::remote_tool_call::run(args),
+        other => Err(format!("Unknown mesh tool: '{other}'")),
+    }
+}

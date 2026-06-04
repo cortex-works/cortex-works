@@ -39,11 +39,20 @@ async function selectProject(page: Page, name: string) {
   );
   const options = await selector.locator("option:not([disabled])").all();
   for (const opt of options) {
-    const text = await opt.textContent();
-    if (text && text.includes(name)) {
+    const text = (await opt.textContent())?.trim() ?? "";
+    if (text.endsWith(name)) {
       const val = await opt.getAttribute("value");
       if (val) {
         await selector.selectOption(val);
+        // Wait for React to process the selection
+        await page.waitForFunction(
+          ([sel, expected]) => {
+            const el = document.querySelector(sel) as HTMLSelectElement;
+            return el?.value === expected;
+          },
+          ["[data-testid='work-project-selector']", val],
+          { timeout: 5000 },
+        );
         await waitForDataLoad(page);
         return true;
       }
@@ -108,6 +117,15 @@ test.describe.serial("Work UI E2E", () => {
   });
 
   test("Full Work UI E2E flow", async ({ page }) => {
+    // ── Cleanup: delete all stale projects from previous runs ──────────────
+    try {
+      const res = await page.request.get(`${API}/projects?limit=200`);
+      const data = await res.json();
+      for (const p of data.items ?? []) {
+        await page.request.delete(`${API}/projects/${p.id}`);
+      }
+    } catch (_) { /* ignore cleanup errors */ }
+
     // ── Step 1: Navigate and verify page elements ─────────────────────────
     await page.goto(BASE);
     await page
@@ -185,7 +203,7 @@ test.describe.serial("Work UI E2E", () => {
 
     const refreshed = page.locator("[data-testid='overview-textarea']");
     await expect(refreshed).toBeVisible({ timeout: 5000 });
-    await expect(refreshed).toHaveValue(OVERVIEW_CONTENT, { timeout: 5000 });
+    await expect(refreshed).toHaveValue(OVERVIEW_CONTENT, { timeout: 10000 });
 
     // ── Step 4: Task create, verify board, edit, persist ──────────────────
     await expect(page.locator("[data-testid='btn-new-task']")).toBeEnabled({

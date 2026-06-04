@@ -1,0 +1,39 @@
+[package]
+name        = "cortex-mesh"
+description = "Cross-project discovery and interface reader for the Cortex-Works ecosystem."
+keywords    = ["llm", "mcp", "multi-project", "rust"]
+categories  = ["command-line-utilities", "development-tools"]
+
+version.workspace    = true
+edition.workspace    = true
+authors.workspace    = true
+license.workspace    = true
+repository.workspace = true
+
+# ── Library — consumed by cortex-mcp as a dispatch target ──────────────────
+[lib]
+name = "cortex_mesh"
+path = "src/lib.rs"
+
+# ── Standalone binary (escape-hatch for debugging) ─────────────────────────
+[[bin]]
+name = "cortex-mesh"
+path = "src/main.rs"
+required-features = ["standalone"]
+
+[dependencies]
+serde.workspace      = true
+serde_json.workspace = true
+anyhow.workspace     = true
+toml.workspace       = true   # discover.rs uses toml::from_str to read Cargo.toml files
+tracing.workspace    = true   # structured logging
+
+# Persistent project map (known_projects table)
+cortex-db = { path = "../cortex-db" }
+
+[features]
+default    = []
+standalone = []
+
+[dev-dependencies]
+tempfile.workspace = true
