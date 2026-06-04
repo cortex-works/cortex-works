@@ -376,6 +376,7 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                 value={draft.description}
                 onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
                 rows={5}
+                data-testid="input-task-description"
                 className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12.5px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50 resize-y min-h-[100px]"
                 placeholder="Context, goal, links…"
               />
@@ -419,6 +420,7 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
               <input
                 value={draft.labels}
                 onChange={(e) => setDraft((prev) => ({ ...prev, labels: e.target.value }))}
+                data-testid="input-task-labels"
                 className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12.5px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 placeholder="frontend, auth, bug"
               />
@@ -429,6 +431,7 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
               <input
                 value={draft.assignee_agent_id}
                 onChange={(e) => setDraft((prev) => ({ ...prev, assignee_agent_id: e.target.value }))}
+                data-testid="input-task-assignee"
                 className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12.5px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 placeholder="agent id, e.g. ide-vscode"
               />
@@ -442,6 +445,7 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                 value={draft.acceptance_criteria}
                 onChange={(e) => setDraft((prev) => ({ ...prev, acceptance_criteria: e.target.value }))}
                 rows={4}
+                data-testid="input-task-acceptance"
                 className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12.5px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50 resize-y min-h-[80px]"
                 placeholder="One criterion per line or comma-separated"
               />
@@ -522,6 +526,7 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                 value={newLinkTargetUri}
                 onChange={(e) => setNewLinkTargetUri(e.target.value)}
                 placeholder="Target URI (e.g. https://…)"
+                data-testid="input-link-uri"
                 className="w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
               />
               <div className="flex items-center gap-2">
@@ -532,12 +537,14 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                   value={newLinkTargetType}
                   onChange={(e) => setNewLinkTargetType(e.target.value)}
                   placeholder="target type"
+                  data-testid="input-link-target-type"
                   className="rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 />
                 <input
                   value={newLinkTargetId}
                   onChange={(e) => setNewLinkTargetId(e.target.value)}
                   placeholder="target id"
+                  data-testid="input-link-target-id"
                   className="rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 />
               </div>
@@ -545,10 +552,12 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                 value={newLinkRelation}
                 onChange={(e) => setNewLinkRelation(e.target.value)}
                 placeholder="relation (optional)"
+                data-testid="input-link-relation"
                 className="w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
               />
               <button
                 onClick={handleAddLink}
+                data-testid="btn-add-link"
                 className="text-[11px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-2.5 py-1 rounded-md transition-colors"
               >
                 Add link
@@ -590,6 +599,7 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                 value={newAttName}
                 onChange={(e) => setNewAttName(e.target.value)}
                 placeholder="File name"
+                data-testid="input-att-name"
                 className="w-full rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
               />
               <div className="grid grid-cols-2 gap-2">
@@ -597,18 +607,21 @@ export default function TaskDrawer({ task, mode, open: openProp, saving, onClose
                   value={newAttContentType}
                   onChange={(e) => setNewAttContentType(e.target.value)}
                   placeholder="content type"
+                  data-testid="input-att-content-type"
                   className="rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 />
                 <input
                   value={newAttUri}
                   onChange={(e) => setNewAttUri(e.target.value)}
                   placeholder="storage URI"
+                  data-testid="input-att-uri"
                   className="rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] text-zinc-200 focus:outline-none focus:ring-1 focus:ring-accent/50"
                 />
               </div>
               <button
                 onClick={handleAddAttachment}
                 disabled={!newAttName.trim()}
+                data-testid="btn-add-attachment"
                 className="text-[11px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-2.5 py-1 rounded-md transition-colors disabled:opacity-50"
               >
                 Add attachment

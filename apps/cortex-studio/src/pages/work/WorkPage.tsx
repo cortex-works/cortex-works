@@ -1101,6 +1101,7 @@ function OverviewTab({
                   <button
                     onClick={onSaveOverview}
                     disabled={overviewSaving || !overviewDirty}
+                    data-testid="btn-save-overview"
                     className="text-[11px] font-medium bg-accent/20 text-accent hover:bg-accent/30 border border-accent/30 px-2 py-0.5 rounded-md transition-colors disabled:opacity-50"
                   >
                     {overviewSaving ? "Saving…" : "Save"}
@@ -1118,6 +1119,7 @@ function OverviewTab({
                   onOverviewBodyChange(e.target.value);
                   onOverviewDirty();
                 }}
+                data-testid="overview-textarea"
                 className="flex-1 min-h-[200px] bg-transparent px-4 py-3 text-[13px] text-zinc-200 leading-relaxed font-mono focus:outline-none resize-y"
                 placeholder="Write a project overview in markdown…"
               />
