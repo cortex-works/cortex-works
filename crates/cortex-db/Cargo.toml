@@ -11,6 +11,10 @@ repository.workspace = true
 name = "cortex_db"
 path = "src/lib.rs"
 
+[[bin]]
+name = "cortex-db-server"
+path = "src/server.rs"
+
 [dependencies]
 # Workspace-managed versions
 anyhow.workspace      = true
@@ -22,6 +26,7 @@ chrono.workspace      = true
 uuid.workspace        = true
 futures-util.workspace = true
 tracing.workspace     = true
+tracing-subscriber.workspace = true
 
 # LanceDB + Apache Arrow
 lancedb.workspace     = true

@@ -11,6 +11,7 @@ members = [
     # ── Core Crates ───────────────────────────────────────────────────────
     "crates/cortex-sync",         # 🧠 Memory — IDE chat history + vector embeddings
     "crates/cortex-db",           # 🗄  Store  — shared SQLite / Vector connection pool
+    "crates/cortex-mcp",          # 🔌 MCP    — Work-only MCP server for agents
     # Tauri daemon manager — controls cortex-sync from the system tray
     "apps/cortex-daemon",
     # Cortex-Studio desktop dashboard (Tauri v2 + React)
